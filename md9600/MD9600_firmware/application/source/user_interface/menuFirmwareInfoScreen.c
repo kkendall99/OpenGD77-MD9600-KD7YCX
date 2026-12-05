@@ -44,8 +44,25 @@ enum
 #define maxDisplayedCreditsLines  5
 #endif
 
+// The version this build is published under. It comes from the Makefile
+// (EDITION_VERSION); the fallback is for a build made any other way.
+#if !defined(EDITION_VERSION)
+#define EDITION_VERSION "dev"
+#endif
+
+#if defined(PLATFORM_MD9600)
+#define EDITION_LINE "KD7YCX Edition v" EDITION_VERSION
+_Static_assert(sizeof(EDITION_LINE) <= 22, "the edition line must fit the 21 characters of the small font");
+#endif
+
 static const char *creditTexts[] =
 {
+#if defined(PLATFORM_MD9600)
+		// The first credits page says which build this is and where its features come
+		// from. Five lines fill a page on this display, so these five are that page and
+		// the OpenGD77 developers follow on the next, as in the stock firmware.
+		EDITION_LINE, "MD-9600 port: KD7YCX", "Features from TA8BMO", "Special Edition v1.2", "on OpenGD77 20240908",
+#endif
 		"Roger VK3KYY", "Daniel F1RMB", "Kai DG4KLU", "Colin G4EML", "Alex DL4LEX",
 #if defined(PLATFORM_RD5R)
 		"Dzmitry EW1ADG",

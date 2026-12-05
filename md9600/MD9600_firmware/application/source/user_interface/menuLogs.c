@@ -1,8 +1,11 @@
 /*
  * Copyright (C) 2026 TA8BMO
+ * Copyright (C) 2026 KD7YCX (MD-9600 port)
  *
- * MD-9600 port of the FM receive audio capture. The method, and the code it is
- * derived from, are TA8BMO's (fiveToneDecode.c in the MD-UV380 firmware).
+ * MD-9600 port of the Logs menu: the way into the APRS Log, and the Call Log and
+ * Morse Log screens. What is logged and what each screen shows are TA8BMO's
+ * (uiTxScreen.c in the MD-UV380 firmware); the drawing is redone for a 128x64
+ * mono display.
  *
  *
  * Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions

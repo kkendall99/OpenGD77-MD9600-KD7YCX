@@ -313,6 +313,15 @@ OpenGD77 by Roger Clark VK3KYY and the OpenGD77 team.
 
 TA8BMO Special Edition by TA8BMO, for the MD-UV380 family.
 
-This is a port of its Logs, User Manual and Radio Setup menus to the MD-9600.
+This is a port of its Logs, User Manual and Radio Setup menus to the MD-9600, by KD7YCX.
+
+[THIS BUILD]
+Its name is OpenGD77 MD9600 KD7YCX Edition.
+
+Menu > Firmware info shows when it was built and from which source. One step down from there is the version.
+
+[SOURCE AND UPDATES]
+- On GitHub, user kkendall99.
+- Or search the web for OpenGD77 MD9600 KD7YCX.
 
 Free software. No warranty. You are responsible for transmitting within your licence.

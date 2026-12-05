@@ -1,9 +1,16 @@
 # Command-line build of the OpenGD77 MD-9600 firmware, without STM32CubeIDE.
 #
+# Copyright (C) 2026 KD7YCX. Part of OpenGD77-MD9600-KD7YCX and under the
+# OpenGD77 licence: see license.txt. No commercial use.
+#
 #   make HW=5          build for one hardware revision (1, 2, 4 or 5)
 #   make all-hw        build all four
 #   make hosttest      run the decoders and the Logs screens on this PC against generated signals
+#   make release       test, build all four from a clean tree and stage them for publishing
 #   make clean
+#
+# The compiler is expected in ../toolchain (run ../scripts/fetch-toolchain.sh
+# once), or anywhere else with TOOLCHAIN=<folder holding arm-none-eabi-gcc>.
 #
 # Settings are the ones in MD9600_firmware/.cproject (configurations
 # MD9600_HW_V1/V2/V4/V5). Two ST-only compiler flags that CubeIDE adds
@@ -20,6 +27,27 @@ SIZE      := $(CROSS)size
 ifeq ($(filter $(HW),1 2 4 5),)
 $(error HW must be 1, 2, 4 or 5 (there is no MD-9600 hardware revision 3))
 endif
+
+ifeq ($(wildcard $(CC)),)
+ifeq ($(filter clean hosttest,$(MAKECMDGOALS)),)
+$(error No compiler at $(CC). Run ../scripts/fetch-toolchain.sh once, or pass TOOLCHAIN=<folder holding arm-none-eabi-gcc>)
+endif
+endif
+
+# What the build calls itself.
+#
+#   EDITION_VERSION  The published version, shown on the radio's first credits
+#                    page (Menu > Firmware info, then down) as "KD7YCX Edition
+#                    v1.0". Raise it for each release.
+#   GITVERSION       Seven characters shown on the Firmware info page as
+#                    "[ xxxxxxx D ]" and reported to the CPS over USB: the git
+#                    commit the image was built from, as in upstream OpenGD77.
+#                    The last character is "+" when files under md9600/ differ
+#                    from that commit. Outside a git checkout (a source zip) it
+#                    is the edition version instead.
+EDITION_VERSION := 1.0
+GITVERSION      := $(shell h=$$(git rev-parse --short=7 HEAD 2>/dev/null) || { echo v$(EDITION_VERSION); exit 0; }; \
+                     if git diff --quiet HEAD -- . 2>/dev/null; then echo $$h; else echo "$${h%?}+"; fi)
 
 FW     := MD9600_firmware
 BUILD  := build/HW_V$(HW)
@@ -58,7 +86,8 @@ INCLUDES := \
 	-I$(FW)/Drivers/STM32F4xx_HAL_Driver/Inc/Legacy
 
 MCU     := -mcpu=cortex-m4 -mfpu=fpv4-sp-d16 -mfloat-abi=hard -mthumb
-DEFS    := -DUSE_HAL_DRIVER -DSTM32F405xx -DPLATFORM_MD9600 -DMD9600_VERSION_$(HW) -DNDEBUG -DDEBUG
+DEFS    := -DUSE_HAL_DRIVER -DSTM32F405xx -DPLATFORM_MD9600 -DMD9600_VERSION_$(HW) -DNDEBUG -DDEBUG \
+           -DGITVERSION=$(GITVERSION) -DEDITION_VERSION='"$(EDITION_VERSION)"'
 CFLAGS  := $(MCU) -std=gnu11 -g3 $(DEFS) -Os -ffunction-sections -fdata-sections \
            -Wall -Wno-format -Wno-format-truncation -Wno-stringop-overflow \
            --specs=nano.specs $(INCLUDES) $(EXTRA_CFLAGS)
@@ -70,8 +99,18 @@ LDFLAGS := $(MCU) -T$(FW)/STM32F405VGTX_FLASH.ld --specs=nosys.specs --specs=nan
            -Wl,-Map=$(TARGET).map -Wl,--gc-sections -static \
            -Wl,--start-group -lc -lm -Wl,--end-group
 
-.PHONY: all all-hw hosttest clean
+.PHONY: all all-hw hosttest release clean
 all: $(OUTBIN)
+
+# The files that show the version are recompiled whenever it changes, which
+# also brings the build date on the Firmware info page up to date.
+VERSION_STAMP := $(BUILD)/version.stamp
+VERSION_NOW   := $(GITVERSION) $(EDITION_VERSION)
+ifeq ($(filter clean,$(MAKECMDGOALS)),)
+$(shell mkdir -p $(BUILD); [ "$$(cat $(VERSION_STAMP) 2>/dev/null)" = "$(VERSION_NOW)" ] || echo "$(VERSION_NOW)" > $(VERSION_STAMP))
+endif
+VERSION_USERS := user_interface/menuFirmwareInfoScreen functions/hotspot usb/usb_com
+$(VERSION_USERS:%=$(BUILD)/$(FW)/application/source/%.o): $(VERSION_STAMP)
 
 all-hw:
 	$(MAKE) HW=1
@@ -134,6 +173,29 @@ $(HOSTTEST_BIN): $(HOSTTEST_SRC) $(shell find hosttest/stubs -name '*.h')
 	$(HOSTCC) -std=gnu11 -O1 -g -Wall -Wno-format -Wno-format-truncation -Wno-unused-function \
 		-DPLATFORM_MD9600 -DMD9600_VERSION_5 -Ihosttest/stubs -I$(FW)/application/include \
 		$(HOSTTEST_SRC) -lm -o $@
+
+# Stage a release in ../dist/: the four images under their published names,
+# their checksums, and the licence and credits that must travel with a binary.
+# It refuses to run on uncommitted changes, so that the commit shown on the
+# radio's Firmware info page names exactly the source the images came from,
+# and it never overwrites a release that is already staged.
+RELEASE_NAME := OpenGD77-MD9600-KD7YCX-v$(EDITION_VERSION)
+RELEASE_DIR  := ../dist/$(RELEASE_NAME)
+
+release:
+	@git rev-parse --git-dir > /dev/null 2>&1 || { echo "release: this is not a git checkout"; exit 1; }
+	@[ -z "$$(git status --porcelain --untracked-files=no)" ] || { echo "release: commit your changes first"; git status --short --untracked-files=no; exit 1; }
+	@[ ! -e $(RELEASE_DIR) ] || { echo "release: $(RELEASE_DIR) is already there. Move it away, or raise EDITION_VERSION"; exit 1; }
+	$(MAKE) clean
+	@mkdir -p build
+	@$(MAKE) hosttest > build/hosttest.log 2>&1 || { tail -n 20 build/hosttest.log; echo "release: the PC test failed"; exit 1; }
+	@echo "PC test: $$(tail -n 1 build/hosttest.log)"
+	$(MAKE) all-hw
+	mkdir -p $(RELEASE_DIR)
+	for v in 1 2 4 5; do cp build/HW_V$$v/MD9600_firmware_V$${v}HW.bin $(RELEASE_DIR)/$(RELEASE_NAME)-HW_V$$v.bin; done
+	cp license.txt ../CREDITS.md $(RELEASE_DIR)/
+	cd $(RELEASE_DIR) && sha256sum *.bin > SHA256SUMS
+	@echo "$(RELEASE_NAME), built from commit $(GITVERSION), is staged in $(RELEASE_DIR)"
 
 clean:
 	rm -rf build hosttest/build

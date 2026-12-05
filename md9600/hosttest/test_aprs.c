@@ -1,5 +1,8 @@
 // Host test for the MD-9600 port of the TA8BMO edition's receive side.
 //
+// Copyright (C) 2026 KD7YCX. Part of OpenGD77-MD9600-KD7YCX and under the
+// OpenGD77 licence: see license.txt. No commercial use.
+//
 // Builds the real decoders (APRS, five-tone, DTMF, Morse), the call log, the
 // audio hub (fmAudioTap.c) and the Logs screens for the PC, with the hardware
 // replaced by the small stand-ins in stubs/ and below, then:

@@ -14,6 +14,9 @@ The MD-9600 version of TA8BMO's genUserManual.ps1. Same source format:
 Text is wrapped to the 20 characters that fit beside the scroll bar on the
 128 pixel display in the 6x8 font, and packed as one block of NUL-terminated
 lines with a table of where each line starts.
+
+Copyright (C) 2026 KD7YCX. Part of OpenGD77-MD9600-KD7YCX and under the
+OpenGD77 licence: see license.txt. No commercial use.
 """
 import os
 import sys

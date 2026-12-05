@@ -1,5 +1,6 @@
 /*
  * Copyright (C) 2026 TA8BMO
+ * Copyright (C) 2026 KD7YCX (MD-9600 port)
  *
  *
  * Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions

@@ -1,5 +1,6 @@
 /*
  * Copyright (C) 2026 TA8BMO
+ * Copyright (C) 2026 KD7YCX (MD-9600 port)
  *
  * MD-9600 port of the FM receive audio capture. The method, and the code it is
  * derived from, are TA8BMO's (fiveToneDecode.c in the MD-UV380 firmware).

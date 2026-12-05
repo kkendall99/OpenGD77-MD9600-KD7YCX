@@ -1,5 +1,6 @@
 /*
  * Copyright (C) 2026 TA8BMO
+ * Copyright (C) 2026 KD7YCX (MD-9600 port)
  *
  * MD-9600 port of the APRS log screen. The position parsing, the distance and
  * bearing arithmetic and the layout of what is shown are TA8BMO's (uiTxScreen.c

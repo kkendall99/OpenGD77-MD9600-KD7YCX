@@ -14,7 +14,7 @@ typedef struct
 	uint16_t    count; // number of lines
 } umTopic_t;
 
-#define UM_LINE_COUNT  742
+#define UM_LINE_COUNT  761
 #define UM_TOPIC_COUNT 19
 
 static const char umText[] =
@@ -772,7 +772,26 @@ static const char umText[] =
 	"its Logs, User\0"
 	"Manual and Radio\0"
 	"Setup menus to the\0"
-	"MD-9600.\0"
+	"MD-9600, by KD7YCX.\0"
+	"\0"
+	"[THIS BUILD]\0"
+	"Its name is OpenGD77\0"
+	"MD9600 KD7YCX\0"
+	"Edition.\0"
+	"\0"
+	"Menu > Firmware info\0"
+	"shows when it was\0"
+	"built and from which\0"
+	"source. One step\0"
+	"down from there is\0"
+	"the version.\0"
+	"\0"
+	"[SOURCE AND UPDATES]\0"
+	"- On GitHub, user\0"
+	"  kkendall99.\0"
+	"- Or search the web\0"
+	"  for OpenGD77\0"
+	"  MD9600 KD7YCX.\0"
 	"\0"
 	"Free software. No\0"
 	"warranty. You are\0"
@@ -843,7 +862,9 @@ static const uint16_t umOffs[UM_LINE_COUNT] =
 	10516, 10534, 10550, 10570, 10587, 10588, 10607, 10628, 10639, 10640, 10655, 10676,
 	10696, 10715, 10735, 10754, 10771, 10781, 10798, 10818, 10837, 10849, 10861, 10880,
 	10896, 10914, 10930, 10948, 10969, 10984, 10985, 11000, 11019, 11036, 11044, 11045,
-	11063, 11078, 11095, 11114, 11123, 11124, 11142, 11160, 11176, 11196,
+	11063, 11078, 11095, 11114, 11134, 11135, 11148, 11169, 11183, 11192, 11193, 11214,
+	11232, 11253, 11270, 11289, 11302, 11303, 11324, 11342, 11356, 11376, 11391, 11408,
+	11409, 11427, 11445, 11461, 11481,
 };
 
 static const umTopic_t umTopics[UM_TOPIC_COUNT] =
@@ -866,7 +887,7 @@ static const umTopic_t umTopics[UM_TOPIC_COUNT] =
 	{ "Password", 613, 28 },
 	{ "Troubleshooting", 641, 54 },
 	{ "Not Included", 695, 27 },
-	{ "About", 722, 20 },
+	{ "About", 722, 39 },
 };
 
 #endif // _USER_MANUAL_TEXT_H_
