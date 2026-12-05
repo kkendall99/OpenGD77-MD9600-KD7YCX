@@ -1,0 +1,505 @@
+# Developing custom firmware for the TYT MD-9600 in this workspace
+
+Instructions for whoever makes the next change, written so that nothing below has to be worked out again. Last updated 5 December 2026.
+
+**Read this file first, all of it.** Then open the other two only where a task needs them:
+
+| Document | Use it for |
+|---|---|
+| This file | How to work here: the build-test-flash loop, the limits, step-by-step recipes, how to port from the handheld, mistakes already made |
+| [HAL.md](HAL.md) | The radio itself: pins, clocks, memory map, the HR-C6000, display, keys, timers and DMA in use, storage. Section 18 lists every trap found |
+| [aprs_port.md](aprs_port.md) | What has been built so far, how the user operates it, the diagnostics page, test results, image hashes |
+
+---
+
+## 1. Where things stand
+
+- The firmware is **OpenGD77 release 20240908 for the MD-9600**, plus a port of the "TA8BMO Special Edition" menus from the handheld firmware: **Logs** (APRS Log, Call Log, Morse Log), **User Manual** and **Radio Setup**, with APRS, 5-Tone, DTMF and Morse decoders behind them.
+- **It runs on the user's radio.** On 5 December 2026 the user flashed the second build to their MD-9600 (**hardware revision V5**) and reported APRS decoding. Custom firmware on this radio is therefore a solved problem end to end: source, compiler, build, image, flash.
+- The user's goal from here is their own features on this platform. Expect requests of two kinds: more of the TA8BMO handheld edition (section 7 lists what is left), and things that exist nowhere yet.
+- The project is a git repository, published as **OpenGD77-MD9600-KD7YCX** (on the radio: "KD7YCX Edition") at <https://github.com/kkendall99/OpenGD77-MD9600-KD7YCX>. Its first commit is the untouched stock source, tagged `opengd77-20240908`; the port is everything after it. Section 3 has the working loop and 3.7 how a release is made.
+
+---
+
+## 2. Workspace map
+
+Paths in this document are relative to the repository root, and commands that begin `cd md9600` start from there.
+
+| Path | What it is | Edit? |
+|---|---|---|
+| [md9600/MD9600_firmware/](../md9600/MD9600_firmware/) | **The firmware source you work on** | Yes |
+| [md9600/Makefile](../md9600/Makefile) | The build. Replaces the STM32CubeIDE project | Yes |
+| [md9600/hosttest/](../md9600/hosttest/) | PC-side test: real firmware files compiled for the PC against stand-in headers | Yes |
+| [md9600/usermanual/](../md9600/usermanual/) | Text of the on-radio manual and its generator | Yes |
+| `md9600/build/HW_V1`, `V2`, `V4`, `V5` | Build output. The `.bin` in each is what gets flashed | Generated |
+| [docs/](.) | These documents | Keep current |
+| [README.md](../README.md), [CREDITS.md](../CREDITS.md), [CHANGELOG.md](../CHANGELOG.md) | What the public reads first | Keep current |
+| [scripts/fetch-toolchain.sh](../scripts/fetch-toolchain.sh) | Downloads the compiler into `toolchain/` | Rarely |
+
+The folders below are **not in the repository** (`.gitignore` lists them). They sit beside the others in the maintainer's working copy. Only the compiler is needed to build; the rest is reference material for porting (section 7).
+
+| Path | What it is | Where it comes from |
+|---|---|---|
+| `toolchain/` | Arm GNU Toolchain 14.3. Nothing else needs installing | `scripts/fetch-toolchain.sh` |
+| `dist/` | Staged releases, and the images of builds already confirmed on a radio | `make release` (3.7) |
+| `opengd77/MDUV380_firmware/` | TA8BMO's handheld source, v1.2. **Where ported features come from.** Never edit | The `opengd77/` folder of <https://github.com/TA8BMO/OpenGD77-TA8BMO>, tag `v1.2` |
+| `upstream/MDUV380_20240908/` | Untouched stock handheld source, to diff TA8BMO's tree against. Never edit | `OpenGD77_MDUV380_DM1701_20240908.zip` from the downloads at <https://www.opengd77.com> |
+| `upstream/MD9600_20240908/` | Untouched stock MD-9600 source | The same files as the tag `opengd77-20240908`: use the tag |
+| `upstream/official_bin_20240908/` | Official OpenGD77 images, for recovery | <https://www.opengd77.com> |
+| `docs/TA8BMO-README.md`, `docs/screenshots/` | TA8BMO's README and his screenshots of the handheld edition: what a ported feature should look like | The same repository of his |
+| `original/` | A 2022 GD-77 mirror for a different processor. Irrelevant | Ignore |
+
+Inside the firmware folder, application code is under `application/source/` and `application/include/`:
+
+| Folder | Contents |
+|---|---|
+| `user_interface/` | One file per screen (`menu*.c`, `ui*.c`), the menu system, languages |
+| `functions/` | Radio logic: `trx.c`, `codeplug.c`, `settings.c`, `sound.c`, the decoders, the audio hub |
+| `interfaces/` | Processor peripherals: ADC, I2S, GPIO, the new `rxAudioAdc.c` |
+| `hardware/` | Chips: display (`ST7567`), HR-C6000, SPI flash, EEPROM emulation |
+| `io/` | Keys, buttons, rotary encoder |
+| `Core/` (one level up) | CubeMX start-up code, `main.c`, pin definitions in `Core/Inc/main.h` |
+
+---
+
+## 3. The working loop
+
+Every change goes through the same six steps. The expensive one is the last: only the user can flash and look at the radio, so **each image handed over must either work or show on screen why it does not.**
+
+### 3.1 Before a change
+
+Start from a clean tree (`git status`), and do anything large on a branch. A commit is the undo.
+
+To see everything the project has changed in the stock firmware, or in one file of it:
+
+```
+git diff --stat opengd77-20240908 -- md9600/MD9600_firmware
+git diff opengd77-20240908 -- md9600/MD9600_firmware/application/source/applicationMain.c
+```
+
+Commits in the maintainer's working copy are made as `KD7YCX` with a GitHub no-reply address, set in that repository's own git configuration. Committing and pushing are the user's decision: do them when asked.
+
+### 3.2 Build and test
+
+```
+cd md9600
+make hosttest      # PC test. Must end with: ALL PASSED (0 failures)
+make HW=5          # one revision (1, 2, 4 or 5). The user's radio is 5
+make all-hw        # all four, before handing over
+make clean
+```
+
+- Any new `.c` file under `MD9600_firmware/application/source/` is compiled automatically. Headers go under `application/include/` in the matching folder.
+- The build must stay at **zero warnings**. Check with `make all-hw 2>&1 | grep -i -E "warning|error"`.
+- `make hosttest` prints every simulated screen, several hundred lines. For the verdict only: `make hosttest 2>&1 | tail -3`.
+- In an agent's shell the working directory does not reliably persist between commands. Start each command there with a `cd` to the folder's absolute path.
+
+### 3.3 Check the budget
+
+Two limits decide whether a build is usable. Check both after any change that adds code or static data.
+
+```
+cd md9600
+../toolchain/arm-gnu-toolchain-14.3.rel1-x86_64-arm-none-eabi/bin/arm-none-eabi-objdump -h build/HW_V5/MD9600_firmware.elf | grep codec_bin_section_1
+../toolchain/arm-gnu-toolchain-14.3.rel1-x86_64-arm-none-eabi/bin/arm-none-eabi-nm build/HW_V5/MD9600_firmware.elf | grep -E " (end|_estack)$"
+```
+
+| Budget | How to read it | Now |
+|---|---|---|
+| Code space | `0x0807537C` minus the address of `.codec_bin_section_1` (fourth column). The linker fails the build at zero | 87,932 bytes free |
+| Main RAM | `_estack` minus `end`. This gap is the main stack, which interrupts also use. Real stack use has never been measured; treat 4 KB as the floor until it is | 8,004 bytes free |
+
+The `.bin` is always 769,804 bytes whatever the code size, because the codec sits at a fixed address. File size tells you nothing.
+
+### 3.4 Check the image
+
+```
+cd md9600
+python3 -c "b=open('build/HW_V5/MD9600_firmware_V5HW.bin','rb').read(); print(len(b), b[:4].hex(), all(x==0xFF for x in b[0x6937C:0xB1F2C]))"
+```
+
+Expected: `769804 fcff0120 True` (size, initial stack pointer, codec area empty for the loader to fill).
+
+When a change adds something the user will look for by name (a menu entry, a label), **confirm it in the `.bin`, not only in the source.** Addresses in the image are file offset + `0x0800C000`. Example from the last round: the main-menu table was read back from the image (`nm` gives the address of `menuDataMainMenu`; it holds a count and a pointer to pairs of string number and screen number).
+
+### 3.5 Make the build identifiable
+
+Menu > Firmware info says which build is running, and **the user checks the build date there to confirm a flash took.**
+
+| On the radio | Comes from |
+|---|---|
+| Build date and time | The moment `menuFirmwareInfoScreen.c` was compiled |
+| `[ xxxxxxx D ]` | `GITVERSION` in the Makefile: the commit the image was built from. The last character is `+` when files under `md9600/` differ from that commit. `D` means the DMR codec is present, `F` that the radio was flashed FM-only |
+| `KD7YCX Edition v1.0`, one page down, on the first credits page | `EDITION_VERSION` in the Makefile |
+
+The Makefile recompiles that file whenever the commit or the version changes, so a build from a new commit always carries a new date. Two builds from the same state of the tree do not. While iterating on uncommitted changes, force it before the build that is handed over:
+
+```
+touch MD9600_firmware/application/source/user_interface/menuFirmwareInfoScreen.c && make all-hw
+```
+
+Then tell the user the date to expect (`YYYYMMDDHHMMSS`, local time of the build; quoting it to the minute is enough) and the seven characters.
+
+### 3.6 Hand over
+
+The user flashes from a different machine (this PC has no `pyusb`):
+
+```
+python3 md9600/MD9600_firmware/tools/opengd77_stm32_firmware_loader.py -m MD-9600 -s "MD9600-CSV(2571V5)-V26.45.bin" -f md9600/build/HW_V5/MD9600_firmware_V5HW.bin
+```
+
+The `-s` file is TYT's official firmware, which the user has; the loader takes the DMR voice codec from it. The bootloader is never overwritten, so a bad image is recovered by flashing a good one. Details in [HAL.md](HAL.md) section 17.
+
+Tell the user, in this order: which file to flash and the build date to expect; what is new and where to find it on the radio; what is deliberately not included; what could not be verified without the radio. Then update the documents (section 11).
+
+### 3.7 Publishing a release
+
+A release is a version number, a tag, and four images that anyone can trace back to their source.
+
+1. Raise `EDITION_VERSION` in the Makefile, add the version to [CHANGELOG.md](../CHANGELOG.md), update the README where it names the version, and commit.
+2. `cd md9600 && make release`. It refuses to run with uncommitted changes, runs the PC test, builds all four revisions from clean, and stages them in `dist/OpenGD77-MD9600-KD7YCX-v<version>/` with `SHA256SUMS`, the licence and the credits. It will not overwrite a release that is already staged.
+3. **The user flashes the V5 image from that folder and confirms it on the radio.** Nothing is published before that.
+4. Tag the commit the images were built from (`git tag -a v<version>`), push the branch and the tag, and attach the staged files to a GitHub release of that tag. The licence requires its text to travel with a binary, which is why `license.txt` is among the files.
+
+File names carry the version and the hardware revision: `OpenGD77-MD9600-KD7YCX-v1.0-HW_V5.bin`. Version numbers are `major.minor`. Each changelog entry states the OpenGD77 release and the TA8BMO edition the version is built on, so the number alone identifies the lineage.
+
+---
+
+## 4. Limits that shape every design
+
+The full list is [HAL.md](HAL.md) section 18. These are the ones that decided designs so far.
+
+| Limit | Consequence |
+|---|---|
+| **About 8 KB of main RAM left** | No large static buffers. Each new entry in the menu tables costs RAM, which is why Logs and Radio Setup are each *one* screen with several pages inside. The 64 KB of CCM RAM is completely unused and is the place to get memory if a feature needs it; that means adding a linker section, see [HAL.md](HAL.md) section 3 |
+| **88 KB of code space left** | Enough for several features. The on-radio manual costs 13 KB of it |
+| **`.ccmram` variables are not in CCM RAM and are not cleared** | On this radio they land in main RAM and hold noise at power-on. Code that uses them must initialise itself: see the marker scheme at the top of `menuChannelZone.c`. `.ccmnoload` (added to the linker script) is the same, for large decoder state |
+| **Audio decoders run in interrupt context** | See recipe 5.5. No flash writes, no display, no HR-C6000 access from there |
+| **Single-precision FPU only** | Use `float`, `sinf`, `1.0f`. A `double` anywhere in a hot path is done in software and pulls in library code |
+| **`snprintf` has no `%f`** | The build uses newlib-nano without float formatting. Format with integers (`"%d.%d"`), as the APRS screen does |
+| **No watchdog** | A loop that never ends hangs the radio until the supply is pulled. Everything called from the main loop must return quickly |
+| **`SPI0…` calls to the HR-C6000 can fail silently** | Another task may hold the link. Check the return value and retry on a later pass |
+| **`soundStartDMA()` hangs if the HR-C6000 is not clocking I2S** | Probe the clock first, as `tapI2SClockIsRunning()` in `fmAudioTap.c` does |
+| **The codeplug is the user's data** | Anything that writes it must be deliberate, confirmed on screen, and block PTT while it works (see `UI_CHANNEL_ZONE` in `applicationMain.c`). Tell the user to save the codeplug with the CPS first |
+| **The front panel has no digits** | Typing needs the keypad microphone. Design screens so that browsing works from the front panel alone |
+| **Radio font is ASCII** | Keep every on-screen string to characters 32 to 126. `english.h` must not be saved as UTF-8 |
+
+### Workarounds already in the tree: do not undo them
+
+| Where | What | Why |
+|---|---|---|
+| `dmr_codec/codec_interface.c`, `codec.h` | Calls into the codec blob load the address into R12 and use `BLX R12` | The stock `BL <address>` does not link with GCC 14 |
+| `Makefile` | Generates the 297,904-byte all-0xFF codec placeholder; adds `-I…/Core` for `codec_bin.S` | Replaces CubeIDE's post-build `codec_cleaner` step |
+| `STM32F405VGTX_FLASH.ld` | `.ccmnoload` section in main RAM | Decoder state that must not cost flash |
+| `uiLanguage.h`, `english.h`, `uiLocalisation.c` | Five strings appended at the very end, one of them (`games`) unused | Keeps the new labels at the same string numbers as on the handheld (275 to 278) and keeps existing `.gla` language files working |
+| `menuSystem.c` | `_Static_assert`s on table length and string numbers | A mismatch is otherwise silent: the menu just shows the wrong label or opens the wrong screen |
+| `fmAudioTap.c` | Two audio routes with automatic choice | The handheld's route alone decoded nothing on this radio |
+| `fmAudioTap.c`, `tapAdcBlock()` | DC removal and ×16 scaling of ADC samples | The decoders were written for 16-bit codec audio |
+| `fiveToneDecode.c`, `FT_ENERGY_SHARE` | A tone must hold 10% of the block's energy | Stops a strong Morse tone being taken for 5-Tone; makes detection independent of level |
+| `morseDecode.c`, stand-down branch of `cwEndBlock()` | Filters cleared while standing down | Without it Morse goes deaf for seconds after any 5-Tone or DTMF tone. This bug is also in the handheld source |
+| `applicationMain.c` | Force and codec-input settings reset when the Logs screen is not showing | They are diagnostics and must not outlive the page |
+
+---
+
+## 5. Recipes
+
+Each names a file to copy the pattern from. Copying a working pattern is much cheaper than reading the framework.
+
+### 5.1 Add a screen and a main-menu entry
+
+Files: `application/include/user_interface/menuSystem.h`, `application/source/user_interface/menuSystem.c`. Simplest model: `menuUserManual.c` (236 lines).
+
+1. Add an identifier to `enum MENU_SCREENS` in `menuSystem.h`, **at the end, just before `NUM_MENU_ENTRIES`**. (Screens below the "quickkey" comment line cannot be quick-key targets; that is fine.)
+2. Declare `menuStatus_t menuMyScreen(uiEvent_t *ev, bool isFirstRun);` in `menuSystem.h`.
+3. In `menuSystem.c` add `NULL,` at the same position in the `.data = { … }` initialiser, and `{ menuMyScreen, NULL, NULL, 0 },` at the same position in `menuFunctions[]`. **Three lists, same order.** A `_Static_assert` catches a wrong count but not a wrong order.
+4. For a main-menu row, add `{ stringNumber, UI_MY_SCREEN },` to `mainMenuItems[]`. The label is a string *number* in the language table (recipe 5.2).
+5. Write the screen. The skeleton:
+
+```c
+menuStatus_t menuMyScreen(uiEvent_t *ev, bool isFirstRun)
+{
+	if (isFirstRun)
+	{
+		keypadAlphaEnable = false;            // true only where text is typed
+		menuDataGlobal.numItems = MY_ROWS;    // for a list
+		menuDataGlobal.currentItemIndex = 0;
+		myDraw();
+		return (MENU_STATUS_LIST_TYPE | MENU_STATUS_SUCCESS);
+	}
+	if (ev->hasEvent == false) { return MENU_STATUS_SUCCESS; }   // or do timed repaints here, using ev->time (ms)
+	if ((ev->events & FUNCTION_EVENT) && (ev->function == FUNC_REDRAW)) { myDraw(); return MENU_STATUS_SUCCESS; }
+	// keys: recipe 5.4
+	if (KEYCHECK_SHORTUP(ev->keys, KEY_RED)) { menuSystemPopPreviousMenu(); }
+	return MENU_STATUS_SUCCESS;
+}
+```
+
+**If the feature has several pages, keep them inside one screen function with a mode variable** (`menuLogs.c`: hub, APRS, call list, call detail, Morse, two confirm pages). Do not add a table entry per page.
+
+### 5.2 Add a label to the language table
+
+Only needed for text shown by the generic menu lists (main menu, Contacts, Options). Text drawn by your own screen can be a plain English literal, and so far always is.
+
+1. Append the field **at the very end** of `stringsTable_t` in `application/include/user_interface/languages/uiLanguage.h`. Never insert in the middle. Do not change `LANGUAGE_TAG_VERSION`.
+2. Give it a value at the end of `english.h` (16 characters at most).
+3. Give it the same value in the `userLanguage` initialiser in `uiLocalisation.c`, so a language file merged at flash time leaves it in English.
+4. Its string number is its position in the struct counting `LANGUAGE_NAME` as 0. The next free number is **279**. Add a `_Static_assert(MENU_STRING_INDEX(field) == 279, …)` beside the existing ones in `menuSystem.c`.
+
+### 5.3 Draw on the display
+
+128 × 64 pixels, one colour. Draw into the buffer, then `displayRender()`. Theme and colour calls compile to nothing here.
+
+| Font | Cell | Fits | Used for |
+|---|---|---|---|
+| `FONT_SIZE_1` | 6 × 8 | 21 characters, 8 lines | Dense text, detail pages |
+| `FONT_SIZE_2` | 8 × 8 | 16 characters | Titles |
+| `FONT_SIZE_3` | 8 × 16 | 16 characters, 3 rows under a title | Menu rows |
+
+Two layouts cover everything built so far:
+
+- **List menu:** `menuDisplayTitle("TITLE")` (text at y=3, rule at y=13), then three rows at y = 16, 32, 48 with the selected row in the middle. Loop `i` from `MENU_START_ITERATION_VALUE` to `MENU_END_ITERATION_VALUE`, get the item with `menuGetMenuOffset(count, i)`, draw with `menuDisplayEntry(i, mNum, text, -1, THEME_ITEM_FG_MENU_ITEM, THEME_ITEM_FG_OPTIONS_VALUE, THEME_ITEM_BG)`. **Row text must be 16 characters or fewer**; it is copied into a 17-byte buffer. Copy `umDrawList()` from `menuUserManual.c`.
+- **Text page:** small-font lines with `displayPrintAt(x, y, text, FONT_SIZE_1)`. Six lines at y = 16 + 8k under a normal title, or six at y = 11 + 9k under a one-line inverse header (the APRS pages). Truncate to 21 characters before printing; `aprsDrawLine()` in `menuAPRSLog.c` does.
+
+Other calls: `displayClearBuf()`, `displayPrintCentered(y, text, font)`, `displayPrintCore(x, y, text, font, TEXT_ALIGN_LEFT, inverted)`, `displayFillRect`, `displayDrawRect`, `displayDrawFastHLine`, `displayDrawFastVLine`. `displayLightTrigger(false)` wakes the backlight.
+
+### 5.4 Read keys
+
+What a menu screen receives on this radio:
+
+| Physical control | Arrives as | Test with |
+|---|---|---|
+| Front Up / Down | `KEY_FRONT_UP` / `KEY_FRONT_DOWN` | `KEYCHECK_PRESS` (repeats while held) |
+| Microphone Up / Down | `KEY_UP` / `KEY_DOWN` | `KEYCHECK_PRESS` |
+| Channel knob; microphone B / C | `KEY_ROTARY_INCREMENT` / `_DECREMENT`; `KEY_RIGHT` / `KEY_LEFT` | `KEYCHECK_PRESS` |
+| Ent; microphone green | `KEY_GREEN` | `KEYCHECK_SHORTUP`; held: `KEYCHECK_LONGDOWN` |
+| Back; microphone A | `KEY_RED` | `KEYCHECK_SHORTUP` |
+| P4; microphone `*` | `KEY_STAR` | `KEYCHECK_SHORTUP` |
+| Microphone `#`, digits | `KEY_HASH`, `'0'`–`'9'` | `KEYCHECK_SHORTUP`, `KEYCHECK_SHORTUP_NUMBER` |
+
+Always accept both variants of a direction. The four lines every screen here starts with:
+
+```c
+bool down  = (KEYCHECK_PRESS(ev->keys, KEY_DOWN)  || KEYCHECK_PRESS(ev->keys, KEY_FRONT_DOWN));
+bool up    = (KEYCHECK_PRESS(ev->keys, KEY_UP)    || KEYCHECK_PRESS(ev->keys, KEY_FRONT_UP));
+bool right = (KEYCHECK_PRESS(ev->keys, KEY_RIGHT) || KEYCHECK_PRESS(ev->keys, KEY_ROTARY_INCREMENT));
+bool left  = (KEYCHECK_PRESS(ev->keys, KEY_LEFT)  || KEYCHECK_PRESS(ev->keys, KEY_ROTARY_DECREMENT));
+```
+
+- The release after a long press is not a short-up, so "Ent" and "Ent held" can mean different things on one page.
+- To act once on a held key: `KEYCHECK_LONGDOWN(…) && (KEYCHECK_LONGDOWN_REPEAT(…) == false)`.
+- Letters: set `keypadAlphaEnable = true` on the row that takes text and the microphone digits cycle through letters as on a phone. Model: the name fields in `menuChannelZone.c`.
+- A function that only the microphone can reach (`#`, digits) needs a front-panel alternative. So far: "Ent held" for delete-all, P4 for diagnostics.
+
+### 5.5 Use the receiver's audio (add a decoder)
+
+All receive audio comes through the hub, `application/source/functions/fmAudioTap.c`. It runs the two capture routes, picks one, and hands **160 samples of signed 16-bit audio at 8,000 samples a second, every 20 ms**, to each decoder in `tapDeliver()`.
+
+1. Write `void myDecodeAudioSamples(const int16_t *samples, int count)` and add the call at the end of `tapDeliver()`, beside the other four.
+2. **That function runs inside a DMA interrupt.** It may do arithmetic and write to its own state. It may not write flash or EEPROM, draw, beep, touch the HR-C6000, or take long: four decoders already share the 20 ms.
+3. Leave results in a "pending" variable and pick them up in `void myDecodeTick(bool hasSignal)`, called from the main loop beside the other tick functions in `applicationMain.c` (search for `fmAudioTapTick`). Logging, beeping and screen updates happen there. Model: `aprsPending` / `aprsDecodeTick()` in `aprsDecode.c`.
+4. When the decoder is *certain* it decoded something (a checksum passed, a complete code), call `fmAudioTapNoteDecode()` from the tick. That is how the hub learns which audio route works.
+5. Do not assume a signal level. Levels on this radio were never measured and differ between the two routes. Compare against the block's own energy, not against a constant; see `FT_ENERGY_SHARE` in `fiveToneDecode.c`.
+6. Capture runs only on FM, with the squelch open, when not transmitting. Session start and end hooks are `tapSessionBegin()` and `tapSessionEnd()`.
+7. Which of the two routes carries the audio on the user's radio has not been written down yet. The `Src` line of the diagnostics page shows it; record the answer in [HAL.md](HAL.md) section 14 when it is known.
+
+To capture some *other* analogue signal, `application/source/interfaces/rxAudioAdc.c` (214 lines) is the model: a timer triggers the ADC, DMA collects blocks, an interrupt hands over each half buffer. Check [HAL.md](HAL.md) section 11 for which timers and DMA streams are still free.
+
+### 5.6 Keep data across power-off
+
+The radio's "EEPROM" is emulated in SPI flash: `EEPROM_Read(address, buf, size)` and `EEPROM_Write(address, buf, size)`, both returning `bool`.
+
+| Address | Used by |
+|---|---|
+| `0x604B` | Settings (`nonVolatileSettings`) |
+| `0x6400`–`0x651F` | Morse log (`morseDecode.c`) |
+| `0x6600`–`0x69FF` | Call log, 32 records of 32 bytes (`callLog.c`) |
+| `0x6A00` | Call log "cleared" marker |
+| `0x7500` onward | Codeplug. Do not use |
+
+- For new data: `0x6A10` up to `0x74FF`. No address in that range appears anywhere in the source, and the CPS's codeplug area starts at `0x7500`. Start each block with a magic number and a version, and treat a mismatch as "empty": the area is `0xFF` or stale on a radio that has never run the feature. Model: `cwStoreLoad()` in `morseDecode.c`.
+- Everything from `0x6000` to `0x6FFF` shares one 4 KB flash sector with the settings, and a write rewrites the whole sector. Keep writes rare.
+- Flash wears. Write when something changes, never on a timer.
+- A single small value can go in a spare settings field. `nonVolatileSettings.UNUSED_1` holds the 5-Tone standard as `0xA500 + index` (the mark tells a real value from leftovers); `UNUSED_2` is still free. Use `settingsSet()` so it is saved.
+- Never write from interrupt context.
+
+### 5.7 Add a row to an existing options screen
+
+Model: the 5-Tone row in `menuGeneralOptions.c` (search for `GENERAL_OPTIONS_FIVE_TONE_STANDARD`). Add the enum value **last**, so no existing row or quick-key moves, then handle it in each `switch` that lists the rows: the draw, the left/right change, and the save.
+
+### 5.8 Beep, and wake the display
+
+`soundSetMelody(MELODY_ACK_BEEP)` from the main loop. Beeps are generated by the HR-C6000 and do not interfere with audio capture. **Never print or grep `sound.c` without line limits: line 59 is a 12,900-character table.**
+
+### 5.9 Change the on-radio manual
+
+Edit [md9600/usermanual/manual_en.txt](../md9600/usermanual/manual_en.txt), then:
+
+```
+cd md9600 && python3 usermanual/gen_user_manual.py && make HW=5
+```
+
+Format: `@@ Topic` starts a topic (16 characters at most), `[HEADING]` a sub-heading (20 at most), `- item` a list item. ASCII only; the script wraps to 20 characters and stops on anything it cannot show. **When a feature changes what the user sees, update the manual in the same change**, and check every claim in it against the code.
+
+### 5.10 Find out something only the radio can tell you
+
+No schematic exists and nobody here can probe the board. When a design depends on an unknown (is there a signal on this pin, at what level, does this chip clock in this mode):
+
+1. **Build both alternatives** if that is affordable, and let the firmware choose at run time.
+2. **Put the measurement on a screen.** The diagnostics page (`aprsDrawDiag()` in `menuAPRSLog.c`) already shows levels on both audio routes, the DC level of the ADC pin, the I2S clock state and decoder counters. Add a line there.
+3. Give the user one thing to look at and say what each outcome means.
+
+This is how the audio problem was solved in one flash instead of several.
+
+---
+
+## 6. The PC test
+
+`make hosttest` builds [md9600/hosttest/test_aprs.c](../md9600/hosttest/test_aprs.c) (1,295 lines) together with **the real firmware source files** named in `HOSTTEST_SRC` in the Makefile, for the PC.
+
+How it works:
+
+- `hosttest/stubs/` comes first on the include path, so a header there replaces the firmware header of the same path. Headers not stubbed are the real ones. The stubs declare only what the files under test use.
+- `test_aprs.c` implements the hardware behind those stubs: a display that records every call into a 21 × 8 character grid and fails on text past the edge of the glass; an EEPROM array (`simEeprom`); a millisecond clock; both audio routes.
+- It generates its own audio: `modPacket()` (AFSK APRS), `genDtmf()`, `genFiveTone()`, `genMorse()`, into a 20-second buffer.
+
+The handles for a new test:
+
+| Call | Does |
+|---|---|
+| `simPass(hasSignal)` | One millisecond of the main loop; delivers an audio block on each running route every 20 ms |
+| `playAll()` | Plays the audio buffer as one squelch opening, with silence before and after |
+| `simCodecFeed`, `simAdcFeed` = `FEED_AUDIO` / `FEED_SILENT` / `FEED_NOISE`; `simAdcBias` | What each route carries |
+| `key(k, event)` | A key event into the screen under test. `event` is `SHORT_PRESS`, `ARROW` (a repeating press) or `HELD` |
+| `idle(ms)` | Time passing with the screen open |
+| `showScreen(title)`, `gridHas(text)` | Print the display; ask whether text is on it |
+| `CHECK(condition, "message", …)` | Counts a failure and carries on |
+
+To put another firmware file under test: add it to `HOSTTEST_SRC`, run, and add to the stubs whatever the compiler reports missing. Keep stub behaviour identical to the firmware's where the test depends on it; a stub of `menuGetMenuOffset()` that differed from the real one cost a debugging round.
+
+What it is for: **logic.** It found four real faults before any flash, one of them a bug in the handheld source. Extend it for every new decoder and every screen with state.
+
+What it cannot show: real audio levels, interrupt timing and CPU load, the display's actual look, anything involving the HR-C6000 or the codeplug on a real radio. The Radio Setup screens (`menuChannelZone.c`) are not under test at all.
+
+---
+
+## 7. Porting a feature from the TA8BMO handheld
+
+The handheld tree is a modified copy of the stock handheld source, so TA8BMO's work on any feature is the difference between two trees. Both are reference folders that are not in the repository (section 2). From the repository root:
+
+```
+STOCK=upstream/MDUV380_20240908/OpenGD77_MDUV380_DM1701_20240908/MDUV380_firmware/application
+diff -rq $STOCK opengd77/MDUV380_firmware/application | grep -v languages/         # which files
+diff -u  $STOCK/source/user_interface/menuGeneralOptions.c opengd77/MDUV380_firmware/application/source/user_interface/menuGeneralOptions.c
+```
+
+Method:
+
+1. Find the feature's files and hunks with the diff above. Files that exist only in the TA8BMO tree are whole new modules; files that differ carry the hooks.
+2. For each changed stock file, apply the same hunks to the MD-9600 copy. The two stock trees are close relatives, so most hunks apply with small changes.
+3. For each new module, copy it and adapt it using the table below.
+4. Compare with the handheld's look: the README and screenshots in [TA8BMO's repository](https://github.com/TA8BMO/OpenGD77-TA8BMO) (local copies, where present, are `docs/TA8BMO-README.md` and `docs/screenshots/`). **The user judges the result against their handheld.**
+
+What changes every time:
+
+| On the handheld | On the MD-9600 |
+|---|---|
+| 160 × 128 colour display, seven menu rows, 25-character small-font lines | 128 × 64 one colour, three rows of 16, lines of 21. Screens are redrawn, not scaled. Logic is kept |
+| Full keypad on the radio | No digits on the front panel; the knob arrives as Left / Right in menus (recipe 5.4) |
+| Decoders pull audio from an I2S buffer number (`…AudioBlock(bufNum)`), capture code lives inside `fiveToneDecode.c` | Decoders take samples (`…AudioSamples(samples, count)`) from the hub (recipe 5.5). Drop the capture code |
+| `.ccmram` is real CCM RAM | It is main RAM and uninitialised (section 4) |
+| Main RAM "full to the byte" | 8 KB free, 64 KB of CCM unused |
+| Hooks into the recorder (`voiceRecorderNoteCaller()` and the like) | The recorder is not ported. Replace with `fmAudioTapNoteDecode()` where the meaning is "a real signal was decoded", otherwise remove |
+| `uiDataGlobal.displayQSOState = …` after a decode, to repaint channel-screen overlays | The overlays are not ported; those lines were removed from the Morse and DTMF decoders |
+| Several built-in languages, Turkish first | English, plus one language merged at flash time. New screen text is English literals |
+| Receiver audio is read from the HR-C6000 codec over I2S | That route decoded nothing here; the hub also samples an ADC pin ([HAL.md](HAL.md) section 14). The speaker path is analogue and does not pass through the processor, so **anything that must play audio back needs design work, not a port**: the only existing way out to the speaker is the one voice prompts use |
+| String numbers 274 to 278 | Kept identical here on purpose |
+
+Not yet ported, with where it lives in `opengd77/MDUV380_firmware/application/source/`:
+
+| Feature | Source | What makes it hard here |
+|---|---|---|
+| RX Recorder (fourth row of Logs) | `functions/voiceRecorder.c`, parts of `sound.c` | Recording can take samples from the hub. Playback has to go out the way voice prompts do ([HAL.md](HAL.md) section 18, trap 17). Storage space and RAM need working out |
+| 5-Tone automatic reply, sending 5-Tone and Morse | Reply logic in `functions/fiveToneDecode.c` (search `FiveToneReply`), sending in `user_interface/uiTxScreen.c`, a per-channel flag in `codeplug.c` | Tone generation into the transmit path on this hardware has not been looked at |
+| Last received code and Morse marker on the channel and VFO screens | `uiChannelMode.c`, `uiVFOMode.c`, `uiUtilities.c` | Screen space on 128 × 64. Otherwise straightforward |
+| APRS message acknowledgement and reply | `functions/aprs.c`, `aprsDecode.c`, `uiTxScreen.c` | Needs the transmit side of the stock APRS beacon |
+| Tone finder | `functions/toneFinder.c` | Not examined |
+| Fox hunt | `user_interface/menuRSSIScreen.c`, hooks in `uiChannelMode.c` and `uiVFOMode.c` | Not examined |
+| Games, photo, colour themes, Cyrillic | `uiChannelMode.c`, `photoTA8BMO.h`, the display driver | Bound to the colour display. Low value on this screen |
+
+The decoder files already ported were deliberately kept close to TA8BMO's, so his later fixes can be merged by diffing again.
+
+---
+
+## 8. Reading the source without drowning in it
+
+Most of the cost of the first round was reading. What to avoid:
+
+| File | Lines | Advice |
+|---|---|---|
+| `functions/sound.c` | 626 | **Line 59 is 12,900 characters.** Always `cut -c1-200` |
+| `user_interface/uiUtilities.c` | 4,433 | Grep for the function, read 40 lines |
+| `user_interface/uiVFOMode.c`, `uiChannelMode.c` | 3,700 each | The channel and VFO screens. Read by line range only |
+| `user_interface/menuChannelZone.c` | 3,097 | Radio Setup. Its header comment and mode enum (lines 40 to 130) explain the structure |
+| `functions/codeplug.c` | 2,608 | Grep the header `codeplug.h` for the function you need first |
+| `functions/aprsDecode.c` | 1,954 | TA8BMO's decoder. Treat as a black box unless decoding itself is the task |
+| `languages/uiLanguage.h`, `english.h` | 340 each | Never grep for `LANGUAGE_TEXTS_LENGTH`: it is on every line |
+
+Habits that kept output small: `grep -n … | cut -c1-180 | head -40`; `sed -n 'A,Bp'` for a known range; `diff` against the stock tree to see only what the port changed in a file.
+
+Where to look for something:
+
+| Question | Start at |
+|---|---|
+| What happens every pass of the main loop | `applicationMain.c`, search for `fmAudioTapTick` |
+| How a stock screen does X | The `menu*.c` file of that screen; all follow the skeleton in recipe 5.1 |
+| Is the squelch open | `trxCheckAnalogSquelch()` in `trx.c`; its result is `fmHasSignal` in the main loop |
+| Pin names and ports | `Core/Inc/main.h` |
+| Peripheral set-up at start | `Core/Src/main.c` (`MX_…_Init`), `Core/Src/stm32f4xx_hal_msp.c` |
+| Which interrupt handlers exist | `Core/Src/stm32f4xx_it.c`; `rxAudioAdc.c` defines `DMA2_Stream3_IRQHandler` itself |
+| Codeplug layout and helpers | `application/include/functions/codeplug.h` |
+
+---
+
+## 9. Working with the user
+
+- The user owns a UV390 handheld running the TA8BMO edition and this MD-9600. **What they see on the handheld is the specification** for anything ported. A narrower scope chosen by the developer and written in a document does not count as agreed.
+- They test on the real radio and report what they see. They flash on another machine and confirm the flash by the build date.
+- When they report something missing or not working, the next reply should contain the fix, not an explanation of what the build does contain and not a request to look again. Ask for a reading from the radio only when nothing else can answer the question, and make it one specific thing (recipe 5.10).
+- Reports: results first and short. Say plainly what is not included and what could not be verified without the radio, in the first report, before they find it.
+- Never say something works on the radio until they have said so.
+
+---
+
+## 10. Mistakes already made
+
+So that they are made only once.
+
+1. **Scoping the first build to "APRS only"** when the user expected the handheld's three menus. A whole flash cycle and the user's patience were spent on it.
+2. **Answering "nothing changed" with "there is an entry, please look again."** See section 9.
+3. **Trusting one unproven audio route.** The handheld's method was ported faithfully and delivered nothing. The fix was to build the alternative as well and show both on screen.
+4. **Assuming the handheld's numbers.** Clock speed, RAM layout, ADC timing and signal levels all differ. Check [HAL.md](HAL.md); the first ADC sample-time choice was wrong for this radio's 72 MHz clock.
+5. **Fixed thresholds in decoders.** They only held at the level the handheld's codec produces.
+6. **A test stub that did not match the firmware function it replaced.**
+7. **Unbounded output:** printing a file that holds a 12,900-character line; grepping for a token that is on every line of a header.
+8. **Forgetting the build date.** An incremental build does not change it, and then the user cannot tell whether the flash took.
+9. **Documents with links relative to the wrong folder.** These documents live in `docs/`; links to source need `../`.
+
+---
+
+## 11. Before you call a change done
+
+- [ ] `make hosttest` ends with `ALL PASSED (0 failures)`, and covers the new logic
+- [ ] `make all-hw` builds all four revisions with zero warnings
+- [ ] Code space and RAM checked (3.3); image checked (3.4)
+- [ ] Anything the user will look for by name is confirmed present in the V5 `.bin`
+- [ ] The final build is from a new commit, or `menuFirmwareInfoScreen.c` was touched first; build date and commit noted
+- [ ] On-radio manual updated if behaviour or menus changed, and regenerated
+- [ ] [aprs_port.md](aprs_port.md) updated: what was added, how to use it, what is unproven
+- [ ] [CHANGELOG.md](../CHANGELOG.md) and the README updated if users will notice the change; [CREDITS.md](../CREDITS.md) if something new was ported
+- [ ] [HAL.md](HAL.md) updated if a pin, timer, DMA stream, ADC, storage address or anything else about the hardware was used or learned. Mark what the user has confirmed on the radio and what is still inferred
+- [ ] This file updated if a recipe changed, a limit moved (the two budgets in 3.3, the next free string number in 5.2, the free storage range in 5.6), or a new mistake is worth recording
+- [ ] Report to the user as in 3.6
+
+## Licence
+
+OpenGD77 and everything derived from it may not be used commercially. Every source file carries the licence header; new files copy it (see the top of `menuLogs.c`). Files derived from TA8BMO's work keep his copyright line, with `Copyright (C) 2026 KD7YCX (MD-9600 port)` under it. Who did what in the project as a whole is in [CREDITS.md](../CREDITS.md).

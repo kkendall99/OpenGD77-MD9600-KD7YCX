@@ -1,0 +1,30 @@
+# Build output (make, make hosttest)
+/md9600/build/
+/md9600/hosttest/build/
+
+# Made by the Makefile: an empty, 0xFF-filled stand-in for the AMBE codec.
+# The real codec is never part of this source. The firmware loader adds it
+# from the official TYT firmware when the radio is flashed.
+/md9600/MD9600_firmware/application/source/linkerdata/codec_bin_section_1.bin
+
+# The compiler, fetched by scripts/fetch-toolchain.sh
+/toolchain/
+
+# Release files staged by "make release"
+/dist/
+
+# Optional reference trees used when porting (docs/dev-instructions.md,
+# section 7). They are other people's projects and are not redistributed here.
+/upstream/
+/opengd77/
+/original/
+/docs/TA8BMO-README.md
+/docs/screenshots/
+
+# Python, editor and OS clutter
+__pycache__/
+*.pyc
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
