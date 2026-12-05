@@ -188,7 +188,7 @@ release:
 	@[ ! -e $(RELEASE_DIR) ] || { echo "release: $(RELEASE_DIR) is already there. Move it away, or raise EDITION_VERSION"; exit 1; }
 	$(MAKE) clean
 	@mkdir -p build
-	@$(MAKE) hosttest > build/hosttest.log 2>&1 || { tail -n 20 build/hosttest.log; echo "release: the PC test failed"; exit 1; }
+	@$(MAKE) --no-print-directory hosttest > build/hosttest.log 2>&1 || { tail -n 20 build/hosttest.log; echo "release: the PC test failed"; exit 1; }
 	@echo "PC test: $$(tail -n 1 build/hosttest.log)"
 	$(MAKE) all-hw
 	mkdir -p $(RELEASE_DIR)

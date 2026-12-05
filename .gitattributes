@@ -1,0 +1,4 @@
+# Keep every file byte-for-byte as committed. The tree mixes line endings and
+# character sets inherited from upstream (english.h is not UTF-8), and a
+# checkout must not convert any of them.
+* -text
