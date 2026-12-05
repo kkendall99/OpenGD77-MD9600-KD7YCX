@@ -1,0 +1,318 @@
+# On-radio user manual for the MD-9600 build of the TA8BMO Special Edition.
+# Build the header with:  python3 usermanual/gen_user_manual.py   (from md9600/)
+#
+# @@ Topic   starts a topic (16 characters at most)
+# [HEADING]  a sub heading
+# - item     a list item
+# ASCII only. Text is wrapped to 20 characters by the script.
+
+@@ Overview
+This is OpenGD77 for the MD-9600 with the menus of the TA8BMO Special Edition added.
+
+[NEW IN THE MENU]
+- Logs: APRS Log, Call Log and Morse Log.
+- User Manual: this text.
+- Radio Setup: make channels and zones, set the callsign, APRS settings and a power-on password, all without a computer.
+
+[NEW ELSEWHERE]
+- Contacts > 5T Contacts: names for 5-Tone and DTMF codes.
+- Channel details > Delete Channel.
+- Options > General options > 5-Tone: the 5-Tone standard to listen for.
+
+[WHAT IT RECEIVES]
+On any FM channel the radio listens for APRS packets, 5-Tone calls, DTMF codes and Morse code, and writes what it hears to the Logs.
+
+Nothing has to be switched on. Reception is on FM only, not on DMR.
+
+@@ How to Read
+[IN THE TOPIC LIST]
+- Up / Down or the knob: choose a topic.
+- Ent: open it.
+- Back: leave the manual.
+
+[IN A TOPIC]
+- Up / Down: one line.
+- Knob, or B / C on the microphone: one screen.
+- Ent: the next topic.
+- Back: the topic list.
+
+The bar on the right shows where you are in the topic.
+
+@@ Keys
+[FRONT PANEL]
+- Ent: open, save, yes. Called Green in some screens.
+- Back: go back, no. Called Red in some screens.
+- Up / Down: move through a list.
+- Knob: move through a list, or change the value of the row.
+- P4: the same as * on the microphone.
+
+[MICROPHONE]
+- Digits: numbers. In a name field also letters: press a key again for its next letter.
+- B / C: the same as turning the knob.
+- A: Back.
+- * and #: as each screen says.
+
+[TYPING]
+Names, frequencies and codes are typed on the microphone keypad. The front panel has no digits, so Radio Setup needs the keypad microphone.
+
+- Back: delete the last character.
+- Hold Back: leave without saving.
+
+@@ Logs
+Menu > Logs.
+
+Three rows, each with the number of entries it holds:
+
+- APRS Log: stations heard.
+- Call Log: 5-Tone and DTMF codes heard.
+- Morse Log: Morse text copied.
+
+Ent opens the row. Back returns.
+
+The Call Log and the Morse Log are kept when the radio is switched off. The APRS Log is not.
+
+The handheld edition has a fourth row, RX Recorder. It is not in this build.
+
+@@ APRS Log
+Menu > Logs > APRS Log.
+
+The radio decodes 1200 baud APRS packets on the FM channel it is on. Tune to the APRS frequency of your region, for example 144.390 in North America or 144.800 in Europe, and leave it there.
+
+Each packet decoded gives a short beep. The log is filled whether this screen is open or not.
+
+[THE LIST]
+One row per station, newest first, 16 at most. A station heard again moves to the top. With a GPS fix or a stored position the row also shows distance and direction.
+
+- Up / Down or knob: choose a station.
+- Ent: open it.
+- # on the microphone: clear the list.
+- Hold Ent, or P4: diagnostics.
+- Back: back to Logs.
+
+[A STATION]
+Callsign, how long ago, direct or through which digipeater, distance and bearing, position, and the comment or message text.
+
+- Up / Down: next or previous station.
+- Back: the list.
+
+@@ APRS Problems
+If stations are on the air and nothing is logged, open Menu > Logs > APRS Log, then hold Ent (or press P4) for the diagnostics page.
+
+The radio can take receive audio from two places: a converter input of the processor (ADC) and the radio's audio chip (Cdc). In Auto it listens to the one that carries sound and stays with the one that has decoded something.
+
+[THE LINES]
+- Src: the choice, then the one in use. A * means it has decoded a packet or a code.
+- ADC lvl: sound level on the first route.
+- Cdc lvl: sound level on the second route.
+- Tone: how much of the sound looks like APRS tones.
+- ok / bad: packets with a good and a bad checksum.
+
+[WHAT TO LOOK FOR]
+Open the squelch on a busy channel. A lvl number that jumps with the sound means that route works. Both staying under about 30 means no audio is reaching the decoder.
+
+- lvl moves, Tone stays low: it is not APRS, or the signal is weak or distorted.
+- Tone high, bad counts up: packets are heard but damaged. Try a stronger station.
+
+[KEYS]
+- Up / Down: Auto, ADC only, Cdc only.
+- Knob: input of the audio chip (RX is normal).
+- Ent: force listening with the squelch closed.
+- Back: leave.
+
+The Auto / ADC / Cdc choice lasts until the radio is switched off. The other two end when you leave the page.
+
+@@ Call Log
+Menu > Logs > Call Log.
+
+Every 5-Tone call and every DTMF code heard on an FM channel is logged with its time, newest first. The last 32 are kept, also when the radio is off.
+
+[THE LIST]
+Time, 5T or DT, then the code. If the code has a name in 5T Contacts the name is shown instead.
+
+- Up / Down or knob: choose.
+- Ent: details: the whole code, its name, the frequency, date and time.
+- Hold Ent, or hold # on the microphone: delete all. The radio asks first: Ent yes, Back no.
+- Back: back to Logs.
+
+The time needs the clock to be set: from GPS, or in Menu > Radio infos.
+
+@@ 5-Tone and DTMF
+[5-TONE]
+A 5-Tone call is a short row of tones that stands for a number, used for selective calling. There are several standards with different tones.
+
+Choose yours in Menu > Options > General options, last row, 5-Tone. Turn the knob to change it, Ent to save. The choices are CCIR, CCIR-70, ZVEI-1, ZVEI-2, PZVEI and EIA.
+
+Only the chosen standard is decoded.
+
+[DTMF]
+The tones of a telephone keypad. All 16 are decoded: 0-9, A-D, * and #. Nothing has to be set.
+
+[NAMES]
+Menu > Contacts > 5T Contacts keeps a list of codes with names. A logged code that is in the list is shown by its name.
+
+- First row: new contact.
+- Ent on a contact: edit it. The form also has a delete row.
+- Name: microphone keypad.
+- Code: digits, * and # from the keypad. The knob steps the last character through all symbols, for A-D.
+
+[NOT IN THIS BUILD]
+The radio only listens. It does not answer a 5-Tone call and does not send 5-Tone.
+
+@@ Morse Log
+Menu > Logs > Morse Log.
+
+The radio copies Morse code sent as a tone on an FM channel (MCW), from about 6 to 37 words per minute. It finds the pitch and the speed by itself.
+
+[THE SCREEN]
+- Now: what is being copied at this moment.
+- Below it: a stored message with the frequency it was heard on.
+
+- Up / Down or knob: older and newer messages.
+- Hold Ent, or hold # on the microphone: delete all. Ent yes, Back no.
+- Back: back to Logs.
+
+Messages are kept when the radio is off.
+
+A letter that could not be read is shown as *. Noise and voice can leave a few stray letters.
+
+Morse on SSB or as an unmodulated carrier cannot be copied: this is an FM radio.
+
+@@ Radio Setup
+Menu > Radio Setup.
+
+Makes and changes channels, zones and settings in the radio's memory without a computer.
+
+Read your codeplug with the CPS and save it BEFORE you use this menu for the first time. Then you can always put it back.
+
+The transmitter is locked while this menu is open.
+
+- New Channel
+- New Zone
+- Edit Zones
+- Callsign
+- APRS Settings
+- Power-on Passwd
+
+Each has its own topic after this one.
+
+Typing needs the microphone keypad. See the topic Keys.
+
+@@ New Channel
+Menu > Radio Setup > New Channel.
+
+Makes an FM channel and puts it in a zone.
+
+[THE ROWS]
+- Name: up to 16 characters.
+- RX: receive frequency in MHz. Type the digits.
+- TX: transmit frequency. Left empty it is the same as RX.
+- RX Tone / TX Tone: CTCSS or DCS. Knob to step, none at the start.
+- BW: 25 or 12.5 kHz.
+- Zone: the zone it goes into. Knob to choose.
+- Save: Ent.
+
+Up / Down move between the rows. Back deletes a character. Hold Back to give up.
+
+The frequency must be inside the bands of the radio, or it says Out of band.
+
+For a DMR channel, or for power, squelch and the other settings, open the new channel and use Menu > Channel details.
+
+@@ Zones
+[NEW ZONE]
+Menu > Radio Setup > New Zone. Type a name, Ent to make it. The zone starts empty: New Channel can put channels into it.
+
+[EDIT ZONES]
+Menu > Radio Setup > Edit Zones. Choose a zone, Ent, then:
+
+- Rename.
+- Channels: every channel of the radio. [*] marks the ones in this zone. Ent puts the channel in or takes it out.
+- Delete Zone: the zone goes, its channels stay in the radio.
+
+@@ Delete Channel
+Open the channel, then Menu > Channel details, last row: Delete Channel.
+
+The radio asks first and starts on NO. Turn the knob to YES and press Ent.
+
+If a power-on password is set it is asked for first.
+
+The channel is taken out of every zone and erased. This cannot be undone on the radio. Only a codeplug saved with the CPS brings it back.
+
+@@ Callsign
+Menu > Radio Setup > Callsign.
+
+The callsign of the radio: the name it shows when switched on and the sender of its own APRS beacons. Letters and digits, 8 at most. Ent saves.
+
+@@ APRS Settings
+Menu > Radio Setup > APRS Settings.
+
+The APRS configurations of the codeplug, 8 at most. They are what the radio's own APRS beacon sends. They are not needed for receiving.
+
+- First row: a new one.
+- Ent on one: edit it.
+
+[THE ROWS]
+- Name.
+- SSID: 0 to 15.
+- Path 1 / Path 2: for example WIDE1-1 and WIDE2-1. Path 2 may be empty.
+- Icon: knob to choose.
+- Comment: up to 23 characters.
+- Pos: GPS, or a fixed position. The knob switches between them. Ent stores where the radio is now as the fixed position.
+- Save, and Delete on one that exists.
+
+To use one, set it on a channel: Menu > Channel details, APRS row. Beacon timing is in Menu > Options > APRS options.
+
+@@ Password
+Menu > Radio Setup > Power-on Passwd.
+
+A number the radio asks for when it is switched on, and before a channel is deleted.
+
+- Type up to 6 digits on the microphone, Ent, then type them again, Ent.
+- To switch it off: press Ent twice with nothing typed.
+- If one is set, the old one is asked for first.
+
+Without the password the radio cannot be used. Write it down. A codeplug written with the CPS replaces it.
+
+@@ Troubleshooting
+[NO NEW MENU ROWS]
+Logs, User Manual and Radio Setup are the last three rows of the main menu. From the first row, one step up reaches them.
+
+[NO APRS]
+See the topic APRS Problems.
+
+[NO 5-TONE]
+Check the standard: Menu > Options > General options > 5-Tone. The channel must be FM and the squelch open.
+
+[WRONG TIMES]
+Set the clock in Menu > Radio infos, or wait for a GPS fix.
+
+[CANNOT TYPE]
+Typing needs the microphone with the keypad.
+
+[CHANNEL NOT SAVED]
+- Name needed / RX needed: fill the row.
+- Out of band: the frequency is outside the radio's bands.
+- Zone is full: a zone holds 80 channels. Choose another.
+- No free channel: the radio's memory is full.
+
+[BACK TO NORMAL]
+Write your saved codeplug with the CPS. To reset the settings hold P3 while switching on.
+
+@@ Not Included
+This build has the Logs, User Manual and Radio Setup menus of the TA8BMO Special Edition.
+
+These parts of the handheld edition are NOT in it:
+
+- RX Recorder.
+- Answering a 5-Tone call, and sending 5-Tone or Morse.
+- The last code and the Morse marker on the channel screen.
+- APRS messages: they are shown in the APRS Log but cannot be answered.
+- Tone finder, fox hunt, and the other extras of the handheld.
+
+@@ About
+OpenGD77 by Roger Clark VK3KYY and the OpenGD77 team.
+
+TA8BMO Special Edition by TA8BMO, for the MD-UV380 family.
+
+This is a port of its Logs, User Manual and Radio Setup menus to the MD-9600.
+
+Free software. No warranty. You are responsible for transmitting within your licence.

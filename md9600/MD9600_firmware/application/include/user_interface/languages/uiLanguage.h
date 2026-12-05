@@ -329,6 +329,14 @@ typedef struct
    const char auto_lock[LANGUAGE_TEXTS_LENGTH];
    const char trackball[LANGUAGE_TEXTS_LENGTH];
    const char dmr_force_dmo[LANGUAGE_TEXTS_LENGTH];
+   // TA8BMO edition. Added at the end, with the same names and numbers as on the
+   // MD-UV380, so nothing before them moves. "games" is unused here; it keeps
+   // the three main menu entries at strings 275 to 277 as on the handheld.
+   const char games[LANGUAGE_TEXTS_LENGTH];
+   const char aprsLog[LANGUAGE_TEXTS_LENGTH]; // main menu entry "Logs", string 275
+   const char userManual[LANGUAGE_TEXTS_LENGTH]; // main menu entry, string 276
+   const char channelZone[LANGUAGE_TEXTS_LENGTH]; // main menu entry "Radio Setup", string 277
+   const char fiveToneContacts[LANGUAGE_TEXTS_LENGTH]; // Contacts menu entry, string 278
 } stringsTable_t;
 
 #endif // _OPENGD77_UILANGUAGE_H_

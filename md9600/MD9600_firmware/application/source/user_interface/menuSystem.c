@@ -107,6 +107,9 @@ menuDataGlobal_t menuDataGlobal =
 				NULL,// Theme items browser
 				NULL,// Colour picker
 #endif
+				NULL,// Logs
+				NULL,// User manual
+				NULL,// Radio setup
 		}
 };
 
@@ -165,7 +168,16 @@ static menuFunctionData_t menuFunctions[] =
 		{ menuThemeItemsBrowser,    NULL, NULL, 0 },
 		{ menuColourPicker,         NULL, NULL, 0 },
 #endif
+		{ menuAPRSLog,              NULL, NULL, 0 },
+		{ menuUserManual,           NULL, NULL, 0 },
+		{ menuChannelZone,          NULL, NULL, 0 },
 };
+
+// This table is indexed by the MENU_SCREENS enum, and nothing about a mismatch
+// shows up at compile time: a screen would simply jump through whatever entry
+// sits at its index. Adding a screen means adding to both (TA8BMO).
+_Static_assert(((sizeof(menuFunctions) / sizeof(menuFunctions[0])) == NUM_MENU_ENTRIES),
+		"menuFunctions[] and the MENU_SCREENS enum are out of step");
 
 static void menuSystemCheckForFirstEntryAudible(menuStatus_t status)
 {
@@ -655,7 +667,22 @@ const menuItemNewData_t mainMenuItems[] =
 #if defined(HAS_GPS)
 	{ 195, MENU_GPS		        },
 #endif
+	// The TA8BMO edition's three entries, at the end and with the same labels as
+	// on the MD-UV380.
+	{ 275, UI_APRS_LOG          },// stringsTable_t.aprsLog ("Logs")
+	{ 276, UI_USER_MANUAL       },// stringsTable_t.userManual ("User Manual")
+	{ 277, UI_CHANNEL_ZONE      },// stringsTable_t.channelZone ("Radio Setup")
 };
+
+// Main menu entries name their label by its position in the language table, not
+// by field, so a new string has to land exactly at the number its entry gives.
+// Checked here rather than trusted, because a mismatch is silent: the menu would
+// just show some other label.
+#define MENU_STRING_INDEX(field) ((__builtin_offsetof(stringsTable_t, field) - __builtin_offsetof(stringsTable_t, LANGUAGE_NAME)) / LANGUAGE_TEXTS_LENGTH)
+_Static_assert(MENU_STRING_INDEX(aprsLog) == 275, "stringsTable_t.aprsLog is not string 275 - the main menu would show the wrong label");
+_Static_assert(MENU_STRING_INDEX(userManual) == 276, "stringsTable_t.userManual is not string 276 - the main menu would show the wrong label");
+_Static_assert(MENU_STRING_INDEX(channelZone) == 277, "stringsTable_t.channelZone is not string 277 - the main menu would show the wrong label");
+_Static_assert(MENU_STRING_INDEX(fiveToneContacts) == 278, "stringsTable_t.fiveToneContacts is not string 278 - the Contacts menu would show the wrong label");
 
 const menuItemsList_t menuDataMainMenu =
 {
@@ -668,6 +695,7 @@ static const menuItemNewData_t contactMenuItems[] =
 	{ 15,  MENU_CONTACT_LIST      },
 	{ 139, MENU_DTMF_CONTACT_LIST },
 	{ 14,  MENU_CONTACT_NEW       },
+	{ 278, UI_CHANNEL_ZONE        },// stringsTable_t.fiveToneContacts; the screen sees it was opened from here
 };
 
 const menuItemsList_t menuDataContact =

@@ -210,6 +210,18 @@ SECTIONS
     __bss_end__ = _ebss;
   } >RAM
 
+  /* The APRS decoders' state (TA8BMO): neither loaded nor cleared, so it takes
+   * no flash - the code clears it itself before first use. On the MD-UV380 this
+   * is in CCM RAM. The MD-9600 build has never used CCM RAM and has main RAM to
+   * spare, so it stays in main RAM here. */
+  .ccmnoload (NOLOAD) :
+  {
+    . = ALIGN(4);
+    *(.ccmnoload)
+    *(.ccmnoload*)
+    . = ALIGN(4);
+  } >RAM
+
   /* User_heap_stack section, used to check that there is enough "RAM" Ram  type memory left */
   ._user_heap_stack :
   {

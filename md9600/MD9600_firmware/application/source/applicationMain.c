@@ -50,6 +50,10 @@
 #include "interfaces/gps.h"
 #include "interfaces/settingsStorage.h"
 #include "interfaces/remoteHead.h"
+#include "functions/fmAudioTap.h"
+#include "functions/fiveToneDecode.h"
+#include "functions/morseDecode.h"
+#include "functions/aprsDecode.h"
 
 #if defined(USING_EXTERNAL_DEBUGGER)
 #include "SeggerRTT/RTT/SEGGER_RTT.h"
@@ -901,9 +905,11 @@ void applicationMainTask(void)
 			}
 		}
 
+		bool fmHasSignal = false;
+
 		if(trxGetMode() == RADIO_MODE_ANALOG)
 		{
-			trxCheckAnalogSquelch();
+			fmHasSignal = trxCheckAnalogSquelch();
 		}
 		else
 		{
@@ -913,6 +919,24 @@ void applicationMainTask(void)
 				trxReadRSSIAndNoise(true);
 			}
 		}
+
+		// APRS receive (TA8BMO's decoder, MD-9600 port). The capture only takes
+		// the C6000 codec while the FM squelch is open, and hands it straight
+		// back otherwise.
+		//
+		// The diagnostics page can ask for another codec input, or for the capture
+		// to run with the squelch closed. Neither may outlive the page, however it
+		// was left (Red, PTT, a quick key, the menu timeout).
+		if ((fmAudioTapGetForce() || (fmAudioTapGetInput() != FM_TAP_INPUT_RX)) && (menuSystemGetCurrentMenuNumber() != UI_APRS_LOG))
+		{
+			fmAudioTapSetForce(false);
+			fmAudioTapSetInput(FM_TAP_INPUT_RX);
+		}
+
+		fmAudioTapTick(fmHasSignal);
+		fiveToneDecodeTick(fmHasSignal); // also runs the DTMF decoder's tick
+		morseDecodeTick(fmHasSignal);
+		aprsDecodeTick(fmHasSignal);
 
 		if (!trxTransmissionEnabled && (updateLastHeard == true))
 		{
@@ -976,6 +1000,7 @@ void applicationMainTask(void)
 						(currentMenu != UI_POWER_OFF) &&
 						(currentMenu != UI_SPLASH_SCREEN) &&
 						(currentMenu != UI_TX_SCREEN)&&
+						(currentMenu != UI_CHANNEL_ZONE) && // Radio Setup writes the codeplug: no TX from there (TA8BMO)
 						(currentMenu != MENU_CALIBRATION))
 				{
 					bool wasScanning = false;

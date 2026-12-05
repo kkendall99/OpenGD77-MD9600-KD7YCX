@@ -91,6 +91,7 @@ enum
 	CH_DETAILS_TA_TX_TS2,
 	CH_DETAILS_APRS_CONFIG,
 	CH_DETAILS_DMR_FORCE_DMO,
+	CH_DETAILS_DELETE, // TA8BMO: last, so the QuickKey numbers of the items above are unchanged
 	NUM_CH_DETAILS_ITEMS
 };// The last item in the list is used so that we automatically get a total number of items in the list
 
@@ -544,6 +545,10 @@ static void updateScreen(bool isFirstRun, bool allowedToSpeakUpdate)
 							rightSideConst = ((codeplugChannelGetFlag(&tmpChannel, CHANNEL_FLAG_FORCE_DMO) != 0) ? currentLanguage->yes : currentLanguage->no);
 						}
 						break;
+					case CH_DETAILS_DELETE:
+						// An action rather than a setting: no "label:value", just the name.
+						snprintf(rightSideVar, SCREEN_LINE_BUFFER_SIZE, "%s", menuChannelZoneDeleteLabel());
+						break;
 				}
 
 				if (leftSide != NULL)
@@ -677,6 +682,7 @@ static void updateScreen(bool isFirstRun, bool allowedToSpeakUpdate)
 					switch(mNum)
 					{
 						case CH_DETAILS_NAME:
+						case CH_DETAILS_DELETE: // no ':' to split at - the default case would look for one
 							menuDisplayEntry(i, mNum, buf, -1, THEME_ITEM_FG_MENU_ITEM, THEME_ITEM_FG_OPTIONS_VALUE, THEME_ITEM_BG);
 							break;
 
@@ -871,6 +877,23 @@ static void handleEvent(uiEvent_t *ev)
 				}
 			}
 		}
+	}
+
+	// Delete Channel (TA8BMO): green opens the password / "are you sure" screen
+	// instead of saving. Only for a channel that exists - not the VFO, and not the
+	// stand-in shown for an empty zone, whose number is 0.
+	if ((menuDataGlobal.currentItemIndex == CH_DETAILS_DELETE) && (ev->events & KEY_EVENT) &&
+			KEYCHECK_SHORTUP(ev->keys, KEY_GREEN) && (menuDataGlobal.menuOptionsSetQuickkey == 0) && (menuDataGlobal.menuOptionsTimeout == 0))
+	{
+		if (codeplugAllChannelsIndexIsInUse(uiDataGlobal.currentSelectedChannelNumber))
+		{
+			menuChannelZoneStartDelete(uiDataGlobal.currentSelectedChannelNumber);
+		}
+		else
+		{
+			menuChannelDetailsExitCode |= MENU_STATUS_ERROR;
+		}
+		return;
 	}
 
 	// Not entering a frequency numeric digit

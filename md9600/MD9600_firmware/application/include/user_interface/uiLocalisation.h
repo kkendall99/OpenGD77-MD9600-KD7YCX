@@ -57,4 +57,17 @@ typedef enum
 uint8_t languagesGetCount(void);
 char currentLanguageGetSymbol(LanguageSymbol_t s);
 
+// TA8BMO's screens pick their text with these: Turkish, English, Spanish,
+// Russian, German. The MD-9600 build carries English only (the other tables and
+// the Cyrillic font are not built in), so each one is simply the English text
+// and the compiler drops the rest.
+static inline bool languageIsTurkish(void) { return false; }
+static inline bool languageIsSpanish(void) { return false; }
+static inline bool languageIsRussian(void) { return false; }
+static inline bool languageIsGerman(void)  { return false; }
+
+#define LANG5(tr, en, es, ru, de) (en)
+#define LANG4(tr, en, es, ru) (en)
+#define LANG3(tr, en, es) (en)
+
 #endif

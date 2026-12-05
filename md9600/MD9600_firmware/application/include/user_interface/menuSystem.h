@@ -327,6 +327,9 @@ enum MENU_SCREENS
 	MENU_THEME_ITEMS_BROWSER,
 	MENU_COLOUR_PICKER,
 #endif
+	UI_APRS_LOG,     // "Logs": APRS log, call log, Morse log (TA8BMO edition, MD-9600 port)
+	UI_USER_MANUAL,  // "User Manual"
+	UI_CHANNEL_ZONE, // "Radio Setup"; also "5T Contacts" in the Contacts menu. PTT is blocked while it is open: it writes the codeplug
 	NUM_MENU_ENTRIES
 };
 
@@ -403,7 +406,11 @@ typedef struct
 	char					menuOptionsSetQuickkey;
 	int 					menuOptionsTimeout;
 	bool 					newOptionSelected;
-	const menuItemsList_t	*data[];
+	// Sized, deliberately (TA8BMO): as a flexible array it was exactly as long as
+	// the initialiser in menuSystem.c happened to be, and a screen added to
+	// MENU_SCREENS without a line there had the system indexing past the end.
+	// With a size, a forgotten entry is simply NULL.
+	const menuItemsList_t	*data[NUM_MENU_ENTRIES];
 } menuDataGlobal_t;
 
 enum
@@ -439,6 +446,15 @@ menuStatus_t menuRadioInfos(uiEvent_t *event, bool isFirstRun);
 menuStatus_t menuFirmwareInfoScreen(uiEvent_t *event, bool isFirstRun);
 menuStatus_t menuNumericalEntry(uiEvent_t *event, bool isFirstRun);
 menuStatus_t menuTxScreen(uiEvent_t *event, bool isFirstRun);
+menuStatus_t menuAPRSLog(uiEvent_t *event, bool isFirstRun);
+// The APRS log is a page of the Logs screen (menuLogs.c), which is what the
+// menu system opens as menuAPRSLog().
+void aprsLogPageOpen(uiEvent_t *ev);
+bool aprsLogPageHandle(uiEvent_t *ev);
+menuStatus_t menuUserManual(uiEvent_t *event, bool isFirstRun);
+menuStatus_t menuChannelZone(uiEvent_t *event, bool isFirstRun);
+void menuChannelZoneStartDelete(int channelIndex); // opens the delete confirmation for this channel
+const char *menuChannelZoneDeleteLabel(void);     // "Delete Channel"
 menuStatus_t menuRSSIScreen(uiEvent_t *event, bool isFirstRun);
 menuStatus_t menuLastHeard(uiEvent_t *event, bool isFirstRun);
 menuStatus_t menuGeneralOptions(uiEvent_t *event, bool isFirstRun);

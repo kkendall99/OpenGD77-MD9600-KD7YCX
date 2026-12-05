@@ -37,7 +37,10 @@
 #if defined(PLATFORM_GD77) || defined(PLATFORM_GD77S) || defined(PLATFORM_DM1801) || defined(PLATFORM_DM1801A) || defined(PLATFORM_RD5R)
 __attribute__((section(".upper_text")))
 #endif
-const stringsTable_t userLanguage = { .magicNumber = { LANGUAGE_TAG_MAGIC_NUMBER, { 0x00, 0x00, 0x00, 0x00 } }, .LANGUAGE_NAME = "User" }; // Don't change the version number
+const stringsTable_t userLanguage = { .magicNumber = { LANGUAGE_TAG_MAGIC_NUMBER, { 0x00, 0x00, 0x00, 0x00 } }, .LANGUAGE_NAME = "User",
+		// The TA8BMO entries are past the end of every existing .gla file, so a language
+		// merged in at flash time leaves these as they are here.
+		.aprsLog = "Logs", .userManual = "User Manual", .channelZone = "Radio Setup", .fiveToneContacts = "5T Contacts" }; // Don't change the version number
 #endif
 
 

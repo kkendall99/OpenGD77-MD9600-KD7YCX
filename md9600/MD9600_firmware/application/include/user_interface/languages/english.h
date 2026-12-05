@@ -321,6 +321,11 @@ const stringsTable_t englishLanguage =
 .auto_lock				= "Auto lock", // MaxLen 16 (with ':' + .off or 0.5..15 (.5 step) + 'min')
 .trackball				= "Trackball", // MaxLen 16 (with ':' + .on or .off)
 .dmr_force_dmo				= "Force DMO", // MaxLen 16 (with ':' + .n_a or .on or .off)
+.games					= "Games", // MaxLen 16 (unused on the MD-9600)
+.aprsLog				= "Logs", // MaxLen 16 - APRS, call and Morse logs
+.userManual				= "User Manual", // MaxLen 16
+.channelZone			= "Radio Setup", // MaxLen 16
+.fiveToneContacts		= "5T Contacts", // MaxLen 16
 };
 /********************************************************************
  *
