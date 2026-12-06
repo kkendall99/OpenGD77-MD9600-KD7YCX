@@ -8,6 +8,8 @@ The decoders and menus come from the [TA8BMO Special Edition](https://github.com
 
 > **Status: v1.0, early.** Flashed and used on one radio, hardware revision **V5**, where APRS reception is confirmed on the air. Images for revisions V1, V2 and V4 are built from the same source and have not yet been flashed by anyone. See [What is proven](#what-is-proven-and-what-is-not). Reports from other radios are very welcome.
 
+**Download:** the [latest release](https://github.com/kkendall99/OpenGD77-MD9600-KD7YCX/releases/latest) has ready-built images for all four hardware revisions in one zip. You do not need a compiler. [Installing](#installing) has the steps.
+
 ## What it adds
 
 Three new rows at the end of the main menu, as on TA8BMO's handheld edition:
@@ -85,7 +87,7 @@ How to tell it from its relatives:
 You install it the way you install any OpenGD77 firmware on an MD-9600. If you have never done that, read the [OpenGD77 user guide](https://github.com/LibreDMR/OpenGD77_UserGuide) first.
 
 1. **Find your hardware revision.** There are four: V1, V2, V4 and V5. A running OpenGD77 shows it under Menu > Firmware info. An image for the wrong revision will not tune correctly.
-2. **Download** the file for your revision from the [Releases page](https://github.com/kkendall99/OpenGD77-MD9600-KD7YCX/releases), and check it against `SHA256SUMS`.
+2. **Download** `OpenGD77-MD9600-KD7YCX-v1.0.zip` from the [Releases page](https://github.com/kkendall99/OpenGD77-MD9600-KD7YCX/releases) and unpack it. It holds the images for all four revisions, `SHA256SUMS` to check them against, the licence, the credits and a short README. Take the image for your revision. The same files are also attached to the release one by one.
 3. **Save your codeplug** with the OpenGD77 CPS. Radio Setup and Delete Channel change the codeplug in the radio, and only a saved copy brings a deleted channel back.
 4. **Have the donor firmware ready.** As with every OpenGD77 build, the DMR voice codec is not in this firmware. The loader copies it from TYT's official firmware, `MD9600-CSV(2571V5)-V26.45.bin`, which you supply.
 5. **Flash** with the radio in firmware update mode. With the Python loader from this repository (needs `pyusb`):

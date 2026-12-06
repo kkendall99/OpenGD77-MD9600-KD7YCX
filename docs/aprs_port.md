@@ -239,7 +239,7 @@ To change the on-radio manual: edit `md9600/usermanual/manual_en.txt`, run `pyth
 
 ## The images
 
-Released images are on the [Releases page](https://github.com/kkendall99/OpenGD77-MD9600-KD7YCX/releases), one per hardware revision, named `OpenGD77-MD9600-KD7YCX-v<version>-HW_V<n>.bin`, with their SHA-256 in `SHA256SUMS` beside them. Each is 769,804 bytes. A rebuild of the same source gives different hashes, because the build time is compiled in.
+Released images are on the [Releases page](https://github.com/kkendall99/OpenGD77-MD9600-KD7YCX/releases), one per hardware revision, named `OpenGD77-MD9600-KD7YCX-v<version>-HW_V<n>.bin`, with their SHA-256 in `SHA256SUMS` beside them, and all four together in `OpenGD77-MD9600-KD7YCX-v<version>.zip`. Each is 769,804 bytes. A rebuild of the same source gives different hashes, because the build time is compiled in.
 
 For the record, the second build, the one first confirmed on a radio (built 5 December 2026 at 15:44, before the project had version numbers):
 
