@@ -89,7 +89,7 @@ The firmware info screen shows which revision a build is for.
 | 0x080BDF2C onward | ~41 KB | Initial values of `.data`, copied to RAM at start-up |
 | up to 0x080FFFFF | ~230 KB | Unused |
 
-Use so far: the stock build needs about 289 KB below the codec; with the TA8BMO menus port it is about 343 KB, leaving roughly **88 KB free below the codec**. The linker fails the build if code would run into the codec.
+Use so far: the stock build needs about 289 KB below the codec; with the TA8BMO menus port it was about 343 KB at v1.0, leaving roughly 88 KB free below the codec; with APRS message sending it is about 352 KB, leaving **79 KB**. The linker fails the build if code would run into the codec.
 
 The unused space above the image could hold code or tables if the linker script were given a section there *(untested)*.
 
@@ -297,6 +297,8 @@ FM deviation values written to register 0x35: VHF 0x68 (25 kHz) / 0x40 (12.5 kHz
 
 Related: register 0xE2 bit 1 enables the DAC to line out (`HRC6000SetLineOut()`); 0xE4 is microphone gain (`0xE0 + gain`); 0x37 is codec DAC gain.
 
+**Who writes it.** `HRC6000SetFMRx()` (0x89), `HRC6000SetFMTx()` (0xC9) and `HRC6000SetDMR()` write the whole register on every change of mode or direction. `HRC6000SetMic()` changes bit 6 alone; the APRS transmitter uses it to switch the microphone off for the length of a packet. The port's receive capture (`fmAudioTap.c`) saves the register, changes it while the squelch is open, and puts the saved value back afterwards. **Code that saves and restores this register must not restore it once the radio has gone to transmit or to DMR:** the value it saved belongs to receive, and written back during transmit it switches the microphone off. That was a fault in v1.0, found by reading the code and reproduced in the PC test; it was never reported from a radio.
+
 ### Audio link (I2S3)
 
 - The HR-C6000 generates the clocks; the processor is the slave. 8,000 samples per second, 16-bit samples in 32-bit frames, full duplex.
@@ -312,8 +314,9 @@ Related: register 0xE2 bit 1 enables the DAC to line out (`HRC6000SetLineOut()`)
 - **CTCSS**: register 0xA1=0x08, tone chosen by index (1–51) from the table `HRC_CTCSSTones` in `radioHardwareInterface.c`. Transmit index in 0xA8, receive index in 0xD4.
 - **DCS**: 0xA1=0x04, code in 0xAB/0xAC (transmit) or 0xD4/0xD3 (receive), polarity in 0xA2.
 - **DTMF and single tones**: 0xA1=0x02. Eight tone oscillators on page 1 at 0x11A–0x129; value = `frequency × 65536 / 32000`. `HRC6000SendTone()` sets oscillators 1 and 5 to the same frequency and sends "DTMF 1".
-- **Beeps and melodies** also come from this tone generator, set up by the beep task in `application/source/functions/sound.c`.
-- **Stock APRS transmit** (`application/source/functions/aprs.c`) makes its 1200/2200 Hz AFSK the same way: timer TIM6 fires once per bit and the handler rewrites the two tone oscillators. No audio samples are involved.
+- **Beeps and melodies** do not come from the tone oscillators. The beep task in `application/source/functions/sound.c` sets bit 1 of register 0x06 (page 4, "OpenMusic") and then feeds the chip sine samples, 32 bytes at a time, into page 3 over the control link, about once a millisecond for as long as the beep lasts.
+- **APRS transmit** (`application/source/functions/aprs.c`), the stock beacon and the port's messages alike, makes its 1200/2200 Hz AFSK with the tone oscillators: `trxSetTone1()` switches the tone path on, timer TIM6 fires once per bit, and the handler `aprsBitStreamSender()` rewrites oscillators 1 and 5 (0x11A/0x11B and 0x122/0x123) when the tone changes. No audio samples are involved. The microphone is off meanwhile (`HRC6000SetMic(false)`).
+- **The two collide.** The interrupt's writes go through the same `SPI0…` functions as everything else and are not retried: one that finds the link busy is lost, and the bit goes out on the wrong tone. A beep is a millisecond-by-millisecond stream of transfers on that link. Nothing may beep while a packet is going out. The key beep that the main loop plays after a key is the one to watch: section 15, Main loop.
 
 ### DMR
 
@@ -432,6 +435,18 @@ On the channel and VFO screens the rotary becomes `KEY_UP` / `KEY_DOWN` instead.
 
 Event tests: arrows repeat and are tested with `KEYCHECK_PRESS`; Green and Red are tested with `KEYCHECK_SHORTUP` (fires on release of a short press); a held key is `KEYCHECK_LONGDOWN`. The release after a long press does *not* count as a short-up.
 
+Keys a menu screen does not get, or does not get as keys:
+
+| Physical | What happens |
+|---|---|
+| Back, held | Taken by the main loop in every menu: all menus are closed and the channel screen shown. The screen is not told |
+| Microphone A, held | Arrives as `KEY_RED` held. It is not the same as Back held |
+| P1, short | The button `BUTTON_SK2_SHORT_UP`, with no key in the event |
+| Microphone D, short | The same: the main loop turns it into `BUTTON_SK2_SHORT_UP`. Held, it latches SK2 |
+| P4 | Read as the `*` key by the keyboard driver, so it goes through multi-tap like `*` on the microphone |
+
+**Letters (multi-tap).** With `keypadAlphaEnable` set, the driver (`io/keyboard.c`) turns the digit keys and `*` into characters from `keypadAlphaMap`: key 2 is `abc2ABC`, key 0 is `0` and a space, key 1 is `1.!,@-:?()~/[]#<>=*+$%'` and more. Each press gives the character reached, with the event `KEY_MOD_PREVIEW`. The final character comes with `KEY_MOD_PRESS` alone, one second after the last press, or at once when a different key goes down (before that key's own event). The release of the key arrives as the key itself with `KEY_MOD_UP`. `keyboardReset()` clears `keypadAlphaEnable` and any waiting letter.
+
 ### Remote head
 
 If column 2 of the key matrix reads low at start-up, a detached front panel is assumed. The rotary pins become USART3 and the head sends keys, microphone keypad position, rotary steps and GPS characters as three-byte messages (`'K'`, `'M'`, `'G'`). The display is sent to it. Code: `application/source/interfaces/remoteHead.c`. Anything that reads keys or draws goes through this automatically, provided it uses the normal keyboard and display calls.
@@ -479,7 +494,7 @@ The ADC clock is PCLK2 / 8 = 4.5 MHz, so one conversion takes (144 + 12) / 4.5 M
 | TIM3 ch 1 | Backlight PWM (period 3000) |
 | TIM4 ch 1 | Speaker mute PWM (period 100) |
 | TIM2 | **Port:** 8 kHz trigger for ADC2 (update event as TRGO, no interrupt) |
-| TIM6 | Stock APRS transmit bit clock |
+| TIM6 | APRS transmit bit clock, 1200 Hz while a packet goes out: the position beacon and, in the port, messages. Its interrupt writes the HR-C6000 tone registers over SPI |
 | TIM14 | 1 ms system tick. Also decrements the keypad and button timers |
 | DMA1 stream 0 | I2S receive |
 | DMA1 stream 5 | I2S transmit |
@@ -588,7 +603,7 @@ Capture runs only in FM receive with the squelch open (or with Force on, from th
 
 ### Reading the result on the radio
 
-Menu → Logs → APRS Log, then hold Ent or press P4. The page shows the level on both routes, the raw DC level of PC3, whether the HR-C6000 was clocking I2S, and which route is in use. The meaning of each line is in [aprs_port.md](aprs_port.md).
+Menu → Logs → APRS Log, then hold Ent. The page shows the level on both routes, the raw DC level of PC3, whether the HR-C6000 was clocking I2S, and which route is in use. The meaning of each line is in [aprs_port.md](aprs_port.md).
 
 ---
 
@@ -608,6 +623,13 @@ Menu → Logs → APRS Log, then hold Ent or press P4. The page shows the level 
 One pass per millisecond, paced at the end of the loop by waiting for the tick to advance. A pass that takes longer simply delays the next. Each pass: USB commands, timer callbacks, supply check, read keys/buttons/rotary into a `uiEvent_t`, call the current screen, squelch check, voice prompts, melody, VOX, GPS, APRS beaconing, save settings if due.
 
 Anything called from the loop must return quickly. For periodic work, compare `ticksGetMillis()` against a saved time, or use `ticksTimerStart()` / `ticksTimerHasExpired()`, or `addTimerCallback()` (at most 8 pending).
+
+What the loop does around the call to the current screen, which the screen's own source does not show:
+
+- **Before:** Back held, in any menu, closes all menus (above). SK2 with a digit held clears a quick-key.
+- **After:** `keyBeepHandler()` plays the key beep for the event, on a key's release and on a long press, if the event still has a key in it. That replaces any beep the screen started for the same key. A screen that beeps for itself, or that has just keyed the radio, sets `ev->keys.key` and `ev->keys.event` to zero.
+- **While an APRS packet goes out** (`aprsTxProgress` not `APRS_TX_IDLE`) on a channel that has an APRS configuration, keys are not read at all and `keyboardReset()` is called on every pass. On a channel without one, keys are read as usual. Either way the packet ends in `aprsBeaconingTick()`, at the end of the loop, which unkeys the radio.
+- `keyboardReset()` also runs whenever a screen is pushed or popped.
 
 ### Screens and the menu system
 
@@ -630,7 +652,7 @@ Screen text comes from `currentLanguage->…`, a struct of fixed-length strings 
 
 ### Sound
 
-`soundSetMelody(MELODY_…)` queues a beep or melody. Melodies are arrays of frequency/duration pairs ending in −1, −1.
+`soundSetMelody(MELODY_…)` queues a beep or melody. Melodies are arrays of frequency/duration pairs ending in −1, −1. The beep task plays them through the HR-C6000 (section 6, Tones).
 
 ### What else is already in the stock firmware
 
@@ -727,6 +749,11 @@ The bootloader region is never erased, so a bad build is recovered by putting th
 16. **Only the left I2S channel carries audio**, at even buffer indices.
 17. **Voice prompts force the HR-C6000 into DMR mode briefly**, even in FM. Anything using the codec during FM must stand aside while a prompt plays (`voicePromptsIsPlaying()`).
 18. **OpenGD77's licence forbids commercial use** of source or binaries.
+19. **Codec register 0xE0 is rewritten on every change between receive and transmit.** Code that saves and restores it must not restore during transmit: that switches the microphone off (section 6).
+20. **A beep is SPI traffic to the HR-C6000**, and the APRS transmit interrupt uses the same link without retrying. No beeps while a packet goes out (section 6, Tones).
+21. **The main loop beeps for a key after the screen has handled it**, replacing the screen's own beep, and **keeps Back held for itself** (section 15, Main loop).
+22. **`keypadAlphaEnable` is cleared by `keyboardReset()`**, which runs at every screen change and throughout an APRS packet. A screen that types sets it on every pass.
+23. **Variables with a non-zero initial value make the `.bin` longer**: `.data` is stored after the codec area. Start them at zero.
 
 ---
 
@@ -735,5 +762,6 @@ The bootloader region is never erased, so a bad build is recovered by putting th
 - APRS decodes on the V5 radio with the two-route build. Which route is in use (`Src` line of the diagnostics page), and what are `ADC lvl` and `dc` there? Does PC3 (`RX_2T/5T`) carry audio on V1, V2 and V4? (Section 14.)
 - Why did the I2S route deliver nothing usable on the V5 radio: no clock, a silent codec input, or level?
 - What do bits 5 and 4 of codec register 0xE0 do?
+- APRS messages sent by the port's message pages: not yet heard from a radio. Does a packet decode on another station, and does the key beep stay off during it? Does keying with the squelch open and the microphone live work on v1.0, where the code says the capture switched the microphone off?
 - Which synthesiser parts exactly are the "SKY" and "TI" chips? The source names only the families.
 - A newer OpenGD77 release (20260131) exists. This work is on 20240908 because the TA8BMO code is written against it. What changed for the MD-9600 in between has not been looked at.

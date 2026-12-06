@@ -4,8 +4,9 @@
 // OpenGD77 licence: see license.txt. No commercial use.
 //
 // Builds the real decoders (APRS, five-tone, DTMF, Morse), the call log, the
-// audio hub (fmAudioTap.c) and the Logs screens for the PC, with the hardware
-// replaced by the small stand-ins in stubs/ and below, then:
+// audio hub (fmAudioTap.c), the APRS transmitter (aprs.c) and the Logs and
+// message screens for the PC, with the hardware replaced by the small
+// stand-ins in stubs/ and below, then:
 //
 //   1. generates Bell 202 AFSK audio for known AX.25 packets, with a modulator
 //      written separately from the decoder's own benchmark generator, and
@@ -16,13 +17,18 @@
 //      bits, on a DC bias) - together or one at a time, with silence or noise
 //      on the other, to check the hub settles on the route that works;
 //   3. checks what the decoders logged, and drives the Logs screens with key
-//      presses, printing what each page would put on the 128x64 display.
+//      presses, printing what each page would put on the 128x64 display;
+//   4. types messages on a simulated microphone keypad, sends them through the
+//      real transmit code, turns the tones that code asks the C6000 for into
+//      audio, and plays that back into the decoder: what the radio would put
+//      on the air is read by the same code that reads everybody else.
 //
 // It cannot say which of the two routes carries the receiver's audio on a real
 // MD-9600. It does say that whichever does, this code finds it, decodes from
 // it and displays the result.
 #include <math.h>
 #include "main.h"
+#include "functions/aprs.h"
 #include "functions/aprsDecode.h"
 #include "functions/callLog.h"
 #include "functions/dtmfDecode.h"
@@ -39,7 +45,12 @@
 #include "user_interface/uiGlobals.h"
 #include "user_interface/menuSystem.h"
 #include "user_interface/uiUtilities.h"
+#include "user_interface/uiLocalisation.h"
 #include "interfaces/gps.h"
+#include "interfaces/hr-c6000_spi.h"
+#include "hardware/HR-C6000.h"
+#include "functions/rxPowerSaving.h"
+#include "functions/satellite.h"
 
 static int failures = 0;
 #define CHECK(cond, ...) do { if (!(cond)) { failures++; printf("  FAIL: "); printf(__VA_ARGS__); printf("\n"); } } while (0)
@@ -54,19 +65,24 @@ volatile bool isReceiving = false;
 void (*i2sRxTapCallback)(uint32_t bufNum) = NULL;
 
 const int16_t MELODY_ACK_BEEP[] = { 0 };
-static int beeps = 0;
-void soundSetMelody(const int16_t *melody) { (void) melody; beeps++; }
+const int16_t MELODY_NACK_BEEP[] = { 0 };
+const int16_t MELODY_ERROR_BEEP[] = { 0 };
+static int  beeps = 0;     // every beep
+static int  nackBeeps = 0; // the "no" beeps among them
+static bool beepSinceKey = false;
+void soundSetMelody(const int16_t *melody) { beeps++; beepSinceKey = true; if (melody == MELODY_NACK_BEEP) { nackBeeps++; } }
 
 uiDataGlobal_t uiDataGlobal = { 0 };
 settingsStruct_t nonVolatileSettings = { GPS_MODE_OFF, 0x7F000000, 0, 0, 0 };
-static struct_codeplugChannel_t simChannel = { 14439000 }; // 144.390 MHz, in 10Hz units
+static struct_codeplugChannel_t simChannel = { 14439000, 14439000, 0, 0 }; // 144.390 MHz simplex, in 10Hz units; no APRS configuration chosen
 struct_codeplugChannel_t *currentChannelData = &simChannel;
 volatile bool keypadAlphaEnable = false;
 menuDataGlobal_t menuDataGlobal = { 0, 0 };
 const uint32_t SETTINGS_UNITIALISED_LOCATION_LAT = 0x7F000000;
 gpsData_t gpsData = { 0 };
 
-void codeplugGetRadioName(char *buf) { strcpy(buf, "KK7TST"); }
+static const char *simOwnCall = "KK7TST";
+void codeplugGetRadioName(char *buf) { strcpy(buf, simOwnCall); }
 
 // One 5T contact, so the call log has a name to show for one code.
 bool codeplugDTMFContactFindNameForCode(const char *code, char *nameOut)
@@ -171,6 +187,128 @@ bool rxAudioAdcStart(rxAudioAdcCallback_t callback) { simAdcCallback = callback;
 void rxAudioAdcStop(void) { simAdcRunning = false; simAdcCallback = NULL; }
 bool rxAudioAdcIsRunning(void) { return simAdcRunning; }
 bool rxAudioAdcHasFault(void) { return (simAdcRunning && simAdcFault); }
+
+// ---------------------------------------------------------------------------
+// The transmit side, as far as aprs.c reaches for it
+// ---------------------------------------------------------------------------
+void aprsBeaconingTick(uiEvent_t *ev); // aprs.c; the firmware's main loop declares it for itself the same way
+bool PTTToggledDown = false;
+static const stringsTable_t simLanguage = { "APRS", "Location", "On", "Off" };
+const stringsTable_t *currentLanguage = &simLanguage;
+satelliteData_t satelliteDataNative[NUM_SATELLITES];
+satelliteData_t *currentActiveSatellite = &satelliteDataNative[0];
+
+int  menuSystemGetCurrentMenuNumber(void) { return UI_APRS_LOG; }
+void uiNotificationShow(int type, int id, uint32_t durationInMs, const char *message, bool immediateRender) { (void) type; (void) id; (void) durationInMs; (void) message; (void) immediateRender; }
+void displayThemeApply(themeItem_t fgItem, themeItem_t bgItem) { (void) fgItem; (void) bgItem; }
+void displayThemeResetToDefault(void) { }
+uint32_t buttonsRead(uint16_t *frontPanelButtons, bool sk2IsLatched) { (void) frontPanelButtons; (void) sk2IsLatched; return 0; }
+void rxPowerSavingSetState(ecoPhase_t newState) { (void) newState; }
+void HRC6000ClearIsWakingState(void) { }
+
+void ticksTimerStart(ticksTimer_t *timer, uint32_t timeout) { timer->start = ticksGetMillis(); timer->timeout = timeout; } // as ticks.c
+bool ticksTimerHasExpired(ticksTimer_t *timer) { return ((ticksGetMillis() - timer->start) >= timer->timeout); }
+void ticksTimerReset(ticksTimer_t *timer) { timer->start = 0; timer->timeout = 0; }
+
+double latLongFixed24ToDouble(uint32_t fixedVal) // as uiUtilities.c
+{
+	double inPart = (fixedVal & 0x7FFFFF) >> 15;
+	double decimalPart = (fixedVal & 0x7FFF);
+
+	if (fixedVal & 0x800000)
+	{
+		inPart *= -1;
+		decimalPart *= -1;
+	}
+	return inPart + (decimalPart / 32768.0);
+}
+
+// What the codeplug says about transmitting on the channel the radio is on.
+static bool simChannelRxOnly = false;
+static bool simChannelOutOfBandOk = false;
+uint8_t codeplugChannelGetFlag(struct_codeplugChannel_t *channelBuf, ChannelFlag_t flag)
+{
+	(void) channelBuf;
+	return (uint8_t)((flag == CHANNEL_FLAG_RX_ONLY) ? simChannelRxOnly : simChannelOutOfBandOk);
+}
+bool trxCheckFrequencyInAmateurBand(uint32_t f) // 2m and 70cm, in 10Hz units
+{
+	return (((f >= 14400000U) && (f <= 14800000U)) || ((f >= 42000000U) && (f <= 45000000U)));
+}
+
+// The APRS configurations in the codeplug: none, until a test adds one.
+static codeplugAPRS_Config_t simAprsConfig;
+static int simAprsConfigCount = 0;
+int codeplugAPRSConfigGetCount(void) { return simAprsConfigCount; }
+bool codeplugAPRSGetDataForIndex(int index, codeplugAPRS_Config_t *APRS_Buf) // as codeplug.c: an index there is none for clears the buffer
+{
+	if ((index > 0) && (index <= simAprsConfigCount)) { memcpy(APRS_Buf, &simAprsConfig, sizeof(codeplugAPRS_Config_t)); return true; }
+	memset(APRS_Buf, 0, sizeof(codeplugAPRS_Config_t));
+	return false;
+}
+int codeplugAPRSGetIndexOfName(char *configName) { (void) configName; return 0; }
+
+// Somebody else on the frequency: the squelch is open and the green LED is on.
+// simBusyChecks makes it clear after that many looks at the squelch.
+static bool simChannelBusy = false;
+static int  simBusyChecks = 0;
+static int  simLedRed = 0;
+static bool simWatchdogOn = true;
+static bool simGpsInputOn = true;
+void watchdogRun(bool run) { simWatchdogOn = run; }
+void gpsDataInputStartStop(bool enable) { simGpsInputOn = enable; }
+void LedWrite(int led, int on) { if (led == LED_RED) { simLedRed = on; } }
+int  LedRead(int led) { return ((led == LED_GREEN) ? (simChannelBusy ? 1 : 0) : simLedRed); }
+uint8_t getAudioAmpStatus(void) { return (uint8_t)(simChannelBusy ? AUDIO_AMP_MODE_RF : 0); }
+bool trxCheckAnalogSquelch(void)
+{
+	if ((simBusyChecks > 0) && (--simBusyChecks == 0)) { simChannelBusy = false; }
+	return simChannelBusy;
+}
+void vTaskDelay(uint32_t ticks) { simMillis += ticks; }
+
+// Keying up, as trxSetTX() and HRC6000SetFMTx() do it: the codec register is
+// written with the microphone on. The receive capture has to have let go, and
+// handed the register back, before this - not on its next pass of the loop.
+static int  simKeyUps = 0;
+static bool simToneOn = false; // the C6000's tone generator is feeding the modulator
+void trxSetTX(void)
+{
+	CHECK((i2sRxTapCallback == NULL) && !simAdcRunning, "the radio was keyed with the receive capture still running");
+	CHECK(simRegE0 == 0x09, "the radio was keyed with the codec register not handed back (E0=%02X)", simRegE0);
+	trxTransmissionEnabled = true;
+	trxIsTransmitting = true;
+	simRegE0 = 0xC9;
+	simKeyUps++;
+}
+void trxActivateRx(bool critical) { (void) critical; simRegE0 = 0x09; } // back to receive: the C6000 is set up for it again
+void HRC6000SetMic(bool isOn) { simRegE0 = (uint8_t)(isOn ? (simRegE0 | 0x40) : (simRegE0 & 0xBF)); } // as HR-C6000.c: bit 6 of the same register
+void trxSetTone1(int toneFreq) { (void) toneFreq; simToneOn = true; }
+void trxDTMFoff(bool enableMic) { (void) enableMic; simToneOn = false; }
+void trxSelectVoiceChannel(uint8_t channel) { (void) channel; }
+void trxSetRxCSS(int device, uint16_t tone) { (void) device; (void) tone; }
+
+// The C6000's tone generator: aprs.c writes the frequency of the next bit.
+static uint8_t simToneHi = 0;
+static uint8_t simToneLo = 0;
+int SPI0WritePageRegByteExtended(uint8_t page, uint16_t reg, uint8_t val)
+{
+	if (page == 0x01)
+	{
+		if (reg == 0x11B) { simToneHi = val; }
+		else if (reg == 0x11A) { simToneLo = val; }
+	}
+	return 0;
+}
+
+// TIM6, whose interrupt clocks the bits out.
+TIM_HandleTypeDef htim6;
+static bool simTim6Running = false;
+HAL_StatusTypeDef HAL_TIM_Base_Init(TIM_HandleTypeDef *htim) { (void) htim; return HAL_OK; }
+HAL_StatusTypeDef HAL_TIMEx_MasterConfigSynchronization(TIM_HandleTypeDef *htim, TIM_MasterConfigTypeDef *config) { (void) htim; (void) config; return HAL_OK; }
+HAL_StatusTypeDef HAL_TIM_Base_Start_IT(TIM_HandleTypeDef *htim) { (void) htim; simTim6Running = true; return HAL_OK; }
+HAL_StatusTypeDef HAL_TIM_Base_Stop_IT(TIM_HandleTypeDef *htim) { (void) htim; simTim6Running = false; return HAL_OK; }
+void Error_Handler(void) { CHECK(false, "Error_Handler() was called"); }
 
 // ---------------------------------------------------------------------------
 // The display: every call is recorded, checked against the edges of the glass,
@@ -512,8 +650,57 @@ static int16_t junk(void)
 	return (int16_t)(((int32_t)((junkRng >> 16) & 0x1FFF)) - 4096); // +-4096, far louder than "silent"
 }
 
+// The transmitter. While TIM6 runs, its interrupt comes 1200 times a second and
+// aprsBitStreamSender() sets the tone for the bit that follows. What the tone
+// generator would put on the air goes into the audio buffer, at the
+// frequencies aprs.c asked for and for as long as it asked, to be played back
+// into the decoder afterwards. Separate from modBit() above on purpose: that
+// one makes the audio from the bits, this one from what the radio was told.
+static double   simTxPhase = 0.0;
+static double   simTxSampleAcc = 0.0;
+static uint32_t simTxBitAcc = 0;
+static int      simTxBits = 0;
+static int      simTxBadBits = 0; // sent with the radio not keyed, the tone off or the microphone on
+
+static void simTransmitTick(void) // one millisecond
+{
+	if (simTim6Running == false)
+	{
+		return;
+	}
+
+	simTxBitAcc += 1200U;
+	while (simTim6Running && (simTxBitAcc >= 1000U))
+	{
+		double f;
+
+		simTxBitAcc -= 1000U;
+		aprsBitStreamSender();
+		if (simTim6Running == false)
+		{
+			break; // that call found the frame finished, and stopped the timer
+		}
+
+		simTxBits++;
+		if ((trxIsTransmitting == false) || (simToneOn == false) || ((simRegE0 & 0x40) != 0)) { simTxBadBits++; }
+
+		f = ((double)((simToneHi << 8) | simToneLo) * 32000.0) / 65536.0;
+		simTxSampleAcc += (8000.0 / 1200.0);
+		while (simTxSampleAcc >= 1.0)
+		{
+			simTxPhase += ((2.0 * M_PI * f) / 8000.0);
+			if (audioLen < MAX_AUDIO) { audio[audioLen++] = (int16_t)(8000.0 * sin(simTxPhase)); }
+			simTxSampleAcc -= 1.0;
+		}
+	}
+}
+
+static int kbPending; // the simulated keypad, further down
+
 static void simPass(bool hasSignal)
 {
+	uiEvent_t loopEv;
+
 	simMillis++;
 	simPolls = 0;
 	uiDataGlobal.dateTimeSecs = (1796480000U + (simMillis / 1000U)); // 5 December 2026, and counting
@@ -578,6 +765,21 @@ static void simPass(bool hasSignal)
 	fiveToneDecodeTick(hasSignal);
 	morseDecodeTick(hasSignal);
 	aprsDecodeTick(hasSignal);
+
+	simTransmitTick();
+
+	// While a packet goes out on a channel that has an APRS configuration, the
+	// main loop does not read the keys: it calls keyboardReset() every pass
+	// instead, and that switches the keypad's letters off.
+	if ((currentChannelData->aprsConfigIndex != 0) && (aprsTxProgress != APRS_TX_IDLE))
+	{
+		keypadAlphaEnable = false;
+		kbPending = 0;
+	}
+
+	memset(&loopEv, 0, sizeof(loopEv)); // PTT not pressed
+	loopEv.time = simMillis;
+	aprsBeaconingTick(&loopEv);
 }
 
 static void playAll(void)
@@ -588,6 +790,17 @@ static void playAll(void)
 	for (int i = 0; i < 300; i++) { simPass(false); }
 }
 
+// After the screen has seen a key, the main loop beeps for it (keyBeepHandler()
+// in applicationMain.c): on the release, and on a long press. Two things can go
+// wrong there that no screen can see for itself:
+//  - the key beep replaces a beep the screen has just started for the same key;
+//  - on the MD-9600 a beep is samples written to the C6000 over SPI, the link
+//    the transmit interrupt sets each bit's tone through. A beep during a
+//    packet costs it bits.
+// A screen avoids both by taking the key out of the event.
+static int keyBeepsOverOwn = 0;
+static int keyBeepsInPacket = 0;
+
 static uiEvent_t ev;
 static void key(char k, uint8_t event)
 {
@@ -597,7 +810,16 @@ static void key(char k, uint8_t event)
 	ev.events = KEY_EVENT;
 	ev.hasEvent = true;
 	ev.time = simMillis;
+	beepSinceKey = false;
 	menuAPRSLog(&ev, false);
+
+	if ((ev.keys.key != 0) &&
+			((ev.keys.event & KEY_MOD_UP) || ((ev.keys.event & (KEY_MOD_LONG | KEY_MOD_PRESS)) == (KEY_MOD_LONG | KEY_MOD_PRESS)) ||
+					((ev.keys.event & (KEY_MOD_LONG | KEY_MOD_DOWN)) == (KEY_MOD_LONG | KEY_MOD_DOWN))))
+	{
+		if (beepSinceKey) { keyBeepsOverOwn++; }
+		if (aprsTxProgress != APRS_TX_IDLE) { keyBeepsInPacket++; }
+	}
 }
 static void idle(uint32_t ms)
 {
@@ -613,6 +835,173 @@ static void idle(uint32_t ms)
 #define ARROW       (KEY_MOD_PRESS)
 #define HELD        (KEY_MOD_DOWN | KEY_MOD_LONG)
 #define HELD_UP     (KEY_MOD_UP | KEY_MOD_LONG)
+
+// ---------------------------------------------------------------------------
+// The microphone keypad, as io/keyboard.c hands it over when a screen has
+// switched its letters on (keypadAlphaEnable): the digit keys and * give the
+// character the key has reached as a preview on every press, and that
+// character for good a second after the last press - or at once when another
+// key goes down, ahead of that key. Releases, and every key with the letters
+// off, arrive as the key itself.
+// ---------------------------------------------------------------------------
+static const char * const kbMap[11] =
+{
+	"0 ", "1.!,@-:?()~/[]#<>=*+$%'`&|_^{}", "abc2ABC", "def3DEF", "ghi4GHI", "jkl5JKL", "mno6MNO", "pqrs7PQRS", "tuv8TUV", "wxyz9WXYZ", "*"
+};
+static int  kbPending = 0;   // the key a letter is waiting on, 1 to 11, or 0
+static int  kbIndex = 0;
+static bool kbUseHash = false; // take a letter with # rather than wait a second for it
+
+static int kbAlphaKey(char k)
+{
+	return (((k >= '0') && (k <= '9')) ? ((k - '0') + 1) : ((k == KEY_STAR) ? 11 : 0));
+}
+
+// The second's wait running out: the letter is handed over.
+static void kbTimeout(void)
+{
+	idle(1000);
+	if (kbPending != 0)
+	{
+		char c = kbMap[kbPending - 1][kbIndex];
+
+		kbPending = 0;
+		key(c, KEY_MOD_PRESS);
+	}
+}
+
+static void kbDown(char k)
+{
+	int alpha = kbAlphaKey(k);
+
+	if (keypadAlphaEnable == false)
+	{
+		key(k, (KEY_MOD_DOWN | KEY_MOD_PRESS));
+		return;
+	}
+
+	if (kbPending == 0)
+	{
+		if (alpha != 0) { kbPending = alpha; kbIndex = 0; }
+	}
+	else if (alpha == kbPending)
+	{
+		kbIndex++;
+		if (kbMap[kbPending - 1][kbIndex] == 0) { kbIndex = 0; }
+	}
+
+	if (kbPending == 0)
+	{
+		key(k, (KEY_MOD_DOWN | KEY_MOD_PRESS));
+	}
+	else if (alpha == kbPending)
+	{
+		key(kbMap[kbPending - 1][kbIndex], KEY_MOD_PREVIEW);
+	}
+	else
+	{
+		// another key: the letter that was waiting first, then this key from the start
+		char c = kbMap[kbPending - 1][kbIndex];
+
+		kbPending = alpha;
+		kbIndex = 0;
+		key(c, KEY_MOD_PRESS);
+		if (alpha != 0) { key(kbMap[alpha - 1][0], KEY_MOD_PREVIEW); }
+		else { key(k, (KEY_MOD_DOWN | KEY_MOD_PRESS)); }
+	}
+}
+
+static void press(char k) // a short press
+{
+	kbDown(k);
+	key(k, KEY_MOD_UP);
+}
+
+// Held down for a second and a half. hold(KEY_RED) is A on the microphone,
+// which the menu system hands over as Back; Back itself, held, never reaches a
+// menu - the main loop takes it to leave them all.
+static void hold(char k)
+{
+	kbDown(k);
+	key(k, HELD);
+	key(k, KEY_MOD_LONG);
+	key(k, HELD_UP);
+}
+
+// Types text the way a person does: each character's key, as many times as it
+// takes to reach it. Two characters running on the same key need the first to
+// be taken before the second is started.
+static void typeText(const char *text)
+{
+	for (const char *p = text; *p; p++)
+	{
+		int k = 0;
+		int idx = -1;
+
+		for (k = 0; k < 10; k++)
+		{
+			const char *at = strchr(kbMap[k], *p);
+
+			if (at != NULL) { idx = (int)(at - kbMap[k]); break; }
+		}
+		CHECK(idx >= 0, "the test asked for a character the keypad does not have: '%c'", *p);
+		if (idx < 0) { continue; }
+
+		if (kbPending == (k + 1))
+		{
+			if (kbUseHash) { press(KEY_HASH); } else { kbTimeout(); }
+		}
+		for (int i = 0; i <= idx; i++) { press((char)('0' + k)); }
+	}
+	if (kbUseHash) { press(KEY_HASH); } else { kbTimeout(); }
+}
+
+// A front panel button or microphone key that arrives as a button, not a key.
+static void button(uint32_t buttons)
+{
+	memset(&ev, 0, sizeof(ev));
+	ev.buttons = buttons;
+	ev.events = BUTTON_EVENT;
+	ev.hasEvent = true;
+	ev.time = simMillis;
+	menuAPRSLog(&ev, false);
+}
+
+// Ent on a message page, with the recording started first.
+static void sendKey(void)
+{
+	audioLen = 0;
+	genSilence(50);
+	press(KEY_GREEN);
+}
+
+// The main loop until the packet has gone and the radio is back on receive.
+static void finishTransmission(void)
+{
+	int guard = 0;
+
+	while ((aprsTxProgress != APRS_TX_IDLE) && (guard++ < 5000)) { simPass(false); }
+	CHECK(aprsTxProgress == APRS_TX_IDLE, "the transmission never ended");
+	idle(5); // the screen notices
+	genSilence(50);
+}
+
+// What was just transmitted, played into the receiver as another radio would
+// hear it: the text that radio would log, or a remark if it logged nothing.
+static const char *heard(void)
+{
+	aprsDecodeClear();
+	playAll();
+	return ((aprsDecodeGetCount() == 1) ? aprsDecodeGetInfo(0) : "(nothing decoded)");
+}
+
+// One whole message: Ent, the transmission, and what a receiver made of it.
+static const char *sendAndHear(void)
+{
+	sendKey();
+	finishTransmission();
+	return heard();
+}
 
 static int findStation(const char *call)
 {
@@ -664,6 +1053,67 @@ static bool callLogHas(callLogType_t type, const char *code)
 	return false;
 }
 
+static void typeDigits(const char *digits) // with the keypad's letters off: the WhatsApp number
+{
+	for (const char *p = digits; *p; p++) { press(*p); }
+}
+
+static const char *heardFrom(void)
+{
+	return ((aprsDecodeGetCount() == 1) ? aprsDecodeGetFrom(0) : "(nobody)");
+}
+
+// Ent, the transmission, and the check that a receiver logs exactly this
+// text, with the number the message should carry on the end.
+static int sendId = 1;
+static void expectOnAir(const char *front)
+{
+	char want[128];
+	char got[128];
+	int keyUps = simKeyUps;
+
+	snprintf(got, sizeof(got), "%s", sendAndHear());
+	if ((aprsDecodeGetCount() == 1) && aprsDecodeIsMessageForMe(0))
+	{
+		// A message to this station is logged with its number taken off the text and kept beside it.
+		snprintf(got + strlen(got), sizeof(got) - strlen(got), "{%s", aprsDecodeGetMessageId(0));
+	}
+
+	snprintf(want, sizeof(want), "%s{%d", front, sendId);
+	CHECK(simKeyUps == (keyUps + 1), "Ent did not key the radio for '%s'", want);
+	CHECK(strcmp(got, want) == 0, "on the air: '%s', expected '%s'", got, want);
+	printf("  on the air: %s > %s\n", heardFrom(), got);
+	sendId = ((sendId >= 99) ? 1 : (sendId + 1));
+}
+
+// Ent when the radio must not transmit: nothing keyed, the reason on the
+// bottom line, the "no" beep, and everything left as it was found.
+static void expectRefusal(const char *why)
+{
+	char line[40];
+	int keyUps = simKeyUps;
+	int nacks = nackBeeps;
+
+	snprintf(line, sizeof(line), "Not sent: %s", why);
+	sendKey();
+	CHECK(simKeyUps == keyUps, "the radio was keyed when it should have refused (%s)", why);
+	CHECK(gridHas(line), "the screen does not say '%s'", line);
+	CHECK(nackBeeps == (nacks + 1), "no beep for '%s'", line);
+	CHECK((aprsTxProgress == APRS_TX_IDLE) && !simTim6Running && simWatchdogOn && simGpsInputOn && (simLedRed == 0), "a refused message left something changed (%s)", why);
+}
+
+// Ent with something still to fill in: nothing keyed, and the screen says what.
+static void expectNote(const char *note)
+{
+	int keyUps = simKeyUps;
+	int nacks = nackBeeps;
+
+	sendKey();
+	CHECK(simKeyUps == keyUps, "the radio was keyed with '%s' still to put right", note);
+	CHECK(gridHas(note), "the screen does not say '%s'", note);
+	CHECK(nackBeeps == (nacks + 1), "no beep for '%s'", note);
+}
+
 int main(void)
 {
 	fmAudioTapStatus_t st;
@@ -687,11 +1137,22 @@ int main(void)
 	CHECK(st.codecRegFound == 0x09 && st.codecRegSet == 0x89, "status reports %02X>%02X", st.codecRegFound, st.codecRegSet);
 	CHECK(i2sRxTapCallback != NULL, "tap not installed");
 
-	trxTransmissionEnabled = true; // PTT
+	// PTT with the squelch open. Going to transmit writes the codec register
+	// itself (HRC6000SetFMTx: 0xC9, microphone on) before the capture's next
+	// pass, so the capture must let go WITHOUT putting back the value it saved
+	// during receive: that would switch the microphone off for the whole over.
+	simRegE0 = 0xC9;
+	trxTransmissionEnabled = true;
+	trxIsTransmitting = true;
 	simPass(true);
 	fmAudioTapGetStatus(&st);
-	CHECK(!st.running && (i2sRxTapCallback == NULL) && (simRegE0 == 0x09), "capture did not let go for transmit (E0=%02X)", simRegE0);
+	CHECK(!st.running && (i2sRxTapCallback == NULL), "capture did not let go for transmit");
+	CHECK(simRegE0 == 0xC9, "capture wrote the codec register during transmit: E0=%02X, the microphone is %s", simRegE0, ((simRegE0 & 0x40) ? "on" : "OFF"));
+	for (int i = 0; i < 50; i++) { simPass(true); }
+	CHECK(simRegE0 == 0xC9, "capture wrote the codec register later in the transmission (E0=%02X)", simRegE0);
+	simRegE0 = 0x09; // back to receive: HRC6000SetFMRx writes the register again
 	trxTransmissionEnabled = false;
+	trxIsTransmitting = false;
 
 	for (int i = 0; i < 50; i++) { simPass(true); }
 	simPromptPlaying = true;
@@ -959,7 +1420,8 @@ int main(void)
 		if (strcmp(call, "KK7XYZ-9") == 0)  { CHECK(gridHas("7/8 via WIDE1-1") && gridHas("17 km N 354") && gridHas("47.6060N 122.3320W") && gridHas("Car"), "plain position page"); }
 		if (strcmp(call, "W7ABC") == 0)     { CHECK(gridHas("49.5000N 72.7500W"), "compressed position page"); }
 		if (strcmp(call, "N7DEF-1") == 0)   { CHECK(gridHas("Status") && gridHas("Testing status text"), "status page"); }
-		if (strcmp(call, "W7MSG") == 0)     { CHECK(gridHas("MESSAGE FOR YOU") && gridHas("Hello there"), "message page"); }
+		if (strcmp(call, "W7MSG") == 0)     { CHECK(gridHas("MESSAGE FOR YOU") && gridHas("Hello there") && gridHas("P4:reply"), "message page"); }
+		if (strcmp(call, "N7DEF-2") == 0)   { CHECK(!gridHas("P4:reply"), "a message for somebody else offers a reply"); }
 		if (strcmp(call, "KJ7MIC-7") == 0)  { CHECK(gridHas("33.4273N 12.1290W") && gridHas("Jeep"), "Mic-E page"); }
 		if (strcmp(call, "KJ7MIC-8") == 0)  { CHECK(gridHas("33.4273N 112.1290W"), "Mic-E +100 page"); }
 		if (strcmp(call, "KK7XYZ-15") == 0) { CHECK(gridHas("1/8") && gridHas("House") && gridHas("47.2083N 122.4500W"), "9 character callsign page"); }
@@ -1017,6 +1479,7 @@ int main(void)
 	key(KEY_HASH, SHORT_PRESS);
 	CHECK(aprsDecodeGetCount() == 0, "# did not clear the list");
 	showScreen("empty list (after #)");
+	CHECK(gridHas("P4: send a message") && gridHas("Hold Ent: diagnostics"), "the empty list does not say how to send a message or reach the diagnostics");
 	key(KEY_RED, SHORT_PRESS);
 	CHECK(!popped, "Red on the APRS list left the menu instead of going back to Logs");
 	showScreen("back at Logs (Red)");
@@ -1292,6 +1755,401 @@ int main(void)
 	playAll();
 	for (int i = 0; i < 400; i++) { simPass(false); }
 	CHECK((callLogCount() == 1) && callLogHas(CALL_LOG_TYPE_5T, "55555"), "55555 (the repeat tone twice) not logged after the clear");
+
+	// ------------------------------------------------------------------
+	printf("11. Sending: the message, WhatsApp and e-mail pages, and what goes out on the air\n");
+	{
+		int keyUps, nacks;
+		uint32_t t0;
+		const char *got;
+
+		CHECK(keyBeepsOverOwn == 0, "in the Logs screens, %d times a key beep would have replaced the screen's own beep", keyBeepsOverOwn);
+		keyBeepsOverOwn = 0;
+		keyBeepsInPacket = 0;
+
+		resetRouteChoice();
+		simAdcFeed = FEED_AUDIO;
+		simCodecFeed = FEED_SILENT;
+		modSpaceAmp = 8000.0;
+		modNoise = 0.0;
+		popped = false;
+		aprsDecodeClear();
+		audioLen = 0;
+		modPacket("W7MSG", "APRS", NULL, ":KK7TST   :Are you there?{7");
+		playAll();
+		CHECK((aprsDecodeGetCount() == 1) && aprsDecodeIsMessageForMe(0), "set-up: the message to reply to was not received");
+
+		memset(&ev, 0, sizeof(ev));
+		ev.time = simMillis;
+		menuDataGlobal.currentItemIndex = 0;
+		menuAPRSLog(&ev, true);
+		key(KEY_GREEN, SHORT_PRESS);
+		showScreen("APRS Log: a message for this station at the top");
+		key(KEY_GREEN, SHORT_PRESS);
+		showScreen("the message opened");
+		CHECK(gridHas("MESSAGE FOR YOU") && gridHas("Are you there?") && gridHas("P4:reply"), "the message page does not say how to answer");
+
+		// --- The reply: one key, and it is addressed
+		press(KEY_STAR);
+		showScreen("P4 (or *): the reply, already addressed");
+		CHECK(gridHas("SEND MESSAGE") && gridHas("0/60"), "the message page did not open");
+		CHECK(gridHas(" To:W7MSG") && gridHas(">(message)"), "the reply is not addressed to the sender, with the keys starting in the text");
+		CHECK(gridHas("Ent send  P4 WhatsApp"), "the bottom line does not say what the keys do");
+		CHECK(keypadAlphaEnable, "the keypad's letters are not on");
+
+		press('6');
+		showScreen("6 once: m is shown, not yet taken");
+		CHECK(gridHas(">m") && gridHas("0/60"), "the letter the key is on is not shown before it is taken");
+		press('6');
+		press('6');
+		CHECK(gridHas(">o") && gridHas("0/60"), "the third press of 6 does not show o");
+		typeText("k 73");
+		showScreen("\"ok 73\" typed");
+		CHECK(gridHas(">ok 73_") && gridHas("5/60"), "typing did not give \"ok 73\"");
+
+		// --- Ent: the frame goes out
+		keyUps = simKeyUps;
+		simTxBits = 0;
+		simTxBadBits = 0;
+		beeps = 0;
+		sendKey();
+		showScreen("Ent");
+		CHECK(gridHas("Sending..."), "the screen does not say the message is being sent");
+		CHECK((simKeyUps == (keyUps + 1)) && trxIsTransmitting && trxTransmissionEnabled && simTim6Running && (simLedRed == 1), "the radio was not keyed");
+		CHECK(simRegE0 == 0x89, "the microphone is not off for the packet (E0=%02X)", simRegE0);
+		for (int i = 0; i < 200; i++) { simPass(false); }
+		press(KEY_GREEN); // a second press while it is going out
+		press('5');
+		CHECK(simKeyUps == (keyUps + 1), "a key pressed during the packet started another");
+		finishTransmission();
+		showScreen("when the packet has gone");
+		CHECK(gridHas("Sent - 1 in all"), "the screen does not say the message was sent");
+		CHECK(gridHas("ok 73") && !gridHas("ok 73j"), "a key pressed during the packet was typed");
+		CHECK(!trxIsTransmitting && !trxTransmissionEnabled && !simTim6Running && !simToneOn && (simLedRed == 0), "the radio did not go back to receive after the packet");
+		CHECK(simRegE0 == 0x09, "codec register is %02X after the packet", simRegE0);
+		CHECK(simWatchdogOn, "the watchdog was left off");
+		CHECK(simTxBadBits == 0, "%d of %d bits went out with the radio not keyed, the tone off or the microphone on", simTxBadBits, simTxBits);
+		CHECK((beeps == 1) && (nackBeeps == 0), "expected one beep, after the packet (%d beeps, %d of them the \"no\" beep)", beeps, nackBeeps);
+		printf("  %d bits, %.2f seconds on the air\n", simTxBits, (simTxBits / 1200.0));
+		CHECK((simTxBits > 500) && (simTxBits < 2048), "frame of %d bits", simTxBits);
+		kbPending = 0; // the 5 pressed during the packet: the screen threw it away
+
+		got = heard();
+		printf("  on the air: %s > %s\n", heardFrom(), got);
+		CHECK(strcmp(got, ":W7MSG    :ok 73{1") == 0, "on the air: '%s', expected ':W7MSG    :ok 73{1'", got);
+		CHECK(strcmp(heardFrom(), "KK7TST") == 0, "sent as '%s', expected KK7TST", heardFrom());
+		sendId = 2;
+
+		// The text stays, so a message nobody answered can be sent again; the number moves on.
+		expectOnAir(":W7MSG    :ok 73");
+		CHECK(gridHas("Sent - 2 in all"), "the count of messages sent did not go up");
+
+		// --- P1: the position after the text
+		nacks = nackBeeps;
+		button(BUTTON_SK2_SHORT_UP);
+		CHECK(gridHas("No GPS fix to add") && gridHas("Position: no GPS fix") && (nackBeeps == (nacks + 1)), "P1 without a GPS fix does not say there is none");
+		nonVolatileSettings.gps = GPS_MODE_ON;
+		gpsData.Status = GPS_STATUS_HAS_FIX;
+		gpsData.LatitudeHiRes = 47.4502;
+		gpsData.LongitudeHiRes = -122.3088;
+		press(KEY_UP);
+		press(KEY_DOWN);
+		CHECK(gridHas("P1 adds my position"), "with a GPS fix the page does not offer the position");
+		button(BUTTON_SK2_SHORT_UP);
+		showScreen("P1 with a GPS fix: the position will go after the text");
+		CHECK(gridHas("Position added (P1)") && gridHas("5/48"), "P1 did not add the position, or the room for text did not shrink to 48");
+		expectOnAir(":W7MSG    :ok 73 47.4502N 122.3088W");
+		CHECK(simGpsInputOn, "the GPS input was left stopped after the packet");
+		gpsData.LatitudeHiRes = -33.99996; // rounds up to the next whole degree; south and east
+		gpsData.LongitudeHiRes = 151.2;
+		expectOnAir(":W7MSG    :ok 73 34.0000S 151.2000E");
+		gpsData.LatitudeHiRes = 47.4502;
+		gpsData.LongitudeHiRes = -122.3088;
+		button(BUTTON_SK2_SHORT_UP);
+		CHECK(gridHas("P1 adds my position") && gridHas("5/60"), "P1 again did not take the position off");
+
+		// --- When the radio must not transmit, it says why
+		simChannelBusy = true;
+		t0 = simMillis;
+		expectRefusal("chan. busy");
+		showScreen("Ent with somebody else on the frequency");
+		CHECK(((simMillis - t0) >= 1900U) && ((simMillis - t0) <= 2200U), "waited %lums for the channel, expected two seconds", (unsigned long)(simMillis - t0));
+		simChannelBusy = false;
+		simMode = RADIO_MODE_DIGITAL;
+		expectRefusal("FM only");
+		simMode = RADIO_MODE_ANALOG;
+		uiDataGlobal.Scan.active = true;
+		expectRefusal("scanning");
+		uiDataGlobal.Scan.active = false;
+		simChannelRxOnly = true;
+		expectRefusal("RX only");
+		simChannelRxOnly = false;
+		simChannel.txFreq = 0;
+		expectRefusal("RX only");
+		simChannel.txFreq = 15500000;
+		nonVolatileSettings.txFreqLimited = BAND_LIMITS_ON_LEGACY_DEFAULT;
+		expectRefusal("out of band");
+		showScreen("Ent on a channel outside the amateur bands");
+		simChannelOutOfBandOk = true; // the codeplug allows this channel
+		expectOnAir(":W7MSG    :ok 73");
+		simChannelOutOfBandOk = false;
+		nonVolatileSettings.txFreqLimited = BAND_LIMITS_NONE;
+		simChannel.txFreq = 14439000;
+		simOwnCall = "";
+		expectRefusal("no own call");
+		simOwnCall = "KK7TST";
+		trxTransmissionEnabled = true; // PTT is down
+		expectRefusal("radio busy");
+		trxTransmissionEnabled = false;
+		nonVolatileSettings.gps = GPS_MODE_OFF;
+		gpsData.Status = 0;
+
+		// --- The channel clears while the radio waits, with the receive capture
+		// still holding the codec: it has to let go before the radio is keyed.
+		fmAudioTapSetSource(FM_TAP_SOURCE_CODEC);
+		audioLen = 0;
+		for (int i = 0; i < 50; i++) { simPass(true); }
+		fmAudioTapGetStatus(&st);
+		CHECK(st.running && (simRegE0 == 0x89), "set-up: the codec capture should be running (E0=%02X)", simRegE0);
+		simChannelBusy = true;
+		simBusyChecks = 10;
+		t0 = simMillis;
+		keyUps = simKeyUps;
+		sendKey();
+		CHECK(simKeyUps == (keyUps + 1), "the message was not sent once the channel cleared");
+		CHECK(((simMillis - t0) >= 250U) && ((simMillis - t0) <= 400U), "keyed %lums after Ent, expected the 250ms the channel was busy and the 50ms settling time", (unsigned long)(simMillis - t0));
+		fmAudioTapGetStatus(&st);
+		CHECK(!st.running, "the capture is still running during the packet");
+		finishTransmission();
+		CHECK(simRegE0 == 0x09, "codec register is %02X after a packet sent with the capture running", simRegE0);
+		fmAudioTapSetSource(FM_TAP_SOURCE_AUTO);
+		got = heard();
+		CHECK(strcmp(got, ":W7MSG    :ok 73{6") == 0, "on the air after waiting for the channel: '%s'", got);
+		sendId = 7;
+
+		// --- A callsign typed in
+		hold(KEY_RED);
+		showScreen("A held on the microphone: both fields wiped");
+		CHECK(gridHas(">To:_") && gridHas(" (message)") && gridHas("0/60") && gridHas("Dash: 1 twice = -"), "A held did not wipe the page and go to the callsign");
+		expectNote("Type a callsign first");
+		typeText("kd7ycx.7"); // the full stop is the 1 key twice: in a callsign that is the dash
+		showScreen("a callsign typed: lower case becomes upper, 1 twice is the dash");
+		CHECK(gridHas(">To:KD7YCX-7_"), "typing the callsign did not give KD7YCX-7");
+		nacks = nackBeeps;
+		typeText("!");
+		CHECK(gridHas(">To:KD7YCX-7_") && (nackBeeps == (nacks + 1)), "a character no callsign has was not refused");
+		typeText("12");
+		CHECK(gridHas(">To:KD7YCX-71") && !gridHas("KD7YCX-712") && (nackBeeps == (nacks + 2)), "a tenth character went into the callsign");
+		press(KEY_RED);
+		CHECK(gridHas(">To:KD7YCX-7_"), "Back did not delete one character");
+		expectNote("Type a message first");
+		press(KEY_DOWN);
+		CHECK(gridHas(" To:KD7YCX-7") && gridHas(">(message)") && gridHas("Position: no GPS fix"), "Down did not go to the text");
+		kbUseHash = true; // three letters from the same key, each taken with # instead of the wait
+		typeText("cab");
+		kbUseHash = false;
+		CHECK(gridHas(">cab_") && !gridHas("#"), "c, a and b from the 2 key, taken with #, did not give \"cab\"");
+		key(KEY_LEFT, (KEY_MOD_UP | KEY_MOD_PRESS)); // the knob, one click anticlockwise
+		CHECK(gridHas(">To:KD7YCX-7_"), "the knob anticlockwise did not go to the callsign");
+		key(KEY_RIGHT, (KEY_MOD_UP | KEY_MOD_PRESS));
+		CHECK(gridHas(">cab_"), "the knob clockwise did not go to the text");
+		nacks = nackBeeps;
+		typeText("{");
+		CHECK(gridHas(">cab_") && (nackBeeps == (nacks + 1)), "a brace, which would end the message early, was not refused");
+		hold('5'); // a key held: one letter, when it is let go
+		kbTimeout();
+		CHECK(gridHas(">cabj_"), "a held key did not type its letter once");
+		press(KEY_RED);
+		expectOnAir(":KD7YCX-7 :cab");
+
+		// --- As long as a message can be
+		hold(KEY_RED);
+		typeText("kk7xyz.15");
+		press(KEY_DOWN);
+		nacks = nackBeeps;
+		typeText("the quick brown fox jumps over the lazy dog 0123456789 abcdefgh");
+		showScreen("a message as long as it can be");
+		CHECK(gridHas("60/60") && gridHas(">the quick brown fox ") && gridHas(" dog 0123456789 abcde"), "sixty characters do not fill the three lines");
+		CHECK(nackBeeps == (nacks + 3), "the three characters past the sixtieth were not refused");
+		expectOnAir(":KK7XYZ-15:the quick brown fox jumps over the lazy dog 0123456789 abcde");
+		nonVolatileSettings.gps = GPS_MODE_ON;
+		gpsData.Status = GPS_STATUS_HAS_FIX;
+		button(BUTTON_SK2_SHORT_UP);
+		CHECK(gridHas("Text too long: 48 max"), "the position was added to a text it does not fit after");
+		for (int i = 0; i < 12; i++) { press(KEY_RED); }
+		button(BUTTON_SK2_SHORT_UP);
+		showScreen("48 characters and the position: the 67 an APRS message holds");
+		CHECK(gridHas("48/48") && gridHas("Position added (P1)"), "the position was not added to a text of 48");
+		expectOnAir(":KK7XYZ-15:the quick brown fox jumps over the lazy dog 0123 47.4502N 122.3088W");
+		button(BUTTON_SK2_SHORT_UP);
+		nonVolatileSettings.gps = GPS_MODE_OFF;
+		gpsData.Status = 0;
+
+		// --- With an APRS configuration in the codeplug: its SSID and path are
+		// used. Sent to this radio's own callsign, so that what comes back is
+		// what a station being written to would see.
+		memset(&simAprsConfig, 0, sizeof(simAprsConfig));
+		memcpy(simAprsConfig.name, "Mobile", 6);
+		simAprsConfig.senderSSID = 9;
+		memcpy(simAprsConfig.paths[0].name, "WIDE2", 5);
+		simAprsConfig.paths[0].SSID = 2;
+		simAprsConfigCount = 1;
+		hold(KEY_RED);
+		typeText("kk7tst");
+		press(KEY_DOWN);
+		typeText("test");
+		expectOnAir(":KK7TST   :test");
+		CHECK(strcmp(heardFrom(), "KK7TST-9") == 0, "sent as '%s', expected the configuration's SSID: KK7TST-9", heardFrom());
+		CHECK((aprsDecodeGetCount() == 1) && aprsDecodeIsMessageForMe(0) && (strcmp(aprsDecodeGetMessageText(0), "test") == 0), "the station written to would not see it as a message for it");
+
+		// The same with the configuration chosen by the channel. On such a
+		// channel the main loop resets the keyboard while the packet goes out;
+		// the keypad must still give letters afterwards.
+		simChannel.aprsConfigIndex = 1;
+		expectOnAir(":KK7TST   :test");
+		CHECK(strcmp(heardFrom(), "KK7TST-9") == 0, "sent as '%s' on a channel with an APRS configuration, expected KK7TST-9", heardFrom());
+		typeText("s");
+		CHECK(gridHas(">tests_"), "after a packet on a channel with an APRS configuration the keypad no longer types letters");
+		press(KEY_RED);
+		simChannel.aprsConfigIndex = 0;
+		simAprsConfigCount = 0;
+
+		// --- Out, and back in on the message just "received"
+		hold(KEY_RED);
+		press(KEY_RED);
+		showScreen("Back with nothing typed: the APRS log again");
+		CHECK(gridHas("KK7TST-9") && !gridHas("SEND MESSAGE"), "Back with nothing typed did not return to the APRS log");
+		CHECK(!keypadAlphaEnable, "the keypad's letters were left on outside the message pages");
+		press(KEY_STAR);
+		CHECK(gridHas(" To:KK7TST-9") && gridHas(">(message)"), "the reply to a station with an SSID is not addressed to it");
+		press(KEY_RED); // nothing in the text: Back goes to what is still typed, it does not leave
+		CHECK(gridHas(">To:KK7TST-9_"), "Back on an empty text did not go to the callsign");
+		for (int i = 0; i < 8; i++) { press(KEY_RED); }
+		CHECK(gridHas(">To:_"), "Back eight times did not empty the callsign");
+		press(KEY_RED);
+		CHECK(!gridHas("SEND MESSAGE") && !keypadAlphaEnable, "Back with both fields empty did not leave");
+
+		// --- WhatsApp
+		press(KEY_STAR);
+		press(KEY_STAR);
+		kbTimeout(); // the * key's own "letter" arrives a second later: it must not be typed
+		showScreen("P4 again: WhatsApp");
+		CHECK(gridHas("WHATSAPP") && gridHas(">No:_") && gridHas("0/49") && gridHas("Not US: 1 twice = +") && gridHas("Ent send  P4 E-mail"), "the WhatsApp page did not open on the number");
+		CHECK(!keypadAlphaEnable, "the keypad's letters are on in the number");
+		expectNote("Check the number");
+		typeDigits("2065550123");
+		CHECK(gridHas(">No:2065550123_"), "the digits did not go into the number");
+		expectNote("Type a message first");
+		press(KEY_DOWN);
+		CHECK(keypadAlphaEnable && gridHas(" No:2065550123") && gridHas(">(message)") && !gridHas("Not US"), "Down did not go to the text");
+		typeText("hi");
+		showScreen("WhatsApp: a United States number as it is dialled, and a text");
+		expectOnAir(":WTSAPP   :@+12065550123 hi");
+		CHECK(gridHas("Sent - 1 in all"), "the WhatsApp page does not count its own messages");
+		hold(KEY_RED);
+		typeDigits("12065550123"); // the same number with its 1 in front
+		press(KEY_DOWN);
+		typeText("yo");
+		expectOnAir(":WTSAPP   :@+12065550123 yo");
+		hold(KEY_RED);
+		typeDigits("11447911123456"); // 1 twice is the plus: a number outside the United States, in full
+		showScreen("WhatsApp: 1 twice at the start is the plus sign");
+		CHECK(gridHas(">No:+447911123456_"), "1 twice did not give the plus sign");
+		press(KEY_DOWN);
+		typeText("ok");
+		expectOnAir(":WTSAPP   :@+447911123456 ok");
+		{
+			static const char * const wrong[] = { "555", "0205550123", "1205550123", "120655501234", "11123456" };
+
+			for (unsigned int i = 0; i < (sizeof(wrong) / sizeof(wrong[0])); i++)
+			{
+				hold(KEY_RED);
+				typeDigits(wrong[i]);
+				expectNote("Check the number");
+			}
+		}
+		hold(KEY_RED);
+		nacks = nackBeeps;
+		typeDigits("111234567890123456"); // the plus, fifteen digits, and one too many
+		CHECK(gridHas(">No:+123456789012345") && !gridHas("+1234567890123456") && (nackBeeps == (nacks + 1)), "the number took more than a plus and fifteen digits");
+		press(KEY_DOWN);
+		typeText("the quick brown fox jumps over the lazy dog 0123456789");
+		showScreen("WhatsApp: the longest number and the longest text");
+		CHECK(gridHas("49/49"), "the WhatsApp text did not stop at 49");
+		expectOnAir(":WTSAPP   :@+123456789012345 the quick brown fox jumps over the lazy dog 01234");
+
+		// --- E-mail
+		press(KEY_STAR);
+		kbTimeout();
+		showScreen("P4 again: e-mail");
+		CHECK(gridHas("E-MAIL") && gridHas(">(e-mail address)") && gridHas(" (message)") && gridHas("0/50") && gridHas("Ent send  P4 Message"), "the e-mail page did not open on the address");
+		expectNote("Check the address");
+		typeText("ab");
+		expectNote("Check the address");
+		press(KEY_DOWN);
+		typeText("abcdefghijklmnopqrstuvwxyz0123");
+		CHECK(gridHas("30/50"), "thirty characters of text did not go in");
+		press(KEY_UP);
+		hold(KEY_RED);
+		press(KEY_DOWN);
+		typeText("abcdefghijklmnopqrstuvwxyz0123");
+		press(KEY_UP);
+		nacks = nackBeeps;
+		typeText(" ");
+		CHECK(nackBeeps == (nacks + 1), "a space, which would end the address early, was not refused");
+		typeText("abcdefghijklmnopqrstuvwxy@abcdefghij.com");
+		showScreen("e-mail: a forty character address leaves 26 for the text, and the text is cut to fit");
+		CHECK(gridHas(">abcdefghijklmnopqrst") && gridHas(" uvwxy@abcdefghij.com") && gridHas("26/26"), "the long address did not cut the text to the room left");
+		nacks = nackBeeps;
+		typeText("x");
+		CHECK(nackBeeps == (nacks + 1), "a forty-first character went into the address");
+		expectOnAir(":EMAIL-2  :abcdefghijklmnopqrstuvwxy@abcdefghij.com abcdefghijklmnopqrstuvwxyz");
+		hold(KEY_RED);
+		typeText("a@b.co");
+		press(KEY_DOWN);
+		typeText("test");
+		showScreen("e-mail: a short one");
+		expectOnAir(":EMAIL-2  :a@b.co test");
+
+		// --- Round to the message page again, and the number going from 99 back to 1
+		press(KEY_STAR);
+		kbTimeout();
+		CHECK(gridHas("SEND MESSAGE") && gridHas(" To:KK7TST-9") && gridHas(">(message)"), "P4 on the e-mail page did not come round to the message page");
+		hold(KEY_RED);
+		typeText("w7abc");
+		press(KEY_DOWN);
+		typeText("id");
+		while (sendId != 99)
+		{
+			sendKey();
+			finishTransmission();
+			sendId++;
+		}
+		expectOnAir(":W7ABC    :id");
+		expectOnAir(":W7ABC    :id");
+		CHECK(sendId == 2, "the message number did not go from 99 back to 1");
+
+		// What was typed on the other pages is still there.
+		press(KEY_STAR);
+		kbTimeout();
+		CHECK(gridHas("WHATSAPP") && gridHas(" No:+123456789012345") && gridHas(">the quick brown fox "), "the WhatsApp page lost what was typed, or did not open on its text");
+		press(KEY_STAR);
+		kbTimeout();
+		CHECK(gridHas("E-MAIL") && gridHas(" a@b.co") && gridHas(">test_"), "the e-mail page lost what was typed");
+		press(KEY_STAR);
+		kbTimeout();
+
+		hold(KEY_RED);
+		press(KEY_RED);
+		CHECK(!keypadAlphaEnable && !gridHas("SEND MESSAGE"), "did not leave the message page at the end");
+		key(KEY_RED, SHORT_PRESS);
+		key(KEY_RED, SHORT_PRESS);
+		CHECK(popped, "Red on the Logs screen did not leave the menu");
+		CHECK(simRegE0 == 0x09, "codec register is %02X at the end of the sending tests", simRegE0);
+		CHECK(keyBeepsInPacket == 0, "%d key beeps would have sounded while a packet was going out, through the SPI link its tones are set through", keyBeepsInPacket);
+		CHECK(keyBeepsOverOwn == 0, "%d times a key beep would have replaced the beep the message page had just started", keyBeepsOverOwn);
+		aprsDecodeClear();
+	}
 
 	printf("\n%s (%d failure%s)\n", (failures ? "FAILED" : "ALL PASSED"), failures, ((failures == 1) ? "" : "s"));
 	return (failures ? 1 : 0);

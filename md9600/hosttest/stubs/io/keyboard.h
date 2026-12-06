@@ -18,9 +18,12 @@
 #define KEY_MOD_UP    0x02
 #define KEY_MOD_LONG  0x04
 #define KEY_MOD_PRESS 0x08
+#define KEY_MOD_PREVIEW 0x10
+#define NO_KEYCODE  { .event = 0, .key = 0 }
 typedef struct { char key; uint8_t event; } keyboardCode_t;
 #define KEYCHECK_SHORTUP(keys, k)  ((keys.key == k) && ((keys.event & (KEY_MOD_UP | KEY_MOD_LONG)) == KEY_MOD_UP))
 #define KEYCHECK_PRESS(keys, k)    ((keys.key == k) && (keys.event & KEY_MOD_PRESS))
+#define KEYCHECK_SHORTUP_NUMBER(keys) ((keys.key >='0' && keys.key <='9') && ((keys.event & (KEY_MOD_UP | KEY_MOD_LONG)) == KEY_MOD_UP))
 #define KEYCHECK_LONGDOWN(keys, k) ((keys.key == k) && ((keys.event & (KEY_MOD_DOWN | KEY_MOD_LONG)) == (KEY_MOD_DOWN | KEY_MOD_LONG)))
 extern volatile bool keypadAlphaEnable;
 #endif

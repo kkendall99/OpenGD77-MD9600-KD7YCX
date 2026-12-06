@@ -19,6 +19,7 @@ The features this project exists for. TA8BMO wrote them for the TYT MD-UV380 fam
 
 - the discovery that received FM audio can be brought into the processor through the HR-C6000's codec, with no extra hardware, which is what makes on-radio decoding possible at all;
 - the APRS, 5-Tone, DTMF and Morse decoders;
+- sending APRS messages, with the pages to write one for a callsign, a WhatsApp number or an e-mail address, and the fixes to OpenGD77's APRS transmitter that came with it;
 - the call log;
 - the Logs, User Manual and Radio Setup menus, and the codeplug routines behind Radio Setup (new channel, new zone, zone editing, channel delete, APRS settings, power-on password, 5-Tone contacts).
 
@@ -37,10 +38,18 @@ The port to the TYT MD-9600:
 
 - an audio hub with two ways of capturing receive audio and automatic choice between them. The handheld's method decoded nothing on the MD-9600, so a second route samples the receiver's audio with the processor's own converter;
 - every screen redrawn for a 128 × 64 one-colour display and a front panel without digits;
+- the message pages rewritten for the MD-9600's keys, with a check that the channel is clear before the radio keys, and the reason on the screen when a message cannot be sent;
 - a diagnostics page that shows, on the radio, where audio is and is not arriving;
 - the on-radio manual rewritten for the MD-9600;
 - a command-line build that needs no IDE, for all four hardware revisions;
 - a PC test that runs the real decoder and screen code against generated signals. It found a fault in the Morse decoder that is also in the handheld source, fixed here.
+
+## Services the message pages use
+
+The firmware only sends an APRS message addressed to these. They are run by other people, free of charge, and are not part of this project:
+
+- the APRS-WTSAPP gateway, as described by 9M2PJU at <https://hamradio.my/?p=9394>
+- the APRS e-mail server, EMAIL-2: <https://aprs-is.net/Email.aspx>
 
 ## Third-party components
 

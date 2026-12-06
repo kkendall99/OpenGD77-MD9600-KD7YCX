@@ -101,6 +101,10 @@ typedef struct
 // stops otherwise.
 void fmAudioTapTick(bool hasSignal);
 
+// Stops the capture at once, instead of on the next pass. Called before the
+// transmitter is keyed by code that then blocks the main loop (an APRS message).
+void fmAudioTapRelease(void);
+
 void fmAudioTapGetStatus(fmAudioTapStatus_t *status);
 
 // A decoder calls this (from the main loop) when it has decoded something for

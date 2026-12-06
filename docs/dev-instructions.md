@@ -18,6 +18,7 @@ Instructions for whoever makes the next change, written so that nothing below ha
 - **It runs on the user's radio.** On 5 December 2026 the user flashed the second build to their MD-9600 (**hardware revision V5**) and reported APRS decoding. Custom firmware on this radio is therefore a solved problem end to end: source, compiler, build, image, flash.
 - The user's goal from here is their own features on this platform. Expect requests of two kinds: more of the TA8BMO handheld edition (section 7 lists what is left), and things that exist nowhere yet.
 - The project is a git repository, published as **OpenGD77-MD9600-KD7YCX** (on the radio: "KD7YCX Edition") at <https://github.com/kkendall99/OpenGD77-MD9600-KD7YCX>. Its first commit is the untouched stock source, tagged `opengd77-20240908`; the port is everything after it. Section 3 has the working loop and 3.7 how a release is made.
+- **APRS message sending was ported after v1.0** (5 December 2026): a message to a station, a WhatsApp text and an e-mail, composed on the radio and sent with the beacon's transmitter. It is in the source and passes the PC test; **the user has not yet confirmed it on the radio and it is in no release.** [aprs_port.md](aprs_port.md) has the details.
 - **v1.0 is published**: tag `v1.0`, commit `3c55b8d`, released 5 December 2026 at <https://github.com/kkendall99/OpenGD77-MD9600-KD7YCX/releases/tag/v1.0>. The user flashed its V5 image and reported that it runs before it went out. People without a compiler get the firmware from there: one zip for each hardware revision, which the firmware loader in the OpenGD77 CPS opens as it is.
 
 ---
@@ -107,10 +108,12 @@ cd md9600
 
 | Budget | How to read it | Now |
 |---|---|---|
-| Code space | `0x0807537C` minus the address of `.codec_bin_section_1` (fourth column). The linker fails the build at zero | 87,932 bytes free |
-| Main RAM | `_estack` minus `end`. This gap is the main stack, which interrupts also use. Real stack use has never been measured; treat 4 KB as the floor until it is | 8,004 bytes free |
+| Code space | `0x0807537C` minus the address of `.codec_bin_section_1` (fourth column). The linker fails the build at zero | 78,708 bytes free on V5, the fullest (87,932 at v1.0) |
+| Main RAM | `_estack` minus `end`. This gap is the main stack, which interrupts also use. Real stack use has never been measured; treat 4 KB as the floor until it is | 7,764 bytes free (8,004 at v1.0) |
 
-The `.bin` is always 769,804 bytes whatever the code size, because the codec sits at a fixed address. File size tells you nothing.
+The `.bin` is 769,804 bytes whatever the code size, because the codec sits at a fixed address and code grows into the gap below it. File size tells you nothing about the code.
+
+**It does grow with initialised data.** Variables that start as anything but zero (`static int x = 1;`, `static const char *p = "";`) are stored in the image *after* the codec area, and every byte of them makes the `.bin` longer. Three such variables made it 769,812 during the message-sending work. Nothing is known to depend on the size, but every image flashed so far has been 769,804 bytes and there is no reason to find out: **start new variables at zero** and let the code give them their value (see `sendMsgCount` in `menuAPRSSend.c`). If the size printed by the build changes, that is why.
 
 ### 3.4 Check the image
 
@@ -175,7 +178,7 @@ The full list is [HAL.md](HAL.md) section 18. These are the ones that decided de
 | Limit | Consequence |
 |---|---|
 | **About 8 KB of main RAM left** | No large static buffers. Each new entry in the menu tables costs RAM, which is why Logs and Radio Setup are each *one* screen with several pages inside. The 64 KB of CCM RAM is completely unused and is the place to get memory if a feature needs it; that means adding a linker section, see [HAL.md](HAL.md) section 3 |
-| **88 KB of code space left** | Enough for several features. The on-radio manual costs 13 KB of it |
+| **79 KB of code space left** | Enough for several features. The on-radio manual is 19 KB of what is used; APRS message sending cost 9 KB, its three manual topics included |
 | **`.ccmram` variables are not in CCM RAM and are not cleared** | On this radio they land in main RAM and hold noise at power-on. Code that uses them must initialise itself: see the marker scheme at the top of `menuChannelZone.c`. `.ccmnoload` (added to the linker script) is the same, for large decoder state |
 | **Audio decoders run in interrupt context** | See recipe 5.5. No flash writes, no display, no HR-C6000 access from there |
 | **Single-precision FPU only** | Use `float`, `sinf`, `1.0f`. A `double` anywhere in a hot path is done in software and pulls in library code |
@@ -185,6 +188,8 @@ The full list is [HAL.md](HAL.md) section 18. These are the ones that decided de
 | **`soundStartDMA()` hangs if the HR-C6000 is not clocking I2S** | Probe the clock first, as `tapI2SClockIsRunning()` in `fmAudioTap.c` does |
 | **The codeplug is the user's data** | Anything that writes it must be deliberate, confirmed on screen, and block PTT while it works (see `UI_CHANNEL_ZONE` in `applicationMain.c`). Tell the user to save the codeplug with the CPS first |
 | **The front panel has no digits** | Typing needs the keypad microphone. Design screens so that browsing works from the front panel alone |
+| **The main loop acts on keys before and after a screen sees them** | Back held leaves every menu and never arrives (microphone A held does arrive, as Back). After the screen returns, the main loop plays the key beep, which replaces a beep the screen has just started. `keyboardReset()`, which also switches `keypadAlphaEnable` off, runs at every menu push and pop and on every pass while an APRS packet goes out on a channel that has an APRS configuration. Recipes 5.4 and 5.8 |
+| **A beep is SPI traffic to the HR-C6000** | The beep task writes samples to the chip over the same link the APRS transmit interrupt sets each bit's tone through. No beep, of any kind, while `aprsTxProgress` is not `APRS_TX_IDLE` |
 | **Radio font is ASCII** | Keep every on-screen string to characters 32 to 126. `english.h` must not be saved as UTF-8 |
 
 ### Workarounds already in the tree: do not undo them
@@ -201,6 +206,9 @@ The full list is [HAL.md](HAL.md) section 18. These are the ones that decided de
 | `fiveToneDecode.c`, `FT_ENERGY_SHARE` | A tone must hold 10% of the block's energy | Stops a strong Morse tone being taken for 5-Tone; makes detection independent of level |
 | `morseDecode.c`, stand-down branch of `cwEndBlock()` | Filters cleared while standing down | Without it Morse goes deaf for seconds after any 5-Tone or DTMF tone. This bug is also in the handheld source |
 | `applicationMain.c` | Force and codec-input settings reset when the Logs screen is not showing | They are diagnostics and must not outlive the page |
+| `fmAudioTap.c`, `tapRestoreCodecReg()` | The codec register is not put back while the radio transmits or is in DMR | Going to transmit writes that register itself (`HRC6000SetFMTx()`: microphone on). Putting the receive value back on the next pass switched the microphone off for the whole over: a fault in v1.0, whenever PTT was pressed with the squelch open and the codec route capturing |
+| `aprs.c`, `aprsSendInfoField()` | Calls `fmAudioTapRelease()` before keying | The capture must hand the codec back before the radio is keyed, not on its next pass: the settling delay blocks the main loop in between |
+| `menuAPRSSend.c`, `aprsSendPageHandle()` | Sets `keypadAlphaEnable` on every pass; takes the key out of the event when it has beeped or keyed the radio | See the main-loop limit in section 4 |
 
 ---
 
@@ -278,6 +286,7 @@ What a menu screen receives on this radio:
 | Back; microphone A | `KEY_RED` | `KEYCHECK_SHORTUP` |
 | P4; microphone `*` | `KEY_STAR` | `KEYCHECK_SHORTUP` |
 | Microphone `#`, digits | `KEY_HASH`, `'0'`–`'9'` | `KEYCHECK_SHORTUP`, `KEYCHECK_SHORTUP_NUMBER` |
+| P1; microphone D | No key: the button `BUTTON_SK2_SHORT_UP` | `BUTTONCHECK_SHORTUP(ev, BUTTON_SK2)`, before the test for `KEY_EVENT` |
 
 Always accept both variants of a direction. The four lines every screen here starts with:
 
@@ -290,8 +299,10 @@ bool left  = (KEYCHECK_PRESS(ev->keys, KEY_LEFT)  || KEYCHECK_PRESS(ev->keys, KE
 
 - The release after a long press is not a short-up, so "Ent" and "Ent held" can mean different things on one page.
 - To act once on a held key: `KEYCHECK_LONGDOWN(…) && (KEYCHECK_LONGDOWN_REPEAT(…) == false)`.
-- Letters: set `keypadAlphaEnable = true` on the row that takes text and the microphone digits cycle through letters as on a phone. Model: the name fields in `menuChannelZone.c`.
-- A function that only the microphone can reach (`#`, digits) needs a front-panel alternative. So far: "Ent held" for delete-all, P4 for diagnostics.
+- Letters: set `keypadAlphaEnable = true` on the row that takes text and the microphone digits cycle through letters as on a phone. Model: the name fields in `menuChannelZone.c`, and for free text `menuAPRSSend.c`. With the letters on, a digit key arrives three ways: the character it has reached with `KEY_MOD_PREVIEW` on every press (show it, do not take it), the same character with `KEY_MOD_PRESS` alone when it is final (a second after the last press, or at once when another key goes down), and the key itself with `KEY_MOD_UP` on release (ignore it). `*` is one of the letter keys. `#` is not, so pressing it takes the waiting letter at once.
+- `keypadAlphaEnable` does not stay on by itself (section 4). A screen that needs it sets it on every pass.
+- **Back held never reaches a screen**: the main loop takes it, in every menu, to go straight to the channel screen. A on the microphone, held, does arrive, as a long Back. Do not put a function on "Back held" that the front panel is meant to reach.
+- A function that only the microphone can reach (`#`, digits) needs a front-panel alternative. So far: "Ent held" for delete-all and for the APRS diagnostics. P4 is the same key as `*`: the message pages.
 
 ### 5.5 Use the receiver's audio (add a decoder)
 
@@ -331,7 +342,12 @@ Model: the 5-Tone row in `menuGeneralOptions.c` (search for `GENERAL_OPTIONS_FIV
 
 ### 5.8 Beep, and wake the display
 
-`soundSetMelody(MELODY_ACK_BEEP)` from the main loop. Beeps are generated by the HR-C6000 and do not interfere with audio capture. **Never print or grep `sound.c` without line limits: line 59 is a 12,900-character table.**
+`soundSetMelody(MELODY_ACK_BEEP)` from the main loop. Beeps are played by the HR-C6000 and do not interfere with audio capture. **Never print or grep `sound.c` without line limits: line 59 is a 12,900-character table.**
+
+Two things about a beep started while a key is being handled:
+
+- After the screen returns, the main loop plays the key beep for the same event (`keyBeepHandler()` in `applicationMain.c`, on a release and on a long press), and that replaces yours. The three "log cleared" beeps of v1.0 were never heard for this reason. Take the key out of the event when you beep (`ev->keys.key = 0; ev->keys.event = 0;`): the main loop beeps only for an event that still has its key. `logConfirmBeep()` in `menuLogs.c` and `sendBeep()` in `menuAPRSSend.c` are the models.
+- The beep task sends samples to the HR-C6000 over SPI. **Never let anything beep while an APRS packet is going out** (section 4): take the key out of every event that arrives then, as `aprsSendPageHandle()` does.
 
 ### 5.9 Change the on-radio manual
 
@@ -353,17 +369,31 @@ No schematic exists and nobody here can probe the board. When a design depends o
 
 This is how the audio problem was solved in one flash instead of several.
 
+### 5.11 Transmit an APRS frame
+
+`bool aprsSendInfoField(const char *info)` in `functions/aprs.c` sends any APRS information field (everything after the header) on the channel the radio is on, with the beacon's encoder and transmitter. A message is `":ADDRESSEE:text{id"`, the addressee padded with spaces to exactly nine characters.
+
+- It refuses rather than transmit when the radio must not: DMR channel, receive-only or out-of-band channel, scanning, already transmitting, no callsign. `aprsSendInfoFieldRefusal()` gives a short reason for the screen. **Show it**: nobody can see into the radio.
+- It waits up to two seconds for the channel to be clear, as the beacon does, and blocks the main loop while it waits. Draw "Sending..." before the call.
+- It returns with the radio keyed and the packet going out under interrupt (TIM6, one bit per interrupt). The main loop's `aprsBeaconingTick()` unkeys when it has gone. Watch `aprsTxProgress` come back to `APRS_TX_IDLE`; do nothing to the radio yourself.
+- Until then: no beeps (5.8) and no keys acted on.
+- SSID and path come from the channel's APRS configuration, else the first configuration in the codeplug, else no SSID and WIDE1-1,WIDE2-1.
+
+Model: `sendNow()` and `sendWatchTransmit()` in `menuAPRSSend.c`. The same interrupt-and-tone-generator method would carry any other tone signalling (5-Tone, Morse) onto the air.
+
 ---
 
 ## 6. The PC test
 
-`make hosttest` builds [md9600/hosttest/test_aprs.c](../md9600/hosttest/test_aprs.c) (1,295 lines) together with **the real firmware source files** named in `HOSTTEST_SRC` in the Makefile, for the PC.
+`make hosttest` builds [md9600/hosttest/test_aprs.c](../md9600/hosttest/test_aprs.c) (about 2,200 lines) together with **the real firmware source files** named in `HOSTTEST_SRC` in the Makefile, for the PC.
 
 How it works:
 
 - `hosttest/stubs/` comes first on the include path, so a header there replaces the firmware header of the same path. Headers not stubbed are the real ones. The stubs declare only what the files under test use.
 - `test_aprs.c` implements the hardware behind those stubs: a display that records every call into a 21 × 8 character grid and fails on text past the edge of the glass; an EEPROM array (`simEeprom`); a millisecond clock; both audio routes.
 - It generates its own audio: `modPacket()` (AFSK APRS), `genDtmf()`, `genFiveTone()`, `genMorse()`, into a 20-second buffer.
+- It has a transmitter as well: while the firmware's bit timer "runs", `simTransmitTick()` calls the real `aprsBitStreamSender()` 1,200 times a second, reads the tone the firmware wrote to the HR-C6000 for each bit, and writes that tone into the audio buffer. Playing the buffer back into the decoder shows what another station would log.
+- It imitates what the main loop does around a screen, because a screen cannot see it and two faults hid there: the key beep after every key (`key()` counts the ones that would replace a screen's own beep or sound during a packet), and the keyboard reset during a packet (`simPass()`).
 
 The handles for a new test:
 
@@ -373,13 +403,20 @@ The handles for a new test:
 | `playAll()` | Plays the audio buffer as one squelch opening, with silence before and after |
 | `simCodecFeed`, `simAdcFeed` = `FEED_AUDIO` / `FEED_SILENT` / `FEED_NOISE`; `simAdcBias` | What each route carries |
 | `key(k, event)` | A key event into the screen under test. `event` is `SHORT_PRESS`, `ARROW` (a repeating press) or `HELD` |
+| `press(k)`, `hold(k)`, `typeText("…")`, `typeDigits("…")` | Keys as the keyboard driver really delivers them, multi-tap letters included: a model of `io/keyboard.c`. `kbTimeout()` is the second's wait that takes a letter |
+| `button(BUTTON_SK2_SHORT_UP)` | P1, or D on the microphone |
+| `sendKey()`, `finishTransmission()`, `heard()`; `expectOnAir(":ADDRESSEE:text")` | Ent on a message page; the main loop until the radio is back on receive; what a receiver decodes from the recording. The last does all three and checks the text and the message number |
+| `expectRefusal("reason")`, `expectNote("text")` | Ent when nothing may be sent: checks nothing was keyed and what the bottom line says |
+| `simChannelBusy`, `simBusyChecks`, `simChannelRxOnly`, `simOwnCall`, `simAprsConfig` | The conditions the transmitter looks at |
 | `idle(ms)` | Time passing with the screen open |
 | `showScreen(title)`, `gridHas(text)` | Print the display; ask whether text is on it |
 | `CHECK(condition, "message", …)` | Counts a failure and carries on |
 
 To put another firmware file under test: add it to `HOSTTEST_SRC`, run, and add to the stubs whatever the compiler reports missing. Keep stub behaviour identical to the firmware's where the test depends on it; a stub of `menuGetMenuOffset()` that differed from the real one cost a debugging round.
 
-What it is for: **logic.** It found four real faults before any flash, one of them a bug in the handheld source. Extend it for every new decoder and every screen with state.
+What it is for: **logic.** It found four real faults before any flash, one of them a bug in the handheld source, and in the message-sending round showed three more, one of them in v1.0 (the microphone switched off by the capture, section 4). Extend it for every new decoder and every screen with state.
+
+After adding a check for a fault, take the fix out once and see the check fail. Two of this round's checks were proved that way; a check that cannot fail is how the microphone fault got through v1.0 (section 10, mistake 11).
 
 What it cannot show: real audio levels, interrupt timing and CPU load, the display's actual look, anything involving the HR-C6000 or the codeplug on a real radio. The Radio Setup screens (`menuChannelZone.c`) are not under test at all.
 
@@ -416,15 +453,18 @@ What changes every time:
 | Several built-in languages, Turkish first | English, plus one language merged at flash time. New screen text is English literals |
 | Receiver audio is read from the HR-C6000 codec over I2S | That route decoded nothing here; the hub also samples an ADC pin ([HAL.md](HAL.md) section 14). The speaker path is analogue and does not pass through the processor, so **anything that must play audio back needs design work, not a port**: the only existing way out to the speaker is the one voice prompts use |
 | String numbers 274 to 278 | Kept identical here on purpose |
+| Each composer is a screen of its own in the menu tables | Pages inside the Logs screen (`menuAPRSSend.c`), to save the RAM a table entry costs |
+| Defaults for Turkey (the WhatsApp page puts 90 in front of a number) | The rule of the service itself: here, the gateway's (a number without + is a United States number) |
+| A transmit function trusts whatever the beacon last set up | Nothing may be assumed set up: `aprsSendInfoField()` loads its own configuration and says on screen why it will not send |
 
 Not yet ported, with where it lives in `opengd77/MDUV380_firmware/application/source/`:
 
 | Feature | Source | What makes it hard here |
 |---|---|---|
 | RX Recorder (fourth row of Logs) | `functions/voiceRecorder.c`, parts of `sound.c` | Recording can take samples from the hub. Playback has to go out the way voice prompts do ([HAL.md](HAL.md) section 18, trap 17). Storage space and RAM need working out |
-| 5-Tone automatic reply, sending 5-Tone and Morse | Reply logic in `functions/fiveToneDecode.c` (search `FiveToneReply`), sending in `user_interface/uiTxScreen.c`, a per-channel flag in `codeplug.c` | Tone generation into the transmit path on this hardware has not been looked at |
+| 5-Tone automatic reply, sending 5-Tone and Morse | Reply logic in `functions/fiveToneDecode.c` (search `FiveToneReply`), sending in `user_interface/uiTxScreen.c`, a per-channel flag in `codeplug.c` | The handheld makes the tones with its AT1846S. Here they would come from the HR-C6000's tone generator, set from a timer interrupt, as the APRS transmitter does it (recipe 5.11) |
 | Last received code and Morse marker on the channel and VFO screens | `uiChannelMode.c`, `uiVFOMode.c`, `uiUtilities.c` | Screen space on 128 × 64. Otherwise straightforward |
-| APRS message acknowledgement and reply | `functions/aprs.c`, `aprsDecode.c`, `uiTxScreen.c` | Needs the transmit side of the stock APRS beacon |
+| Acknowledging a received APRS message | Nowhere: the handheld does not do it either. `aprsDecodeGetMessageId()` is there for it, unused | `aprsSendInfoField(":SENDER   :ackNN")` would send one. It has to wait for a clear channel without blocking the main loop, and must not answer an acknowledgement |
 | Tone finder | `functions/toneFinder.c` | Not examined |
 | Fox hunt | `user_interface/menuRSSIScreen.c`, hooks in `uiChannelMode.c` and `uiVFOMode.c` | Not examined |
 | Games, photo, colour themes, Cyrillic | `uiChannelMode.c`, `photoTA8BMO.h`, the display driver | Bound to the colour display. Low value on this screen |
@@ -488,6 +528,8 @@ So that they are made only once.
 8. **Forgetting the build date.** An incremental build does not change it, and then the user cannot tell whether the flash took.
 9. **Documents with links relative to the wrong folder.** These documents live in `docs/`; links to source need `../`.
 10. **Publishing the images in a form the loader does not show.** v1.0 first went out as loose `.bin` files, which the CPS firmware loader does not list, and then, when the user asked for zips, as one zip of all four images with a README, which is no better. What was wanted was the form OpenGD77 itself uses: one zip per hardware revision with one `.bin` in it (3.7). When a request names a format, find out what consumes it before building.
+11. **A test that agreed with a fault.** The capture test of v1.0 expected the codec register to read 09 after PTT, and it did, so the test passed. On the radio, going to transmit writes that register (C9, microphone on) and the capture then wrote 09 over it: microphone off. The simulation had no transmitter, so the test had written the fault down as the expected result. When code shares a register, a pin or a flag with something else, the test has to play the other party too.
+12. **Testing a screen without the main loop around it.** The main loop beeps for a key after the screen has handled it, resets the keyboard while a packet goes out, and keeps a held Back for itself. None of that is in the screen's source, and all three would have shown on the radio as faults of the message pages. For a screen that types, beeps or transmits, read what `applicationMain.c` does with its keys, before and after the call into the menu system.
 
 ---
 

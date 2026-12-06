@@ -421,13 +421,24 @@ static bool tapI2SClockIsRunning(void)
 // shared with the C6000's own task, and a write is refused if that task is in
 // the middle of one; a refused write stays owed and is tried again on a later
 // pass, so the register cannot be left as the capture set it.
+//
+// It is put back only while the radio is still receiving FM, which is when it
+// was saved. Going to transmit writes this register itself (HRC6000SetFMTx:
+// 0xC9, microphone on), and so does a change to DMR, and both happen before
+// the capture's next pass. Writing the saved receive value over that switched
+// the microphone off for the whole transmission whenever PTT was pressed with
+// the squelch open and this route running. What was saved is stale by then,
+// and is dropped.
 static bool tapRestoreCodecReg(void)
 {
 	if (tapHaveSavedE0)
 	{
-		if (SPI0WritePageRegByte(TAP_C6000_PAGE, TAP_C6000_CODEC_REG, tapSavedE0) != 0)
+		if ((trxTransmissionEnabled == false) && (trxIsTransmitting == false) && (trxGetMode() == RADIO_MODE_ANALOG))
 		{
-			return false;
+			if (SPI0WritePageRegByte(TAP_C6000_PAGE, TAP_C6000_CODEC_REG, tapSavedE0) != 0)
+			{
+				return false;
+			}
 		}
 		tapHaveSavedE0 = false;
 	}
@@ -750,6 +761,22 @@ void fmAudioTapTick(bool hasSignal)
 				__enable_irq();
 			}
 		}
+	}
+}
+
+// Stops both captures and closes the session now, rather than on the next pass
+// of the main loop. For code that is about to key the transmitter and then
+// holds the loop up while it does: the codec is handed back while the radio is
+// still receiving, and no decoder is run during the first bits of a packet.
+void fmAudioTapRelease(void)
+{
+	tapAdcStop();
+	tapCodecTick(false);
+
+	if (tapSessionOpen)
+	{
+		tapSessionEnd();
+		tapSessionOpen = false;
 	}
 }
 

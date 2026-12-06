@@ -150,9 +150,11 @@ $(OUTBIN): $(TARGET).elf
 	@$(OBJCOPY) -O binary $< $@
 	@echo "OUT $@ ($$(stat -c %s $@) bytes)"
 
-# The decoders, the call log, the audio hub and the Logs screens, built for this
-# PC with the hardware replaced by hosttest/stubs, and fed packet, five-tone,
-# DTMF and Morse audio made by hosttest/test_aprs.c.
+# The decoders, the call log, the audio hub, the APRS transmitter and the Logs
+# and message screens, built for this PC with the hardware replaced by
+# hosttest/stubs, and fed packet, five-tone, DTMF and Morse audio made by
+# hosttest/test_aprs.c. What the transmitter sends is played back into the
+# decoder.
 HOSTCC       ?= gcc
 HOSTTEST_BIN := hosttest/build/test_aprs
 HOSTTEST_SRC := hosttest/test_aprs.c \
@@ -162,7 +164,9 @@ HOSTTEST_SRC := hosttest/test_aprs.c \
 	$(FW)/application/source/functions/morseDecode.c \
 	$(FW)/application/source/functions/callLog.c \
 	$(FW)/application/source/functions/fmAudioTap.c \
+	$(FW)/application/source/functions/aprs.c \
 	$(FW)/application/source/user_interface/menuAPRSLog.c \
+	$(FW)/application/source/user_interface/menuAPRSSend.c \
 	$(FW)/application/source/user_interface/menuLogs.c
 
 hosttest: $(HOSTTEST_BIN)

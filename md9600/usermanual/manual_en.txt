@@ -11,6 +11,7 @@ This is OpenGD77 for the MD-9600 with the menus of the TA8BMO Special Edition ad
 
 [NEW IN THE MENU]
 - Logs: APRS Log, Call Log and Morse Log.
+- In the APRS Log: send an APRS message, a WhatsApp text or an e-mail.
 - User Manual: this text.
 - Radio Setup: make channels and zones, set the callsign, APRS settings and a power-on password, all without a computer.
 
@@ -50,6 +51,7 @@ The bar on the right shows where you are in the topic.
 - Digits: numbers. In a name field also letters: press a key again for its next letter.
 - B / C: the same as turning the knob.
 - A: Back.
+- D: the same as P1.
 - * and #: as each screen says.
 
 [TYPING]
@@ -86,17 +88,99 @@ One row per station, newest first, 16 at most. A station heard again moves to th
 - Up / Down or knob: choose a station.
 - Ent: open it.
 - # on the microphone: clear the list.
-- Hold Ent, or P4: diagnostics.
+- P4, or * on the microphone: send a message. See the topic Send Message.
+- Hold Ent: diagnostics.
 - Back: back to Logs.
 
 [A STATION]
 Callsign, how long ago, direct or through which digipeater, distance and bearing, position, and the comment or message text.
 
 - Up / Down: next or previous station.
+- P4 or *: send a message.
 - Back: the list.
 
+@@ Send Message
+Menu > Logs > APRS Log, then P4, or * on the microphone.
+
+Sends an APRS message to one station, on the FM channel the radio is on. Be on the APRS frequency. You need the microphone with the keypad, and your callsign in the radio: Menu > Radio Setup > Callsign.
+
+If the row you were on is a message for you, the reply is already addressed to its sender.
+
+[THE SCREEN]
+- To: the callsign it goes to.
+- Below it: the text, 60 characters at most.
+- Top right: characters typed, and how many fit.
+- Bottom line: what the keys do, or what happened.
+- The > on the left marks the field the keys type into.
+
+[KEYS]
+- Up / Down or knob: the other field.
+- Keypad: type.
+- Back, or A: delete one character. With both fields empty: back to the APRS Log.
+- Hold A: wipe both fields.
+- Ent: send.
+- P1, or D: put your GPS position after the text. Again takes it off.
+- P4, or *: the WhatsApp page, then E-mail, then this page again.
+
+What you typed stays until the radio is switched off, also when you leave the page. Hold Back leaves all menus, as everywhere.
+
+[TYPING]
+As on a telephone. The 2 key gives a b c 2 A B C in turn. The letter is shown at once. It is taken after one second, or when you press another key, or at once with #. Between two letters from the same key, wait a second or press #.
+
+- 0 key: 0, then a space.
+- 1 key: 1, then . ! , @ - : ? and more.
+- In To: letters become capitals, and 1 twice is the dash, as in KD7YCX-7.
+
+[SENDING]
+Ent keys the radio for about a second. If someone is on the channel it waits first, two seconds at most. Then the bottom line says Sent and three rising beeps sound.
+
+Sent means it went out. APRS does not tell you that it arrived, and this radio does not acknowledge messages it receives. To send it again press Ent again.
+
+[NOT SENT]
+The bottom line says why.
+- chan. busy: the channel was in use for two seconds. Try again.
+- FM only: the channel is DMR.
+- RX only, out of band: the channel may not transmit.
+- no own call: set the callsign in Radio Setup.
+- radio busy, scanning: stop that first.
+
+[SENT AS]
+Your callsign, with the SSID and path of the APRS configuration of the channel. If the channel has none, the first one in the radio. If there is none at all: no SSID, and WIDE1-1,WIDE2-1. See the topic APRS Settings.
+
+@@ WhatsApp
+From the Send Message page press P4, or *, once.
+
+Sends a text to a WhatsApp number through the APRS gateway WTSAPP. It only works where an APRS internet gateway hears you. It is a private project that may change or stop: see hamradio.my. APRS messages are not private.
+
+[THE NUMBER]
+Digits only, typed straight in.
+- United States and Canada: the ten digit number, or eleven with the 1 in front.
+- Any other country: press 1 twice for a +, then the country code and the number.
+
+Check the number means it is not a whole number yet.
+
+[THE TEXT]
+Down or the knob goes to the text, 49 characters at most. Typing, sending and the other keys are as in Send Message.
+
+If the person answers, the answer comes as an APRS message for you, in the APRS Log.
+
+@@ E-mail
+From the Send Message page press P4, or *, twice.
+
+Sends a short e-mail through the APRS server EMAIL-2. It only works where an APRS internet gateway hears you. The rules of your licence for messages to other people apply.
+
+[THE ADDRESS]
+The first two lines. Lower case letters come first on each key. The 1 key has the full stop on its second press and the @ on its fifth.
+
+[THE TEXT]
+Down or the knob goes to the text. Address and text together may be 66 characters, so a long address leaves less room. The number at the top right shows it.
+
+Typing, sending and the other keys are as in Send Message.
+
+What the server answers comes as an APRS message for you, in the APRS Log. This radio does not acknowledge it, so it may come more than once.
+
 @@ APRS Problems
-If stations are on the air and nothing is logged, open Menu > Logs > APRS Log, then hold Ent (or press P4) for the diagnostics page.
+If stations are on the air and nothing is logged, open Menu > Logs > APRS Log, then hold Ent for the diagnostics page.
 
 The radio can take receive audio from two places: a converter input of the processor (ADC) and the radio's audio chip (Cdc). In Auto it listens to the one that carries sound and stays with the one that has decoded something.
 
@@ -245,7 +329,7 @@ The callsign of the radio: the name it shows when switched on and the sender of 
 @@ APRS Settings
 Menu > Radio Setup > APRS Settings.
 
-The APRS configurations of the codeplug, 8 at most. They are what the radio's own APRS beacon sends. They are not needed for receiving.
+The APRS configurations of the codeplug, 8 at most. They are what the radio's own APRS beacon sends, and they give a message you send its SSID and path. They are not needed for receiving.
 
 - First row: a new one.
 - Ent on one: edit it.
@@ -288,6 +372,12 @@ Set the clock in Menu > Radio infos, or wait for a GPS fix.
 [CANNOT TYPE]
 Typing needs the microphone with the keypad.
 
+[MESSAGE NOT SENT]
+See Not sent in the topic Send Message.
+
+[MESSAGE GOT NO ANSWER]
+Sent only means the radio transmitted. Nobody may have heard it. Be on the APRS frequency of your region, on a channel a digipeater can hear, and send it again.
+
 [CHANNEL NOT SAVED]
 - Name needed / RX needed: fill the row.
 - Out of band: the frequency is outside the radio's bands.
@@ -305,7 +395,7 @@ These parts of the handheld edition are NOT in it:
 - RX Recorder.
 - Answering a 5-Tone call, and sending 5-Tone or Morse.
 - The last code and the Morse marker on the channel screen.
-- APRS messages: they are shown in the APRS Log but cannot be answered.
+- Acknowledging an APRS message you receive. The handheld does not do it either.
 - Tone finder, fox hunt, and the other extras of the handheld.
 
 @@ About

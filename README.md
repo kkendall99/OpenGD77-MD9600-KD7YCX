@@ -4,6 +4,8 @@ Custom [OpenGD77](https://www.opengd77.com) firmware for the **TYT MD-9600** mob
 
 Together with the position beacon that OpenGD77 already sends, that makes the MD-9600 a two-way APRS radio: it beacons out, and now it also listens.
 
+**New since v1.0, and not yet in a download:** sending APRS messages typed on the microphone keypad, to a callsign, to a WhatsApp number or to an e-mail address. It is in the source and will be in the next release once it has been checked on a radio. See [Sending messages](#sending-messages).
+
 The decoders and menus come from the [TA8BMO Special Edition](https://github.com/TA8BMO/OpenGD77-TA8BMO), which TA8BMO wrote for the MD-UV380 family of handhelds. This project ports them to the MD-9600, a different radio with a different display, front panel and audio hardware. To our knowledge it is the first time these features have run on an MD-9600.
 
 > **Status: v1.0, early.** Flashed and used on one radio, hardware revision **V5**, where APRS reception is confirmed on the air. Images for revisions V1, V2 and V4 are built from the same source and have not yet been flashed by anyone. See [What is proven](#what-is-proven-and-what-is-not). Reports from other radios are very welcome.
@@ -17,7 +19,7 @@ Three new rows at the end of the main menu, as on TA8BMO's handheld edition:
 | Menu | What is in it |
 |---|---|
 | **Logs** | **APRS Log**: the last 16 stations heard, newest first, each with distance and direction from you, and a page per station with its position, path, comment or message. **Call Log**: 5-Tone and DTMF codes heard, with time and frequency. **Morse Log**: Morse sent as a tone on FM, copied to text |
-| **User Manual** | A manual inside the radio, 19 topics, written for the MD-9600 |
+| **User Manual** | A manual inside the radio, 22 topics, written for the MD-9600 |
 | **Radio Setup** | Make channels and zones, edit zones, set the callsign, create and edit APRS settings, set a power-on password. All without a computer |
 
 Also: **Contacts > 5T Contacts** (names for 5-Tone and DTMF codes), **Channel details > Delete Channel**, and **Options > General options > 5-Tone** (CCIR, CCIR-70, ZVEI-1, ZVEI-2, PZVEI or EIA).
@@ -44,12 +46,33 @@ Nothing has to be switched on. On any FM channel, whenever the squelch is open, 
 |---|---|---|
 | Out | Sends your position as an APRS beacon | Stock OpenGD77, unchanged. This build adds a way to create and edit the APRS settings on the radio (Radio Setup > APRS Settings) |
 | In | Decodes 1200 baud APRS packets and logs the stations, with distance and bearing when the radio knows its own position | New on the MD-9600 |
+| Out | Sends an APRS message to a callsign, a WhatsApp number or an e-mail address | TA8BMO's handheld edition, adapted. **After v1.0: not yet in a download** |
 
-APRS **messages** addressed to you are shown and marked in the APRS Log. The radio does not acknowledge them and cannot send messages. It is not a digipeater or an iGate.
+APRS **messages** addressed to you are shown and marked in the APRS Log. The radio does not acknowledge them. It is not a digipeater or an iGate.
+
+### Sending messages
+
+**This part is newer than v1.0.** It is in the source and not yet in a download, because it has not been checked on a radio.
+
+In Logs > APRS Log, press **P4** (or `*` on the microphone). The Send Message page opens; P4 again goes on to WhatsApp, then E-mail.
+
+| Page | You type | Where it goes |
+|---|---|---|
+| Send Message | A callsign and up to 60 characters | To that station, over APRS |
+| WhatsApp | A telephone number and up to 49 characters | To the [APRS-WTSAPP gateway](https://hamradio.my/?p=9394), which passes it to that WhatsApp number |
+| E-mail | An address and a short text, 66 characters together | To the [APRS e-mail server](https://aprs-is.net/Email.aspx), which sends it as an e-mail |
+
+- Typing is on the **keypad microphone**, as on a telephone: press 2 once for a, twice for b. Up and Down move between the two fields, Ent sends, Back deletes.
+- To **answer** a message somebody sent you, highlight it in the APRS Log and press P4: the page opens with their callsign filled in.
+- On the Send Message page, **P1** adds your GPS position to the text.
+- WhatsApp and e-mail only arrive if an **iGate** hears your packet and passes it to the internet. Both services are run by volunteers and are not private: everything sent over APRS can be read by anyone.
+- A WhatsApp number without a plus sign is taken as a United States number. For any other country, start with a plus sign (the 1 key, twice) and the country code.
+- The radio sends the message once. It does not show whether it arrived; if nobody answers, Ent sends it again.
+- It transmits on the channel you are on, so be on your region's APRS frequency, with your callsign set (Radio Setup > Callsign).
 
 ### Not included
 
-These parts of TA8BMO's handheld edition are **not** in this build: the RX recorder, answering a 5-Tone call, sending 5-Tone or Morse, the last-code and Morse markers on the channel screen, APRS message replies, the tone finder, fox hunt, colour screens and the extra languages. The new screens are in English only.
+These parts of TA8BMO's handheld edition are **not** in this build: the RX recorder, answering a 5-Tone call, sending 5-Tone or Morse, the last-code and Morse markers on the channel screen, the tone finder, fox hunt, colour screens and the extra languages. The new screens are in English only.
 
 ## What is proven and what is not
 
@@ -58,10 +81,11 @@ These parts of TA8BMO's handheld edition are **not** in this build: the RX recor
 | Runs on the radio, hardware revision V5 | **Confirmed** |
 | APRS reception on the air, V5 | **Confirmed** |
 | 5-Tone, DTMF and Morse decoding on real signals | Passes the PC test with generated audio. Not yet reported from a radio |
+| Sending APRS messages, WhatsApp and e-mail (after v1.0) | Passes the PC test, which runs the radio's own transmit code and decodes what it would send. **Never sent from a radio.** Not in any download yet |
 | Radio Setup, 5T Contacts, Delete Channel | Compiled and reviewed. They write the codeplug with the same routines as OpenGD77's own channel editing. Not yet reported from a radio |
 | Hardware revisions V1, V2, V4 | Built, never flashed. The receive audio route this build depends on has only been seen working on V5 |
 
-If APRS does not decode on your radio, the build has a diagnostics page that shows where the audio is and is not arriving: Logs > APRS Log, then hold Ent or press P4. [docs/aprs_port.md](docs/aprs_port.md#the-diagnostics-page) explains how to read it. Please [open an issue](https://github.com/kkendall99/OpenGD77-MD9600-KD7YCX/issues) with what it shows.
+If APRS does not decode on your radio, the build has a diagnostics page that shows where the audio is and is not arriving: Logs > APRS Log, then hold Ent. [docs/aprs_port.md](docs/aprs_port.md#the-diagnostics-page) explains how to read it. Please [open an issue](https://github.com/kkendall99/OpenGD77-MD9600-KD7YCX/issues) with what it shows.
 
 ## Which build do I have?
 
@@ -105,7 +129,7 @@ You install it the way you install any OpenGD77 firmware on an MD-9600. If you h
 
 **Going back.** The radio's bootloader is never touched. To return to stock, flash an official OpenGD77 MD-9600 image from [opengd77.com](https://www.opengd77.com) the same way.
 
-**Typing needs the keypad microphone.** The front panel has no digits. Browsing the logs works from the front panel alone; entering names and frequencies in Radio Setup does not.
+**Typing needs the keypad microphone.** The front panel has no digits. Browsing the logs works from the front panel alone; entering names and frequencies in Radio Setup, and writing a message, do not.
 
 This is a hobby build with no warranty. You are responsible for transmitting within your licence.
 
@@ -145,7 +169,7 @@ git diff opengd77-20240908 -- md9600/MD9600_firmware
 This build stands on two other projects. The full account is in [CREDITS.md](CREDITS.md).
 
 - **OpenGD77**, conceived by Kai DG4KLU and developed by Roger VK3KYY with Daniel F1RMB, Alex DL4LEX, Colin G4EML and many others, is the firmware itself. [opengd77.com](https://www.opengd77.com)
-- **TA8BMO** wrote the APRS, 5-Tone, DTMF and Morse decoders, the call log and the Radio Setup menus, and found the way to get received FM audio into the processor that started all of it. This project ports his work and would not exist without it. His edition for the handhelds: [github.com/TA8BMO/OpenGD77-TA8BMO](https://github.com/TA8BMO/OpenGD77-TA8BMO)
+- **TA8BMO** wrote the APRS, 5-Tone, DTMF and Morse decoders, APRS message sending, the call log and the Radio Setup menus, and found the way to get received FM audio into the processor that started all of it. This project ports his work and would not exist without it. His edition for the handhelds: [github.com/TA8BMO/OpenGD77-TA8BMO](https://github.com/TA8BMO/OpenGD77-TA8BMO)
 - **KD7YCX** ported it to the MD-9600.
 
 Please bring problems with this build [here](https://github.com/kkendall99/OpenGD77-MD9600-KD7YCX/issues), not to the OpenGD77 developers or to TA8BMO. They did not make this port and cannot support it.

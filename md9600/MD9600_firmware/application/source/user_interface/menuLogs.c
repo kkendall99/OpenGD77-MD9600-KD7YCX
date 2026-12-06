@@ -388,6 +388,16 @@ static void logRedraw(uiEvent_t *ev)
 	}
 }
 
+// The beep that says a log was cleared. The main loop beeps for a key after
+// the screen has seen it, and that beep would replace this one; it does not for
+// an event with the key taken out.
+static void logConfirmBeep(uiEvent_t *ev)
+{
+	soundSetMelody(MELODY_ACK_BEEP);
+	ev->keys.key = 0;
+	ev->keys.event = 0;
+}
+
 static void logHandleKeys(uiEvent_t *ev)
 {
 	// In a menu screen the front panel's Up/Down arrive as UP/DOWN, the channel
@@ -528,7 +538,7 @@ static void logHandleKeys(uiEvent_t *ev)
 			if (green)
 			{
 				callLogClear();
-				soundSetMelody(MELODY_ACK_BEEP);
+				logConfirmBeep(ev);
 			}
 			if (green || red)
 			{
@@ -542,7 +552,7 @@ static void logHandleKeys(uiEvent_t *ev)
 			if (green)
 			{
 				morseDecodeClearAll();
-				soundSetMelody(MELODY_ACK_BEEP);
+				logConfirmBeep(ev);
 			}
 			if (green || red)
 			{
@@ -563,7 +573,7 @@ menuStatus_t menuAPRSLog(uiEvent_t *ev, bool isFirstRun)
 {
 	if (isFirstRun)
 	{
-		keypadAlphaEnable = false; // plain keys: nothing here types text
+		keypadAlphaEnable = false; // plain keys: only the message pages type text, and they switch the letters on themselves
 		logMode = LOG_MODE_HUB;
 		logLastDraw = ev->time;
 		logLastCount = -1;

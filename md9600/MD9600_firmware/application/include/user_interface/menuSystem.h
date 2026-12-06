@@ -451,6 +451,10 @@ menuStatus_t menuAPRSLog(uiEvent_t *event, bool isFirstRun);
 // menu system opens as menuAPRSLog().
 void aprsLogPageOpen(uiEvent_t *ev);
 bool aprsLogPageHandle(uiEvent_t *ev);
+// The APRS message, WhatsApp and e-mail composers (menuAPRSSend.c): pages of
+// the APRS log, opened from it with * and handed every pass while one is open.
+void aprsSendPageOpen(uiEvent_t *ev);
+bool aprsSendPageHandle(uiEvent_t *ev);
 menuStatus_t menuUserManual(uiEvent_t *event, bool isFirstRun);
 menuStatus_t menuChannelZone(uiEvent_t *event, bool isFirstRun);
 void menuChannelZoneStartDelete(int channelIndex); // opens the delete confirmation for this channel

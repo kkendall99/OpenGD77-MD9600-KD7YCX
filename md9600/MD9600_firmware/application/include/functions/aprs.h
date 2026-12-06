@@ -158,6 +158,12 @@ void aprsBeaconingInit(void);
 void aprsBeaconingStart(void);
 void aprsBeaconingStop(void);
 void aprsBeaconingResetTimers(void);
+// Sends an arbitrary APRS information field - a message or its acknowledgement.
+// Keys the radio; aprsBeaconingTxStateTick() unkeys when the frame has gone.
+bool aprsSendInfoField(const char *info);
+// (MD-9600 port) Why the last aprsSendInfoField() sent nothing: a few words for
+// the screen ("FM only", "chan. busy"), or "" if it did send.
+const char *aprsSendInfoFieldRefusal(void);
 void aprsBeaconingPrepareSatelliteConfig(void);
 void aprsBeaconingInvalidateFixedPosition(void);
 bool aprsBeaconingIsSuspended(void);

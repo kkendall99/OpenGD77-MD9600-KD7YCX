@@ -36,7 +36,7 @@
 // This is one of the logs behind the Logs screen (menuLogs.c), which opens it
 // with aprsLogPageOpen() and passes it the keys with aprsLogPageHandle().
 //
-// Three pages:
+// Three pages, and the way into three more:
 //
 //   List         one row per station, newest first: callsign, distance, and the
 //                compass point it lies in.
@@ -46,13 +46,18 @@
 //                level on each of the two audio routes, which one the decoders
 //                are listening to, and whether packets are getting through.
 //                See fmAudioTap.c.
+//   Send         the composers: an APRS message, a WhatsApp message, an e-mail.
+//                They are in menuAPRSSend.c; this file opens them and hands
+//                them the keys.
 //
 // Keys (the channel knob and the microphone's B/C work as Up/Down on the list
 // and the station page):
 //
-//   List         Up/Down move, Green opens the station, Green held or * opens
-//                the diagnostics, # clears the list, Red goes back to Logs.
-//   Station      Up/Down step through the stations, # clears, Red back to the list.
+//   List         Up/Down move, Green opens the station, Green held opens the
+//                diagnostics, * (P4 on the front panel) the composer, # clears
+//                the list, Red goes back to Logs.
+//   Station      Up/Down step through the stations, * the composer, # clears,
+//                Red back to the list.
 //   Diagnostics  Up/Down choose the audio route (Auto, ADC, Codec), the knob
 //                chooses what the codec digitises, Green switches "capture
 //                with the squelch closed" on and off, Red back.
@@ -82,7 +87,8 @@ typedef enum
 {
 	APRS_PAGE_LIST = 0,
 	APRS_PAGE_STATION,
-	APRS_PAGE_DIAG
+	APRS_PAGE_DIAG,
+	APRS_PAGE_SEND // a composer is open: menuAPRSSend.c has the screen and the keys
 } aprsPage_t;
 
 static aprsPage_t aprsPage = APRS_PAGE_LIST;
@@ -600,6 +606,12 @@ static void aprsDrawStation(int count)
 			snprintf(part, sizeof(part), "%.8s", name);
 			displayPrintAt(76, (APRS_BODY_Y + 8), part, FONT_SIZE_1);
 		}
+		else if (aprsDecodeIsMessageForMe(entry))
+		{
+			// A message has no symbol to name, and the place is free: it says
+			// how to answer.
+			displayPrintAt(76, (APRS_BODY_Y + 8), "P4:reply", FONT_SIZE_1);
+		}
 	}
 
 	text = (info + st.commentAt);
@@ -768,8 +780,9 @@ static void aprsShowScreen(void)
 		aprsDrawHeader("APRS");
 		displayPrintCentered(20, "No packets", FONT_SIZE_3);
 		snprintf(buf, sizeof(buf), "Signal %d%%", aprsDecodeGetTonePeakPct());
-		displayPrintCentered(40, buf, FONT_SIZE_1);
-		displayPrintCentered(55, "Hold OK: diagnostics", FONT_SIZE_1);
+		displayPrintCentered(38, buf, FONT_SIZE_1);
+		displayPrintCentered(47, "P4: send a message", FONT_SIZE_1);
+		displayPrintCentered(56, "Hold Ent: diagnostics", FONT_SIZE_1);
 		displayRender();
 		return;
 	}
@@ -837,6 +850,20 @@ void aprsLogPageOpen(uiEvent_t *ev)
 // list: back to the Logs screen.
 bool aprsLogPageHandle(uiEvent_t *ev)
 {
+	// A composer looks after itself, as this log does within the Logs screen.
+	if (aprsPage == APRS_PAGE_SEND)
+	{
+		if (aprsSendPageHandle(ev) == false)
+		{
+			keypadAlphaEnable = false; // plain keys again: nothing in the log types text
+			aprsPage = APRS_PAGE_LIST;
+			aprsLastDraw = ev->time;
+			aprsLastCount = aprsDecodeGetCount();
+			aprsShowScreen();
+		}
+		return true;
+	}
+
 	if (ev->hasEvent)
 	{
 		bool down = (KEYCHECK_PRESS(ev->keys, KEY_DOWN) || KEYCHECK_PRESS(ev->keys, KEY_FRONT_DOWN));
@@ -898,11 +925,25 @@ bool aprsLogPageHandle(uiEvent_t *ev)
 			return true;
 		}
 
-		// Green opens the highlighted station; held, or STAR, the diagnostics.
-		if (KEYCHECK_LONGDOWN(ev->keys, KEY_GREEN) || KEYCHECK_SHORTUP(ev->keys, KEY_STAR))
+		// Green opens the highlighted station; held, the diagnostics.
+		if (KEYCHECK_LONGDOWN(ev->keys, KEY_GREEN))
 		{
 			aprsPage = APRS_PAGE_DIAG;
 			aprsShowScreen();
+			return true;
+		}
+
+		// STAR (P4 on the front panel) opens the composer, as on the MD-UV380. If
+		// the highlighted packet was a message to us, its sender goes in as the
+		// addressee, so replying is one key.
+		if (KEYCHECK_SHORTUP(ev->keys, KEY_STAR))
+		{
+			if ((aprsDecodeGetCount() > 0) && aprsDecodeIsMessageForMe(aprsLogIndex))
+			{
+				uiAPRSMessagePresetTo(aprsDecodeGetFrom(aprsLogIndex));
+			}
+			aprsPage = APRS_PAGE_SEND;
+			aprsSendPageOpen(ev);
 			return true;
 		}
 
@@ -925,6 +966,11 @@ bool aprsLogPageHandle(uiEvent_t *ev)
 			aprsPage = APRS_PAGE_LIST;
 			soundSetMelody(MELODY_ACK_BEEP);
 			aprsShowScreen();
+			// The main loop beeps for a key after the screen has seen it, and
+			// that beep would replace this one. It does not for an event with
+			// the key taken out.
+			ev->keys.key = 0;
+			ev->keys.event = 0;
 			return true;
 		}
 

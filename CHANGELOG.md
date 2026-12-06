@@ -2,6 +2,33 @@
 
 Each version says what it is built on, so that a version number alone identifies the whole lineage.
 
+## Unreleased
+
+In the source, in no download. Built on OpenGD77 release 20240908, with features from TA8BMO Special Edition v1.2, as v1.0 is.
+
+Passes the PC test. **Not yet flashed to a radio, and no message has been sent on the air.**
+
+**Added**
+
+- Logs > APRS Log, then **P4** (or `*` on the microphone): send an APRS message to a callsign, a text to a WhatsApp number through the APRS-WTSAPP gateway, or an e-mail through the APRS e-mail server. Three pages; P4 steps through them. Typed on the microphone keypad
+- P4 on a message addressed to you opens the page with the sender's callsign filled in. The page of such a message says `P4:reply`
+- On the Send Message page, P1 (or D on the microphone) adds the GPS position to the text
+- User Manual: three new topics, Send Message, WhatsApp and E-mail. 22 topics in all
+
+**Changed**
+
+- **P4 in the APRS Log now opens the message pages.** In v1.0 it opened the diagnostics page. Diagnostics is on Ent held, as it also was in v1.0
+- The position beacon, through TA8BMO's fixes to the transmitter it shares with messages: 40 flags before the packet where there were 16, so the packet starts about a third of a second after the radio keys; the end of the packet is sent whole; and a beacon whose settings give the position 0,0 goes out with the GPS position, or the last one stored
+
+**Fixed**
+
+- The microphone could be off for a whole transmission when PTT was pressed while a signal was being received, before the first packet or tone had been decoded since power-on. In v1.0. Found by reading the code and reproduced in the PC test; not reported from a radio
+- The confirming beep after clearing the APRS Log, Call Log or Morse Log was replaced by the ordinary key beep. In v1.0
+
+**Not included from the handheld edition**
+
+RX recorder; answering a 5-Tone call; sending 5-Tone or Morse; channel-screen markers; tone finder; fox hunt; colour screens; the extra languages.
+
 ## v1.0 (December 2026)
 
 Built on OpenGD77 release 20240908, with features from TA8BMO Special Edition v1.2. First public release.
