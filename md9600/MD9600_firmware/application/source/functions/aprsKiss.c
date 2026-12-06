@@ -1,0 +1,1450 @@
+/*
+ * Copyright (C) 2026 KD7YCX (MD-9600 port)
+ *
+ * The APRS link over USB: KISS frames on the radio's USB serial port, so that a
+ * program on a PC can use the radio as its packet modem. The agreement with the
+ * PC is written down in the OpenGD77 Companion's docs/development.md, section 4.
+ *
+ *
+ * Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions
+ * are met:
+ *
+ * 1. Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer.
+ *
+ * 2. Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer
+ *    in the documentation and/or other materials provided with the distribution.
+ *
+ * 3. Neither the name of the copyright holder nor the names of its contributors may be used to endorse or promote products derived
+ *    from this software without specific prior written permission.
+ *
+ * 4. Use of this source code or binary releases for commercial purposes is strictly forbidden. This includes, without limitation,
+ *    incorporation in a commercial product or incorporation into a product or project which allows commercial use.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+ * LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+ * HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+ * LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+ * ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE
+ * USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ *
+ */
+//
+// How it works
+//
+//  From the PC. CDC_Receive_FS() hands every USB packet that starts with C0, or
+//  continues a frame already started, to aprsKissUsbReceive(), in interrupt
+//  context. That unescapes the bytes as they come:
+//    - data frames (command 0) go into a queue of whole frames, to be sent on
+//      the air one at a time by the main loop;
+//    - the companion's own messages (command 6) go into a small buffer of
+//      their own, so that a HELLO is never stuck behind a frame that is
+//      waiting for the channel;
+//    - persistence and slot time (commands 2 and 3) are kept; the other
+//      settings of a classic modem are ignored.
+//
+//  To the PC. The main loop sends one thing per pass: the answer about the
+//  last frame put on the air, the answer to SELECT or SCAN, INFO, the last packet
+//  decoded, STAT, then the next line of a list of zones or channels. If the PC does
+//  not collect what was sent before for 100ms, the item is dropped and
+//  counted, never waited for: nobody may be reading the port at all. A list
+//  is given up altogether: the companion asks again.
+//
+//  Zones and channels. The companion asks for the zones (ZONES), the channels
+//  of one zone (CHANNELS zone=n) and a change of channel (SELECT zone=n ch=m).
+//  What that needs from the rest of the radio is in aprsKissRadio.c.
+//
+//  The scan. The companion starts and stops the radio's channel scan and moves
+//  it on from a channel it has stopped on (SCAN start, stop, nuisance,
+//  continue). STAT says whether the radio is scanning, and while it is INFO
+//  follows the channel four times a second, and at once when the scan stops
+//  on a channel or ends.
+//
+//  The lights and the meter. During a HELLO session the radio's green and red
+//  lights, its signal meter and its power setting are looked at every 25ms and
+//  sent as STAT: at once when a light changes, ten times a second while the
+//  meter moves, once a second when nothing does. Never while the CPS is asking
+//  for something, and only a change while a packet of the radio's own goes out.
+//
+//  The link is on while a program has said HELLO in the last 35 seconds (the
+//  companion repeats it every ten), or while the USB KISS setting is on. It is
+//  off in hotspot mode, and the setting's link pauses from the CPS's C 0 or
+//  C 254 until its C 7, or ten seconds after its last request.
+
+#include <stdlib.h>
+#include "functions/aprsKiss.h"
+#include "functions/aprsKissRadio.h"
+#include "functions/aprs.h"
+#include "functions/aprsDecode.h"
+#include "functions/settings.h"
+#include "functions/ticks.h"
+#include "functions/trx.h"
+#include "usb/usb_com.h"
+
+#define KISS_FEND               0xC0
+#define KISS_FESC               0xDB
+#define KISS_TFEND              0xDC
+#define KISS_TFESC              0xDD
+
+#define KISS_CMD_DATA           0x00
+#define KISS_CMD_PERSIST        0x02
+#define KISS_CMD_SLOT_TIME      0x03
+#define KISS_CMD_COMPANION      0x06
+#define KISS_CMD_RETURN         0xFF
+
+#define KISS_QUEUE_SIZE         512U  // frames from the PC waiting to go on the air
+#define KISS_FRAME_MAX          254   // the longest frame either way: the decoder's limit without the checksum
+#define KISS_TOO_LONG           255   // a queued frame's length when it was longer than that; its bytes are not kept
+#define KISS_CTL_SIZE           48    // a companion message from the PC
+
+#define KISS_RX_STALE_MS        1000U  // a frame left unfinished this long is thrown away
+#define KISS_HELLO_LIFE_MS      35000U // a HELLO session ends this long after the last HELLO
+#define KISS_CPS_QUIET_MS       10000U // the setting's link resumes this long after the CPS's last request
+#define KISS_USB_PATIENCE_MS    100U   // how long one item waits for the PC to collect the one before
+#define KISS_TX_PATIENCE_MS     30000U // how long a frame from the PC waits for a clear channel
+#define KISS_INFO_CHECK_MS      1000U  // how often the channel is compared with what INFO last said
+#define KISS_INFO_SCAN_MS       250U   // the same while the radio scans: the PC shows the channels going by
+#define KISS_STAT_SAMPLE_MS     25U    // how often the lights and the meter are looked at: as often as the radio reads its meter
+#define KISS_STAT_CHANGE_MS     50U    // the soonest one STAT follows another, when a light or the power has changed
+#define KISS_STAT_METER_MS      100U   // the same when only the meter has moved
+#define KISS_STAT_REFRESH_MS    1000U  // and when nothing has: a STAT the PC missed is put right within a second
+#define KISS_STAT_CPS_QUIET_MS  1000U  // no STAT this long after a CPS request, so that its answer does not find the port busy
+
+#define KISS_PERSIST_DEFAULT    63     // the KISS defaults: transmit in a free slot with probability 64/256,
+#define KISS_SLOT_DEFAULT       10     // slots of 100ms
+
+typedef enum
+{
+	RX_IDLE = 0, // between frames: a packet that does not start with C0 is not ours
+	RX_OPEN,     // after a C0 that opens a frame
+	RX_BODY,     // the command byte has come
+	RX_ESCAPE,   // after DB
+	RX_CLOSED    // a frame has just ended; the rest of this USB packet may start another
+} kissRxState_t;
+
+typedef enum
+{
+	RX_TO_NOWHERE = 0,
+	RX_TO_QUEUE,
+	RX_TO_CTL,
+	RX_TO_PARAM,
+	RX_TO_BYE     // a companion message while the last is unread: only BYE is taken
+} kissRxTarget_t;
+
+typedef enum
+{
+	LIST_NONE = 0,
+	LIST_ZONES,
+	LIST_CHANNELS
+} kissList_t;
+
+typedef enum
+{
+	KTX_IDLE = 0,
+	KTX_WAIT_CLEAR,
+	KTX_SENDING
+} kissTxState_t;
+
+// Everything starts at zero, so that none of it adds to the image (dev-instructions 3.3).
+
+// Written by the interrupt
+static volatile uint8_t  kissQueue[KISS_QUEUE_SIZE]; // records of [length][frame], length KISS_TOO_LONG has no frame
+static volatile uint16_t kissQueueHead;              // after the last whole record; written by the interrupt only
+static volatile uint16_t kissQueueTail;              // the oldest record; written by the main loop only
+static volatile uint8_t  kissRxState;
+static uint8_t           kissRxTarget;
+static uint8_t           kissRxCmd;
+static uint16_t          kissRxCount;                // body bytes so far, the command byte not counted
+static uint16_t          kissRxWrite;                // where the next byte of a queued frame goes
+static bool              kissRxNoRoom;
+static uint8_t           kissRxParam;
+static volatile uint8_t  kissCtl[KISS_CTL_SIZE];
+static volatile uint8_t  kissCtlLen;
+static volatile bool     kissCtlReady;
+static volatile bool     kissByeWaiting;             // a BYE that came while kissCtl was full
+static volatile uint32_t kissRxPackets;              // USB packets taken; the main loop watches it move
+static volatile uint32_t kissRxDropped;              // frames from the PC with no room for them
+static volatile uint8_t  kissPersist;
+static volatile uint8_t  kissSlotTime;
+static volatile bool     kissPersistSet;
+static volatile bool     kissSlotTimeSet;
+
+// Main loop
+static uint32_t          kissRxSeen;
+static uint32_t          kissRxSeenAt;
+static bool              kissHello;
+static uint32_t          kissHelloAt;
+static bool              kissCpsPaused;
+static uint32_t          kissCpsAt;
+static uint8_t           kissTxState;
+static uint32_t          kissTxSince;
+static uint32_t          kissNextSlotAt;
+static uint32_t          kissRandom;
+static const char       *kissTxAnswer;               // "ok" or a refusal, waiting to go to the companion
+static bool              kissInfoPending;
+static uint32_t          kissInfoCheckAt;
+static uint32_t          kissInfoFreq;
+static int               kissInfoMode;
+static uint8_t           kissInfoConfig;
+static char              kissInfoCall[8];
+static uint8_t           kissInfoSsid;
+static char              kissInfoPath[24];
+static int               kissInfoZone;
+static int               kissInfoChannel;
+static char              kissInfoName[KISS_RADIO_NAME_SIZE];
+static bool              kissInfoWide;               // 25kHz: FM on the radio's screen, not FMN
+static uint8_t           kissInfoSquelch;            // 1 to 21 as the radio counts it; 0 on DMR
+static uint8_t           kissScanSeen;               // the scan as the last look for a new INFO found it
+static const char       *kissAnswer;                 // "ok" or a refusal, waiting to go to the companion,
+static const char       *kissAnswerTo;               // and the request it answers: SELECT, SCAN, MODE, POWER, SQUELCH or TUNE
+static uint32_t          kissStatSampleAt;
+static bool              kissStatPending;            // the companion is due a STAT
+static bool              kissStatRx;                 // the lights and the power as last looked at
+static bool              kissStatTx;
+static int32_t           kissStatPower;
+static uint8_t           kissStatScan;               // KISS_SCAN_OFF, _MOVING or _STOPPED
+static int16_t           kissStatDbm;                // the strongest reading since the last STAT went
+static bool              kissStatDbmHeld;
+static int16_t           kissStatDbmNow;             // the last reading
+static bool              kissStatSentAny;            // what the last STAT said, and when
+static bool              kissStatSentRx;
+static bool              kissStatSentTx;
+static int32_t           kissStatSentPower;
+static uint8_t           kissStatSentScan;
+static int16_t           kissStatSentDbm;
+static uint32_t          kissStatSentAt;
+static bool              kissStatCpsQuiet;           // the CPS asked for something a moment ago: no STAT
+static uint8_t           kissListWhat;               // a list being sent, line by line
+static int               kissListZone;
+static int               kissListCursor;
+static int               kissListCount;              // lines sent so far
+static uint8_t           kissHeld[KISS_FRAME_MAX];   // the last packet decoded, waiting to go to the PC
+static uint16_t          kissHeldLen;
+static bool              kissUsbWaiting;
+static uint32_t          kissUsbWaitingSince;
+static uint32_t          kissToPc;
+static uint32_t          kissFromPc;
+static uint32_t          kissLost;
+
+// ---------------------------------------------------------------------------
+// From the PC, in interrupt context
+// ---------------------------------------------------------------------------
+
+static uint16_t kissQueueNext(uint16_t i)
+{
+	return (uint16_t)((i + 1U) % KISS_QUEUE_SIZE);
+}
+
+static void kissRxStartBody(uint8_t cmd)
+{
+	kissRxCmd = cmd;
+	kissRxCount = 0;
+	kissRxNoRoom = false;
+	kissRxState = RX_BODY;
+
+	if (cmd == KISS_CMD_RETURN)
+	{
+		kissRxTarget = RX_TO_NOWHERE;
+		return;
+	}
+
+	switch (cmd & 0x0F) // the port number in the high half is ignored: there is one
+	{
+		case KISS_CMD_DATA:
+			kissRxTarget = RX_TO_QUEUE;
+			// The record's length byte goes at the head; the frame follows it.
+			if (kissQueueNext(kissQueueHead) == kissQueueTail)
+			{
+				kissRxNoRoom = true;
+			}
+			kissRxWrite = kissQueueNext(kissQueueHead);
+			break;
+
+		case KISS_CMD_COMPANION:
+			// One message is kept at a time. While the last is unread another is
+			// dropped, all but BYE: a program that is closing does not say it twice.
+			kissRxTarget = (kissCtlReady ? RX_TO_BYE : RX_TO_CTL);
+			break;
+
+		case KISS_CMD_PERSIST:
+		case KISS_CMD_SLOT_TIME:
+			kissRxTarget = RX_TO_PARAM;
+			break;
+
+		default:
+			kissRxTarget = RX_TO_NOWHERE;
+			break;
+	}
+}
+
+static void kissRxStore(uint8_t b)
+{
+	switch (kissRxTarget)
+	{
+		case RX_TO_QUEUE:
+			if ((kissRxCount < KISS_FRAME_MAX) && (kissRxNoRoom == false))
+			{
+				if (kissQueueNext(kissRxWrite) == kissQueueTail)
+				{
+					kissRxNoRoom = true;
+				}
+				else
+				{
+					kissQueue[kissRxWrite] = b;
+					kissRxWrite = kissQueueNext(kissRxWrite);
+				}
+			}
+			break;
+
+		case RX_TO_CTL:
+			if (kissRxCount < KISS_CTL_SIZE)
+			{
+				kissCtl[kissRxCount] = b;
+			}
+			break;
+
+		case RX_TO_PARAM:
+			if (kissRxCount == 0)
+			{
+				kissRxParam = b;
+			}
+			break;
+
+		case RX_TO_BYE:
+			if ((kissRxCount >= 3) || (b != (uint8_t) "BYE"[kissRxCount]))
+			{
+				kissRxTarget = RX_TO_NOWHERE; // some other message: dropped
+			}
+			break;
+
+		default:
+			break;
+	}
+
+	if (kissRxCount < 0xFFFF)
+	{
+		kissRxCount++;
+	}
+}
+
+static void kissRxEndFrame(void)
+{
+	switch (kissRxTarget)
+	{
+		case RX_TO_QUEUE:
+			if (kissRxCount == 0)
+			{
+				break; // C0 00 C0: nothing to send
+			}
+
+			if (kissRxNoRoom)
+			{
+				kissRxDropped++;
+			}
+			else if (kissRxCount > KISS_FRAME_MAX)
+			{
+				// Kept as a record without its bytes, so that the PC is told why
+				// nothing was sent.
+				kissQueue[kissQueueHead] = KISS_TOO_LONG;
+				kissQueueHead = kissQueueNext(kissQueueHead);
+			}
+			else
+			{
+				kissQueue[kissQueueHead] = (uint8_t) kissRxCount;
+				kissQueueHead = kissRxWrite;
+			}
+			break;
+
+		case RX_TO_CTL:
+			kissCtlLen = (uint8_t)((kissRxCount < KISS_CTL_SIZE) ? kissRxCount : KISS_CTL_SIZE);
+			kissCtlReady = true;
+			break;
+
+		case RX_TO_BYE:
+			if (kissRxCount == 3)
+			{
+				kissByeWaiting = true;
+			}
+			break;
+
+		case RX_TO_PARAM:
+			if (kissRxCount > 0)
+			{
+				if ((kissRxCmd & 0x0F) == KISS_CMD_PERSIST)
+				{
+					kissPersist = kissRxParam;
+					kissPersistSet = true;
+				}
+				else
+				{
+					kissSlotTime = kissRxParam;
+					kissSlotTimeSet = true;
+				}
+			}
+			break;
+
+		default:
+			break;
+	}
+
+	kissRxState = RX_CLOSED;
+}
+
+static void kissRxByte(uint8_t b)
+{
+	switch (kissRxState)
+	{
+		case RX_IDLE:
+		case RX_CLOSED:
+			if (b == KISS_FEND)
+			{
+				kissRxState = RX_OPEN;
+			}
+			else if (kissRxState == RX_CLOSED)
+			{
+				kissRxStartBody(b); // a sender that puts one C0 between frames
+			}
+			break;
+
+		case RX_OPEN:
+			if (b != KISS_FEND) // C0 C0 is an empty frame: still open
+			{
+				kissRxStartBody(b);
+			}
+			break;
+
+		case RX_BODY:
+			if (b == KISS_FEND)
+			{
+				kissRxEndFrame();
+			}
+			else if (b == KISS_FESC)
+			{
+				kissRxState = RX_ESCAPE;
+			}
+			else
+			{
+				kissRxStore(b);
+			}
+			break;
+
+		case RX_ESCAPE:
+			if (b == KISS_FEND) // FESC FEND is not valid; end the frame there all the same
+			{
+				kissRxEndFrame();
+			}
+			else
+			{
+				kissRxState = RX_BODY;
+				kissRxStore((b == KISS_TFEND) ? KISS_FEND : ((b == KISS_TFESC) ? KISS_FESC : b));
+			}
+			break;
+
+		default:
+			kissRxState = RX_IDLE;
+			break;
+	}
+}
+
+bool aprsKissUsbReceive(const uint8_t *buf, uint32_t len)
+{
+	if ((len == 0) || ((kissRxState == RX_IDLE) && (buf[0] != KISS_FEND)))
+	{
+		return false;
+	}
+
+	for (uint32_t i = 0; i < len; i++)
+	{
+		kissRxByte(buf[i]);
+	}
+
+	// A frame that ended with this packet leaves the next packet to be routed
+	// by its own first byte: it may be the CPS's. One that is still open (even
+	// with only its C0 so far) carries on in the next packet.
+	if (kissRxState == RX_CLOSED)
+	{
+		kissRxState = RX_IDLE;
+	}
+
+	kissRxPackets++;
+	return true;
+}
+
+// ---------------------------------------------------------------------------
+// The link
+// ---------------------------------------------------------------------------
+
+bool aprsKissLinkIsOn(void)
+{
+	if (settingsUsbMode == USB_MODE_HOTSPOT)
+	{
+		return false;
+	}
+
+	if (kissHello)
+	{
+		return true;
+	}
+
+	return (settingsIsOptionBitSet(BIT_USB_KISS) && (kissCpsPaused == false));
+}
+
+const char *aprsKissStateName(void)
+{
+	if (settingsUsbMode == USB_MODE_HOTSPOT)
+	{
+		return "HS";
+	}
+
+	if (kissHello)
+	{
+		return "PC";
+	}
+
+	if (kissCpsPaused)
+	{
+		return "CPS";
+	}
+
+	return (settingsIsOptionBitSet(BIT_USB_KISS) ? "on" : "off");
+}
+
+void aprsKissGetCounts(uint32_t *toPc, uint32_t *fromPc, uint32_t *lost)
+{
+	*toPc = kissToPc;
+	*fromPc = kissFromPc;
+	*lost = kissLost;
+}
+
+void aprsKissCpsBegin(void)
+{
+	kissHello = false; // the CPS has the port now: whoever said HELLO has closed it
+	kissCpsPaused = true;
+	kissCpsAt = ticksGetMillis();
+	kissStatCpsQuiet = true;
+	kissInfoPending = false;
+	kissStatPending = false;
+	kissTxAnswer = NULL;
+	kissAnswer = NULL;
+	kissListWhat = LIST_NONE;
+	kissHeldLen = 0;
+}
+
+void aprsKissCpsEnd(void)
+{
+	kissCpsPaused = false;
+}
+
+void aprsKissCpsActivity(void)
+{
+	kissCpsAt = ticksGetMillis();
+	kissStatCpsQuiet = true;
+}
+
+void aprsKissOfferDecoded(const uint8_t *frame, int len)
+{
+	if ((aprsKissLinkIsOn() == false) || (len <= 0) || (len > KISS_FRAME_MAX))
+	{
+		return;
+	}
+
+	if (kissHeldLen > 0)
+	{
+		kissLost++; // the one before has not gone yet
+		return;
+	}
+
+	memcpy(kissHeld, frame, (size_t) len);
+	kissHeldLen = (uint16_t) len;
+}
+
+// The channel and sender as INFO reports them, read when INFO is due.
+static void kissInfoSnapshot(void)
+{
+	aprsGetSender(kissInfoCall, sizeof(kissInfoCall), &kissInfoSsid, kissInfoPath, sizeof(kissInfoPath));
+	kissInfoFreq = currentChannelData->rxFreq;
+	kissInfoMode = trxGetMode();
+	kissInfoConfig = currentChannelData->aprsConfigIndex;
+	kissInfoWide = kissRadioWide();
+	kissInfoSquelch = (uint8_t) kissRadioSquelch();
+	kissRadioWhere(&kissInfoZone, &kissInfoChannel, kissInfoName);
+	kissInfoPending = true;
+}
+
+// What follows " key=" in a message from the companion: it ends at the next
+// space or the end of the message. NULL when the key is not there.
+static const char *kissFieldText(const char *text, const char *key)
+{
+	size_t n = strlen(key);
+
+	for (const char *p = strchr(text, ' '); p != NULL; p = strchr(p + 1, ' '))
+	{
+		if ((strncmp(p + 1, key, n) == 0) && (p[1 + n] == '='))
+		{
+			return (p + 2 + n);
+		}
+	}
+	return NULL;
+}
+
+// The number after " key=". False when it is not there or is not a whole number.
+static bool kissField(const char *text, const char *key, int *value)
+{
+	const char *start = kissFieldText(text, key);
+	char *end;
+	long v;
+
+	if (start == NULL)
+	{
+		return false;
+	}
+
+	v = strtol(start, &end, 10);
+	if ((end == start) || ((*end != 0) && (*end != ' ')))
+	{
+		return false;
+	}
+	*value = (int) v;
+	return true;
+}
+
+static bool kissIsWord(const char *text, const char *word)
+{
+	size_t n = strlen(word);
+
+	return ((strncmp(text, word, n) == 0) && ((text[n] == 0) || (text[n] == ' ')));
+}
+
+// FM, FMN or DMR, as the radio's own screen says them: one of KISS_MODE_, or
+// -1 for anything else, and for no word at all.
+static int kissModeOf(const char *word)
+{
+	if (word == NULL)
+	{
+		return -1;
+	}
+
+	if (kissIsWord(word, "FM"))
+	{
+		return KISS_MODE_FM;
+	}
+
+	if (kissIsWord(word, "FMN"))
+	{
+		return KISS_MODE_FMN;
+	}
+
+	return (kissIsWord(word, "DMR") ? KISS_MODE_DMR : -1);
+}
+
+// A frame from the PC is going out or waiting to: it was written for the
+// channel as it is now.
+static bool kissFrameInHand(void)
+{
+	return ((kissTxState != KTX_IDLE) || (kissQueueTail != kissQueueHead));
+}
+
+// The answer to a request that changes the radio: ok, or why not. INFO follows
+// a change that was made, with the radio as it is now.
+static void kissAnswerWith(const char *why)
+{
+	kissAnswer = ((why != NULL) ? why : "ok");
+	if (why == NULL)
+	{
+		kissInfoSnapshot();
+	}
+}
+
+// The companion is closing. Nothing more is sent to it, so that the next
+// program to open the port (the CPS) finds it quiet; a frame of its own still
+// waiting for the channel is not sent either.
+static void kissBye(void)
+{
+	kissHello = false;
+	kissInfoPending = false;
+	kissStatPending = false;
+	kissTxAnswer = NULL;
+	kissAnswer = NULL;
+	kissListWhat = LIST_NONE;
+}
+
+static void kissHandleCompanionMessage(uint32_t now)
+{
+	char text[KISS_CTL_SIZE + 1];
+	int len = kissCtlLen;
+
+	for (int i = 0; i < len; i++)
+	{
+		text[i] = (char) kissCtl[i];
+	}
+	text[len] = 0;
+	kissCtlReady = false; // the interrupt may fill it again from here on
+
+	if (kissIsWord(text, "HELLO"))
+	{
+		if (kissHello == false)
+		{
+			// Nothing from before belongs to this program.
+			kissTxAnswer = NULL;
+			kissAnswer = NULL;
+			kissListWhat = LIST_NONE;
+			kissStatDbmHeld = false;
+		}
+		kissHello = true;
+		kissHelloAt = now;
+		// Every HELLO is answered with how the lights stand as well as INFO:
+		// the program may have lost the cable and found it again inside one
+		// session, and shows nothing until it is told.
+		kissStatSentAny = false;
+		kissCpsPaused = false; // a program that says HELLO has the port, so the CPS has gone
+		kissStatCpsQuiet = false; // and the request just before was its own: asking the radio what it is
+		kissInfoSnapshot();
+		return;
+	}
+
+	// The rest is for the companion alone, during its session.
+	if (kissHello == false)
+	{
+		return;
+	}
+
+	if (kissIsWord(text, "BYE"))
+	{
+		kissBye();
+		return;
+	}
+
+	if (kissIsWord(text, "ZONES"))
+	{
+		kissListWhat = LIST_ZONES;
+		kissListCursor = 0;
+		kissListCount = 0;
+	}
+	else if (kissIsWord(text, "CHANNELS"))
+	{
+		int zone = -1;
+
+		kissField(text, "zone", &zone); // no zone, or a wrong one, gives an empty list
+		kissListWhat = LIST_CHANNELS;
+		kissListZone = zone;
+		kissListCursor = 0;
+		kissListCount = 0;
+	}
+	else if (kissIsWord(text, "SELECT"))
+	{
+		int zone;
+		int channel;
+
+		kissAnswerTo = "SELECT";
+		if ((kissField(text, "zone", &zone) == false) || (kissField(text, "ch", &channel) == false))
+		{
+			kissAnswer = "bad request";
+		}
+		else if (kissFrameInHand())
+		{
+			kissAnswer = "sending"; // a frame from the PC would go out on the new channel
+		}
+		else
+		{
+			kissAnswerWith(kissRadioSelect(zone, channel)); // the radio is on the new channel already
+		}
+	}
+	else if (kissIsWord(text, "MODE"))
+	{
+		const char *what = &text[4];
+		int mode;
+
+		while (*what == ' ')
+		{
+			what++;
+		}
+		mode = kissModeOf(what);
+
+		kissAnswerTo = "MODE";
+		if (mode < 0)
+		{
+			kissAnswer = "bad request";
+		}
+		else if (kissFrameInHand())
+		{
+			kissAnswer = "sending"; // a frame from the PC would go out in the new mode, or not at all
+		}
+		else
+		{
+			kissAnswerWith(kissRadioSetMode(mode));
+		}
+	}
+	else if (kissIsWord(text, "POWER"))
+	{
+		int milliwatts;
+
+		kissAnswerTo = "POWER";
+		if (kissField(text, "mw", &milliwatts) == false)
+		{
+			kissAnswer = "bad request";
+		}
+		else
+		{
+			const char *why = kissRadioSetPower(milliwatts); // STAT says the new power: it is not in INFO
+
+			kissAnswer = ((why != NULL) ? why : "ok");
+		}
+	}
+	else if (kissIsWord(text, "SQUELCH"))
+	{
+		int squelch;
+
+		kissAnswerTo = "SQUELCH";
+		if (kissField(text, "sq", &squelch) == false)
+		{
+			kissAnswer = "bad request";
+		}
+		else
+		{
+			kissAnswerWith(kissRadioSetSquelch(squelch));
+		}
+	}
+	else if (kissIsWord(text, "TUNE"))
+	{
+		int hz;
+		int squelch = 0; // not said: as the VFO has it
+		int mode = kissModeOf(kissFieldText(text, "mode"));
+
+		kissAnswerTo = "TUNE";
+		if ((kissField(text, "freq", &hz) == false) || (mode < 0) ||
+				((kissFieldText(text, "sq") != NULL) && (kissField(text, "sq", &squelch) == false)))
+		{
+			kissAnswer = "bad request";
+		}
+		else if (kissFrameInHand())
+		{
+			kissAnswer = "sending"; // a frame from the PC would go out on the new frequency
+		}
+		else
+		{
+			kissAnswerWith(kissRadioTune(hz, mode, squelch));
+		}
+	}
+	else if (kissIsWord(text, "SCAN"))
+	{
+		const char *what = &text[4];
+		int ask = -1;
+
+		while (*what == ' ')
+		{
+			what++;
+		}
+
+		if (kissIsWord(what, "start"))
+		{
+			ask = KISS_SCAN_ASK_START;
+		}
+		else if (kissIsWord(what, "stop"))
+		{
+			ask = KISS_SCAN_ASK_STOP;
+		}
+		else if (kissIsWord(what, "nuisance"))
+		{
+			ask = KISS_SCAN_ASK_NUISANCE;
+		}
+		else if (kissIsWord(what, "continue"))
+		{
+			ask = KISS_SCAN_ASK_CONTINUE;
+		}
+
+		kissAnswerTo = "SCAN";
+		if (ask < 0)
+		{
+			kissAnswer = "bad request";
+		}
+		else if ((ask == KISS_SCAN_ASK_START) && kissFrameInHand())
+		{
+			kissAnswer = "sending"; // a frame from the PC is waiting to go out: a scanning radio would refuse it
+		}
+		else
+		{
+			const char *why = kissRadioScan(ask);
+
+			kissAnswer = ((why != NULL) ? why : "ok");
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Frames from the PC onto the air
+// ---------------------------------------------------------------------------
+
+static uint8_t kissQueueAt(uint16_t from, uint16_t offset)
+{
+	return kissQueue[(from + offset) % KISS_QUEUE_SIZE];
+}
+
+static void kissQueueDropOldest(void)
+{
+	uint16_t tail = kissQueueTail;
+	uint8_t len = kissQueue[tail];
+
+	kissQueueTail = (uint16_t)((tail + 1U + ((len == KISS_TOO_LONG) ? 0U : len)) % KISS_QUEUE_SIZE);
+}
+
+// A UI frame or any other AX.25 frame: two to ten addresses of seven bytes, the
+// last one marked, then at least a control byte.
+static bool kissFrameLooksValid(uint16_t start, int len)
+{
+	for (int a = 0; a < 10; a++)
+	{
+		int last = ((a * 7) + 6);
+
+		if (last >= len)
+		{
+			return false;
+		}
+
+		if (kissQueueAt(start, (uint16_t) last) & 0x01)
+		{
+			return ((a >= 1) && ((last + 1) < len));
+		}
+	}
+	return false;
+}
+
+// Only the companion is told what became of a frame; other programs are not
+// sent anything but packets.
+static void kissTxFinish(const char *answer)
+{
+	kissQueueDropOldest();
+	kissTxAnswer = (kissHello ? answer : NULL);
+	kissTxState = KTX_IDLE;
+}
+
+static bool kissTxSlotWon(void)
+{
+	kissRandom = ((kissRandom * 1664525U) + 1013904223U + ticksGetMillis());
+	return (((kissRandom >> 24) & 0xFF) <= (kissPersistSet ? kissPersist : KISS_PERSIST_DEFAULT));
+}
+
+static void kissTxTick(uint32_t now, bool linkOn)
+{
+	switch (kissTxState)
+	{
+		case KTX_IDLE:
+			if ((kissQueueTail == kissQueueHead) || (kissTxAnswer != NULL))
+			{
+				break; // nothing to send, or the PC has not been told about the last one
+			}
+
+			if (linkOn == false)
+			{
+				kissQueueTail = kissQueueHead; // taken while nobody had the link: not ours to send
+				break;
+			}
+
+			{
+				uint16_t tail = kissQueueTail;
+				uint8_t len = kissQueue[tail];
+
+				if (len == KISS_TOO_LONG)
+				{
+					kissTxFinish("too long");
+				}
+				else if (kissFrameLooksValid(kissQueueNext(tail), len) == false)
+				{
+					kissTxFinish("bad frame");
+				}
+				else
+				{
+					kissTxState = KTX_WAIT_CLEAR;
+					kissTxSince = now;
+					kissNextSlotAt = now;
+				}
+			}
+			break;
+
+		case KTX_WAIT_CLEAR:
+			if (linkOn == false)
+			{
+				kissQueueTail = kissQueueHead;
+				kissTxState = KTX_IDLE;
+				break;
+			}
+
+			if (aprsRadioIsBusy() || aprsChannelIsBusy())
+			{
+				// Another transmission of this radio is waited out as a busy channel is.
+				uint32_t slot = ((kissSlotTimeSet ? kissSlotTime : KISS_SLOT_DEFAULT) * 10U);
+
+				kissNextSlotAt = (now + ((slot > 0U) ? slot : 10U));
+				if ((now - kissTxSince) >= KISS_TX_PATIENCE_MS)
+				{
+					kissTxFinish("chan. busy");
+				}
+				break;
+			}
+
+			{
+				const char *why = aprsSendCheck();
+
+				if (why != NULL)
+				{
+					kissTxFinish(why);
+					break;
+				}
+			}
+
+			if ((int32_t)(now - kissNextSlotAt) < 0)
+			{
+				break;
+			}
+
+			{
+				uint32_t slot = ((kissSlotTimeSet ? kissSlotTime : KISS_SLOT_DEFAULT) * 10U);
+
+				kissNextSlotAt = (now + ((slot > 0U) ? slot : 10U));
+			}
+
+			if (kissTxSlotWon() == false)
+			{
+				if ((now - kissTxSince) >= KISS_TX_PATIENCE_MS)
+				{
+					kissTxFinish("chan. busy");
+				}
+				break;
+			}
+
+			{
+				uint16_t tail = kissQueueTail;
+				uint16_t start = kissQueueNext(tail);
+				int len = kissQueue[tail];
+				int first = ((start + len) <= (int) KISS_QUEUE_SIZE) ? len : (int)(KISS_QUEUE_SIZE - start);
+
+				if (aprsSendRawFrame((const uint8_t *) &kissQueue[start], first, (const uint8_t *) &kissQueue[0], (len - first)))
+				{
+					kissQueueDropOldest();
+					kissFromPc++;
+					kissTxState = KTX_SENDING;
+				}
+				else
+				{
+					kissTxFinish(aprsSendInfoFieldRefusal());
+				}
+			}
+			break;
+
+		case KTX_SENDING:
+			if (aprsTxProgress == APRS_TX_IDLE)
+			{
+				kissTxAnswer = (kissHello ? "ok" : NULL);
+				kissTxState = KTX_IDLE;
+			}
+			break;
+
+		default:
+			kissTxState = KTX_IDLE;
+			break;
+	}
+}
+
+// ---------------------------------------------------------------------------
+// To the PC
+// ---------------------------------------------------------------------------
+
+static int kissPut(uint8_t *out, int pos, uint8_t b)
+{
+	if (b == KISS_FEND)
+	{
+		out[pos++] = KISS_FESC;
+		out[pos++] = KISS_TFEND;
+	}
+	else if (b == KISS_FESC)
+	{
+		out[pos++] = KISS_FESC;
+		out[pos++] = KISS_TFESC;
+	}
+	else
+	{
+		out[pos++] = b;
+	}
+	return pos;
+}
+
+static int kissFrame(uint8_t *out, uint8_t cmd, const uint8_t *data, int len)
+{
+	int pos = 0;
+
+	out[pos++] = KISS_FEND;
+	out[pos++] = cmd;
+	for (int i = 0; i < len; i++)
+	{
+		pos = kissPut(out, pos, data[i]);
+	}
+	out[pos++] = KISS_FEND;
+	return pos;
+}
+
+// A latitude or longitude as the settings keep it (a sign bit, 8 bits of
+// degrees, 23 of fraction) as a decimal to six places: -111.987654. Integer
+// arithmetic: no double is needed for this.
+static int kissDegrees(char *text, int size, uint32_t fixed)
+{
+	uint32_t degrees = ((fixed & 0x7FFFFFFFU) >> 23);
+	uint32_t millionths = (uint32_t)((((uint64_t)(fixed & 0x7FFFFFU) * 1000000U) + 0x400000U) >> 23);
+
+	if (millionths >= 1000000U) // the fraction rounded up to a whole degree
+	{
+		degrees++;
+		millionths -= 1000000U;
+	}
+	return snprintf(text, size, "%s%lu.%06lu", ((fixed & 0x80000000U) ? "-" : ""), (unsigned long) degrees, (unsigned long) millionths);
+}
+
+// The channel's name goes last: it may have spaces in it.
+static int kissInfoText(char *text, int size)
+{
+	uint32_t good = 0;
+	uint32_t lat;
+	uint32_t lon;
+	int n;
+
+	aprsDecodeGetStats(NULL, &good, NULL, NULL, NULL);
+
+	// bw, an FM channel's width in kHz, is what the radio's own screen calls
+	// FM (25) or FMN (12.5).
+	n = snprintf(text, size, "INFO v=%d fw=%s call=%s ssid=%u path=%s freq=%lu mode=%s heard=%lu good=%lu lost=%lu zone=%d ch=%d",
+			APRS_KISS_LINK_VERSION, EDITION_VERSION, kissInfoCall, (unsigned) kissInfoSsid, kissInfoPath,
+			(unsigned long) (kissInfoFreq * 10U), ((kissInfoMode != RADIO_MODE_ANALOG) ? "DMR" : (kissInfoWide ? "FM bw=25" : "FM bw=12.5")),
+			(unsigned long) aprsDecodeGetHeard(), (unsigned long) good, (unsigned long) kissLost,
+			kissInfoZone, kissInfoChannel);
+
+	// The squelch, on FM: 1 to 21 as the radio counts it, 0% to 100%.
+	if ((kissInfoSquelch != 0) && (n < (size - 8)))
+	{
+		n += snprintf(&text[n], (size_t)(size - n), " sq=%u", (unsigned) kissInfoSquelch);
+	}
+
+	if (kissRadioLocation(&lat, &lon) && (n < (size - 40)))
+	{
+		n += snprintf(&text[n], (size_t)(size - n), " lat=");
+		n += kissDegrees(&text[n], (size - n), lat);
+		n += snprintf(&text[n], (size_t)(size - n), " lon=");
+		n += kissDegrees(&text[n], (size - n), lon);
+	}
+
+	if (n < (size - 24))
+	{
+		n += snprintf(&text[n], (size_t)(size - n), " name=%s", kissInfoName);
+	}
+	return n;
+}
+
+// The next line of the list being sent, from *cursor (a copy: the list moves
+// on only once the line has gone). *ended when this is the closing line.
+static void kissListText(char *text, int size, int *cursor, bool *ended)
+{
+	*ended = false;
+
+	if (kissListWhat == LIST_ZONES)
+	{
+		char name[KISS_RADIO_NAME_SIZE];
+
+		if ((*cursor < kissRadioZoneCount()) && kissRadioZoneName(*cursor, name))
+		{
+			snprintf(text, size, "ZONE n=%d name=%s", *cursor, name);
+			(*cursor)++;
+			return;
+		}
+		snprintf(text, size, "ZONES done n=%d", kissListCount);
+	}
+	else
+	{
+		kissRadioChannel_t ch;
+		int number = kissRadioChannelAt(kissListZone, cursor, &ch);
+
+		if (number != 0)
+		{
+			snprintf(text, size, "CHANNEL zone=%d n=%d ch=%d rx=%lu tx=%lu mode=%s aprs=%d rxonly=%d name=%s",
+					kissListZone, (kissListCount + 1), number, (unsigned long)(ch.rxFreq * 10U), (unsigned long)(ch.txFreq * 10U),
+					((ch.fm == false) ? "DMR" : (ch.wide ? "FM bw=25" : "FM bw=12.5")), (ch.aprs ? 1 : 0), (ch.rxOnly ? 1 : 0), ch.name);
+			return;
+		}
+		snprintf(text, size, "CHANNELS done zone=%d n=%d", kissListZone, kissListCount);
+	}
+	*ended = true;
+}
+
+// Looks at the radio's lights and meter, and decides whether the companion is
+// due a STAT. The meter is the strongest reading since the last STAT, so that
+// a packet half a second long shows at its full strength; the last reading is
+// compared as well, so that a signal that has gone is not held for a second.
+static void kissStatSample(uint32_t now)
+{
+	uint32_t since = (now - kissStatSentAt);
+	int dBm;
+	int power;
+
+	kissStatSampleAt = now;
+	kissRadioMeter(&kissStatRx, &kissStatTx, &dBm, &power);
+	kissStatPower = power;
+	kissStatScan = (uint8_t) kissRadioScanState();
+	kissStatDbmNow = (int16_t) dBm;
+	if ((kissStatDbmHeld == false) || (dBm > kissStatDbm))
+	{
+		kissStatDbm = (int16_t) dBm;
+		kissStatDbmHeld = true;
+	}
+
+	if (kissStatSentAny == false)
+	{
+		kissStatPending = true;
+	}
+	else if ((kissStatRx != kissStatSentRx) || (kissStatTx != kissStatSentTx) || (kissStatPower != kissStatSentPower) || (kissStatScan != kissStatSentScan))
+	{
+		kissStatPending = (kissStatPending || (since >= KISS_STAT_CHANGE_MS));
+	}
+	else if (aprsTxProgress == APRS_TX_IDLE)
+	{
+		// Not while a packet of the radio's own goes out: nothing moves then,
+		// and the PC was told the red light is on when it began.
+		kissStatPending = (kissStatPending || (since >= KISS_STAT_REFRESH_MS) ||
+				((since >= KISS_STAT_METER_MS) && ((kissStatDbm != kissStatSentDbm) || (kissStatDbmNow != kissStatSentDbm))));
+	}
+}
+
+typedef enum
+{
+	OUT_NOTHING = 0,
+	OUT_TX_ANSWER,
+	OUT_ANSWER,
+	OUT_INFO,
+	OUT_PACKET,
+	OUT_STAT,
+	OUT_LIST
+} kissOut_t;
+
+static void kissUsbOut(uint32_t now)
+{
+	uint8_t *out = (uint8_t *) usbComSendBuf; // free between requests: CDC_Transmit_FS() copies it before returning
+	kissOut_t what = OUT_NOTHING;
+	char text[256];
+	int len = 0;
+	int listCursor = kissListCursor;
+	bool listEnded = false;
+	uint8_t result;
+
+	if (kissHello && (kissTxAnswer != NULL))
+	{
+		what = OUT_TX_ANSWER;
+		snprintf(text, sizeof(text), "TX %s%s", ((strcmp(kissTxAnswer, "ok") == 0) ? "" : "no "), kissTxAnswer);
+		len = kissFrame(out, KISS_CMD_COMPANION, (const uint8_t *) text, strlen(text));
+	}
+	else if (kissHello && (kissAnswer != NULL))
+	{
+		what = OUT_ANSWER;
+		snprintf(text, sizeof(text), "%s %s%s", kissAnswerTo, ((strcmp(kissAnswer, "ok") == 0) ? "" : "no "), kissAnswer);
+		len = kissFrame(out, KISS_CMD_COMPANION, (const uint8_t *) text, strlen(text));
+	}
+	else if (kissHello && kissInfoPending)
+	{
+		what = OUT_INFO;
+		kissInfoText(text, sizeof(text));
+		len = kissFrame(out, KISS_CMD_COMPANION, (const uint8_t *) text, strlen(text));
+	}
+	else if (kissHeldLen > 0)
+	{
+		what = OUT_PACKET;
+		len = kissFrame(out, KISS_CMD_DATA, kissHeld, kissHeldLen);
+	}
+	else if (kissHello && kissStatPending && (kissStatCpsQuiet == false))
+	{
+		what = OUT_STAT;
+		snprintf(text, sizeof(text), "STAT rx=%d tx=%d s=%d pw=%ld scan=%d", (kissStatRx ? 1 : 0), (kissStatTx ? 1 : 0), (int) kissStatDbm, (long) kissStatPower, (int) kissStatScan);
+		len = kissFrame(out, KISS_CMD_COMPANION, (const uint8_t *) text, strlen(text));
+	}
+	else if (kissHello && (kissListWhat != LIST_NONE))
+	{
+		what = OUT_LIST;
+		kissListText(text, sizeof(text), &listCursor, &listEnded);
+		len = kissFrame(out, KISS_CMD_COMPANION, (const uint8_t *) text, strlen(text));
+	}
+	else
+	{
+		// Nobody to tell: the setting's link, or a session that has ended.
+		kissTxAnswer = NULL;
+		kissAnswer = NULL;
+		kissListWhat = LIST_NONE;
+		kissUsbWaiting = false;
+		return;
+	}
+
+	result = CDC_Transmit_FS(out, (uint16_t) len);
+
+	if ((result == USBD_BUSY) && (kissUsbWaiting == false))
+	{
+		kissUsbWaiting = true;
+		kissUsbWaitingSince = now;
+		return;
+	}
+
+	if ((result == USBD_BUSY) && ((now - kissUsbWaitingSince) < KISS_USB_PATIENCE_MS))
+	{
+		return;
+	}
+
+	// Sent, or dropped: the PC is not reading, or there is no PC.
+	kissUsbWaiting = false;
+	switch (what)
+	{
+		case OUT_TX_ANSWER:
+			kissTxAnswer = NULL;
+			break;
+
+		case OUT_ANSWER:
+			kissAnswer = NULL;
+			break;
+
+		case OUT_INFO:
+			kissInfoPending = false;
+			break;
+
+		case OUT_STAT:
+			kissStatPending = false;
+			kissStatSentAny = true;
+			kissStatSentRx = kissStatRx;
+			kissStatSentTx = kissStatTx;
+			kissStatSentPower = kissStatPower;
+			kissStatSentScan = kissStatScan;
+			kissStatSentDbm = kissStatDbm;
+			kissStatSentAt = now;
+			kissStatDbmHeld = false; // the meter's strongest reading is taken afresh
+			break;
+
+		case OUT_LIST:
+			if ((result != USBD_OK) || listEnded)
+			{
+				kissListWhat = LIST_NONE; // done, or given up: a list with a gap in it is no use
+			}
+			else
+			{
+				kissListCursor = listCursor;
+				kissListCount++;
+			}
+			break;
+
+		case OUT_PACKET:
+			kissHeldLen = 0;
+			if (result == USBD_OK)
+			{
+				kissToPc++;
+			}
+			else
+			{
+				kissLost++;
+			}
+			break;
+
+		default:
+			break;
+	}
+}
+
+// ---------------------------------------------------------------------------
+
+void aprsKissTick(void)
+{
+	uint32_t now = ticksGetMillis();
+	bool linkOn;
+
+	// A frame left unfinished is thrown away, so that it cannot swallow the
+	// CPS's next request.
+	if (kissRxPackets != kissRxSeen)
+	{
+		kissRxSeen = kissRxPackets;
+		kissRxSeenAt = now;
+	}
+	else if ((kissRxState != RX_IDLE) && ((now - kissRxSeenAt) >= KISS_RX_STALE_MS))
+	{
+		__disable_irq();
+		if (kissRxPackets == kissRxSeen)
+		{
+			kissRxState = RX_IDLE;
+		}
+		__enable_irq();
+	}
+
+	if (kissCtlReady)
+	{
+		kissHandleCompanionMessage(now);
+	}
+
+	if (kissByeWaiting)
+	{
+		// It came behind a message that had not been read: that one first.
+		kissByeWaiting = false;
+		if (kissHello)
+		{
+			kissBye();
+		}
+	}
+
+	if (kissHello && ((now - kissHelloAt) >= KISS_HELLO_LIFE_MS))
+	{
+		kissHello = false;
+		kissInfoPending = false;
+		kissStatPending = false;
+		kissListWhat = LIST_NONE;
+	}
+
+	if (kissCpsPaused && ((now - kissCpsAt) >= KISS_CPS_QUIET_MS))
+	{
+		kissCpsPaused = false;
+	}
+
+	if (kissStatCpsQuiet && ((now - kissCpsAt) >= KISS_STAT_CPS_QUIET_MS))
+	{
+		kissStatCpsQuiet = false;
+	}
+
+	linkOn = aprsKissLinkIsOn();
+	if (linkOn == false)
+	{
+		kissHeldLen = 0;
+	}
+
+	kissTxTick(now, linkOn);
+
+	// INFO again when the channel, the mode, the width or the squelch changes: by the knob,
+	// the zone list, or two channels on one frequency. Looked at once a second;
+	// four times a second while the radio scans, so that the PC shows the
+	// channels going by; and at once when the scan stops on a channel, moves on
+	// or ends, because the channel it has stopped on is the one to read.
+	if (kissHello)
+	{
+		uint8_t scan = (uint8_t) kissRadioScanState();
+
+		if ((scan != kissScanSeen) || ((now - kissInfoCheckAt) >= ((scan != KISS_SCAN_OFF) ? KISS_INFO_SCAN_MS : KISS_INFO_CHECK_MS)))
+		{
+			int zone;
+			int channel;
+			char name[KISS_RADIO_NAME_SIZE];
+
+			kissScanSeen = scan;
+			kissInfoCheckAt = now;
+			kissRadioWhere(&zone, &channel, name);
+			if ((currentChannelData->rxFreq != kissInfoFreq) || (trxGetMode() != kissInfoMode) || (currentChannelData->aprsConfigIndex != kissInfoConfig) ||
+					(kissRadioWide() != kissInfoWide) || (kissRadioSquelch() != kissInfoSquelch) ||
+					(zone != kissInfoZone) || (channel != kissInfoChannel) || (strcmp(name, kissInfoName) != 0))
+			{
+				kissInfoSnapshot();
+			}
+		}
+	}
+
+	// The lights and the meter, for the companion's display.
+	if (kissHello && ((now - kissStatSampleAt) >= KISS_STAT_SAMPLE_MS))
+	{
+		kissStatSample(now);
+	}
+
+	if (settingsUsbMode != USB_MODE_HOTSPOT)
+	{
+		kissUsbOut(now);
+	}
+}

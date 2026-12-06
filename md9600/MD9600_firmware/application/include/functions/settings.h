@@ -104,7 +104,7 @@ typedef enum
 	BIT_POWEROFF_SUSPEND            = (1 << 8),
 #endif
 	BIT_SATELLITE_MANUAL_AUTO       = (1 << 9),
-	BIT_UNUSED_1			       	= (1 << 10),
+	BIT_USB_KISS                    = (1 << 10), // (MD-9600 port) APRS packets over USB for any KISS program (aprsKiss.c); was BIT_UNUSED_1
 #if defined(PLATFORM_MD9600)
 	BIT_SPEAKER_CLICK_SUPPRESS      = (1 << 11),
 #endif

@@ -186,6 +186,10 @@ void uiVFOSweepScanModePause(bool pause, bool forceDigitalOnPause);
 bool uiVFOModeFrequencyScanningIsActiveAndEnabled(uint32_t *lowFreq, uint32_t *highFreq);
 void uiChannelModeStopScanning(void);
 bool uiChannelModeIsScanning(void);
+bool uiChannelModeIsEnteringNumber(void);   // a channel number half typed, for the USB link (KD7YCX)
+bool uiChannelModeScanStart(void);          // the scan as the keys work it, for the USB link (KD7YCX)
+void uiChannelModeScanStop(void);
+bool uiChannelModeScanMoveOn(bool nuisance);
 void uiChannelInitializeCurrentZone(void);
 
 
@@ -451,6 +455,9 @@ menuStatus_t menuAPRSLog(uiEvent_t *event, bool isFirstRun);
 // menu system opens as menuAPRSLog().
 void aprsLogPageOpen(uiEvent_t *ev);
 bool aprsLogPageHandle(uiEvent_t *ev);
+// True while a message composer is open in the APRS log: text typed on the
+// microphone that leaving the screen would lose (aprsKissRadio.c asks).
+bool aprsLogIsComposing(void);
 // The APRS message, WhatsApp and e-mail composers (menuAPRSSend.c): pages of
 // the APRS log, opened from it with * and handed every pass while one is open.
 void aprsSendPageOpen(uiEvent_t *ev);

@@ -19,6 +19,7 @@ This is OpenGD77 for the MD-9600 with the menus of the TA8BMO Special Edition ad
 - Contacts > 5T Contacts: names for 5-Tone and DTMF codes.
 - Channel details > Delete Channel.
 - Options > General options > 5-Tone: the 5-Tone standard to listen for.
+- Options > APRS options > USB KISS: APRS for programs on a computer. See USB to a PC.
 
 [WHAT IT RECEIVES]
 On any FM channel the radio listens for APRS packets, 5-Tone calls, DTMF codes and Morse code, and writes what it hears to the Logs.
@@ -190,6 +191,7 @@ The radio can take receive audio from two places: a converter input of the proce
 - Cdc lvl: sound level on the second route.
 - Tone: how much of the sound looks like APRS tones.
 - ok / bad: packets with a good and a bad checksum.
+- USB: the link to a computer, then the packets sent to it. See USB to a PC.
 
 [WHAT TO LOOK FOR]
 Open the squelch on a busy channel. A lvl number that jumps with the sound means that route works. Both staying under about 30 means no audio is reaching the decoder.
@@ -204,6 +206,34 @@ Open the squelch on a busy channel. A lvl number that jumps with the sound means
 - Back: leave.
 
 The Auto / ADC / Cdc choice lasts until the radio is switched off. The other two end when you leave the page.
+
+@@ USB to a PC
+A computer can use the radio for APRS over its USB cable, and show the stations heard on a big screen.
+
+[OPENGD77 COMPANION]
+The OpenGD77 Companion program for Windows finds the radio by itself. Plug in the USB cable, switch the radio on and start the program. Nothing needs setting on the radio.
+
+The radio must be on an FM channel. Close the CPS first: only one program at a time can use the cable.
+
+[OTHER PROGRAMS]
+Other APRS programs can use the radio as a KISS modem. Set Menu > Options > APRS options, last row, USB KISS to On. Then choose the radio's COM port in the program.
+
+[WHILE IN USE]
+- The radio still decodes and logs as usual.
+- Packets from the computer go out on the channel the radio is on, once it is clear.
+- The OpenGD77 Companion can put the radio on another channel. If a menu is open on the radio it is refused: press Back until the channel shows, then try again.
+- The OpenGD77 Companion can start and stop the radio's scan of the zone it is on. When the scan stops on a channel, its Nuisance key leaves that channel out until the scan is started again, and its Continue key goes on with the channel kept in. The radio's own keys work the scan as before. While it scans the radio sends no packets from the computer.
+- The OpenGD77 Companion can set the mode (FM, FMN or DMR), the power and the squelch of what the radio is on, and tune the VFO to a frequency typed on the computer. The channels stored in the radio are not changed. It is refused while a menu is open or a number is being typed on the radio, while the radio scans, and while the monitor button is held.
+- GPS lines are not sent to the computer.
+- With USB KISS On the CPS still works. The link pauses while the CPS reads or writes.
+
+[CHECKING IT]
+On the APRS Problems page the USB line shows the link, then the packets sent to the computer:
+- off: no link.
+- on: USB KISS is On.
+- PC: the OpenGD77 Companion is connected.
+- CPS: paused for the CPS.
+- HS: hotspot mode has the cable.
 
 @@ Call Log
 Menu > Logs > Call Log.
@@ -374,6 +404,9 @@ Typing needs the microphone with the keypad.
 
 [MESSAGE NOT SENT]
 See Not sent in the topic Send Message.
+
+[NO LINK TO THE PC]
+The top line of the OpenGD77 Companion says what it found. Close the CPS, check the cable, and see the Details page of the program.
 
 [MESSAGE GOT NO ANSWER]
 Sent only means the radio transmitted. Nobody may have heard it. Be on the APRS frequency of your region, on a channel a digipeater can hear, and send it again.

@@ -11,7 +11,7 @@ The three main-menu entries of the "OpenGD77 – TA8BMO Special Edition" handhel
 | Main menu entry | What it holds |
 |---|---|
 | **Logs** | APRS Log, Call Log (5-Tone and DTMF codes), Morse Log. From the APRS Log: send an APRS message, a WhatsApp text or an e-mail (added in v1.1) |
-| **User Manual** | On-radio manual, 22 topics, written for the MD-9600 |
+| **User Manual** | On-radio manual, 23 topics, written for the MD-9600 |
 | **Radio Setup** | New Channel, New Zone, Edit Zones, Callsign, APRS Settings, Power-on Passwd |
 
 Also added, as on the handheld: **Contacts → 5T Contacts**, **Channel details → Delete Channel**, and **Options → General options → 5-Tone** (which standard to listen for).
@@ -19,6 +19,8 @@ Also added, as on the handheld: **Contacts → 5T Contacts**, **Channel details 
 **Status: running on the user's radio.** On 5 December 2026 the user flashed the second build to their MD-9600 (hardware revision V5) and reported APRS working. It builds for all four revisions without warnings and passes its PC test. What has still not been confirmed on a radio is listed under [Not proven on hardware](#not-proven-on-hardware).
 
 **Version 1.1 adds sending APRS messages.** The user tested it on the V5 radio before it was published. It builds for all four revisions without warnings and passes the PC test, in which the radio's own transmit code is run and what it would put on the air is decoded again. See [Sending APRS messages](#sending-aprs-messages).
+
+**Version 1.2 adds an APRS link over USB.** A program on a PC can use the radio as its APRS modem, and the [OpenGD77 Companion](https://github.com/kkendall99/OpenGD77-Companion) for Windows, published with it, is made to do it. The user used it with the V5 radio from 5 December 2026: the link connects, and the stations, messages, the channel, its width and the signal meter reach the program. Changing channel, the scan, and setting the mode, power, squelch and a frequency from the PC pass the PC test; using them on a radio has not been reported. See [The USB link](#the-usb-link) and [the Companion's development.md](https://github.com/kkendall99/OpenGD77-Companion/blob/main/docs/development.md).
 
 Hardware background for everything below is in [HAL.md](HAL.md).
 
@@ -35,6 +37,8 @@ Hardware background for everything below is in [HAL.md](HAL.md).
 **Version 1.0.** The second build, given a name, a version and a source commit that the radio can show (see [Flashing](#flashing)), and nothing else: no change to the decoders, the screens or the audio. It is the first published release.
 
 **Version 1.1: sending.** TA8BMO's APRS message sending, ported the same day: his fixes to the beacon's transmitter, his `aprsSendInfoField()`, and his three composer screens redone as pages of the APRS log. Along the way a fault was found in v1.0's receive capture that could switch the microphone off during transmit; it is fixed here. The user tested it on V5 before it was published.
+
+**Version 1.2: the USB link.** KISS over the USB cable, for the OpenGD77 Companion and for other APRS programs, with a new **USB KISS** setting. Working on the user's V5 radio, 5 December 2026. Then zone and channel commands for the companion, and the radio's lights, meter and power setting sent to it, flashed and running on the user's radio (6 December 2026). Then the scan worked from the companion and the channel's width (flashed and running, 6 December 2026), and setting the mode, power, squelch and a frequency (link version 5). Released as v1.2, with the OpenGD77 Companion 1.7, on 6 December 2026.
 
 Two assumptions from the start of the project that turned out wrong, kept here because they explain the shape of the work:
 
@@ -116,6 +120,21 @@ An APRS message holds 67 characters of text, and every limit above comes from th
 
 **The microphone fault this turned up in v1.0.** While the squelch is open, the receive capture may hold the HR-C6000's codec register (it does on every opening of the squelch until one of the two audio routes has decoded something). Going to transmit writes that register, with the microphone bit set; on its next pass the capture then put back the value it had saved during receive, with the bit clear. As the code reads, that leaves the microphone off for the whole over, whenever PTT was pressed with the squelch open before the first decode after power-on. It was found by reading and reproduced in the PC test; nobody has reported it from a radio. The capture now leaves the register alone once the radio transmits, and the message sender releases the capture before it keys.
 
+### The USB link
+
+*Built 5 December 2026; working on the user's V5 radio the same day.* The radio passes every APRS packet it decodes to the PC over its USB cable, and transmits packets the PC sends, in KISS, the format packet modems have always used. The agreement between radio and PC is section 4 of [the Companion's development.md](https://github.com/kkendall99/OpenGD77-Companion/blob/main/docs/development.md); the code is `functions/aprsKiss.c`.
+
+- **The OpenGD77 Companion** (Windows, [a repository of its own](https://github.com/kkendall99/OpenGD77-Companion)) finds the radio by itself and needs nothing set on it: it says `HELLO`, and the link is on while it keeps saying so.
+- **Other APRS programs** need **Options > APRS options > USB KISS: On**, the new last row. Off by default.
+- A packet from the PC waits for a clear channel without holding up the radio, up to 30 seconds, and goes out with the radio's own transmitter, as sent. It is refused, never cut short, if it does not fit the encoder; so now are the radio's own beacon and messages.
+- The link pauses while the CPS works and is off in hotspot mode. GPS lines are not sent to the PC while it is on.
+- The diagnostics page's `Flg` count is replaced by the link's state (below).
+- *Flashed, and the lists seen on the companion's Channel page (6 December 2026); changing channel was not reported:* the companion asks for the zones (`ZONES`) and a zone's channels (`CHANNELS`), and puts the radio on a channel (`SELECT`), which the main loop does as the zone list and the knob would. Refused with a reason while a screen holding unfinished work is open (Radio Setup, a details page, an options page, a message being typed), while transmitting, and while a packet from the PC waits. `INFO` (link version 2) adds the zone, the channel, its name and the radio's location. The code is `functions/aprsKissRadio.c`.
+- *Flashed, and seen running with the companion 1.4 on 6 December 2026 (a picture of the panel; whether the lights follow the radio's own was not said):* link version 3, for the panel the companion draws since its version 1.4. During a companion session the radio sends `STAT` with its green light (squelch open), its red light (transmitting), the signal in dBm and the power it is set to in milliwatts: at once after every `HELLO` and when a light changes, up to ten times a second while the meter moves, once a second otherwise, and not for a second after a CPS request. The power is the setting (`trxGetPowerLevel()`); the radio has no measurement of its output. `BYE` from the companion ends its session at once, and is kept even when it arrives behind a message not yet read. Nothing changes on the radio's screen. Flashed by the user and running, 6 December 2026.
+- *Flashed, and seen running with the companion 1.5 on 6 December 2026 (a picture of the Channel page; whether the scan was tried was not said):* link version 4, for the three keys the companion has since its version 1.5. `SCAN start`, `stop`, `nuisance` and `continue` work the radio's own channel scan, of the zone it is on: start as holding Up does, stop as any other key does, nuisance as Right does while the scan is held on a channel (the channel leaves the scan until it is started again), and continue, which the radio has no key for: the scan goes on and the channel stays in it. `uiChannelMode.c` has three small functions for this (`uiChannelModeScanStart()`, `uiChannelModeScanStop()`, `uiChannelModeScanMoveOn()`), and its Right key now calls the last, so key and PC share the lines. The radio refuses with a reason while it transmits or sends, with a menu open, in VFO mode and in a zone with fewer than two channels to scan. `STAT` gains `scan=0`, `1` (moving) or `2` (stopped on a channel), also for a scan started on the radio; while it scans the radio says where it is four times a second. `INFO` and `CHANNEL` gain `bw=25` or `bw=12.5` on FM, so that the companion shows FM or FMN as the radio's own screen does. Nothing changes on the radio's screen.
+- *In v1.2; not reported flashed or tried before release:* link version 5, for the card on the Channel page and the two flags the companion has since its version 1.6. `MODE FM`, `FMN` or `DMR` sets the mode of what the radio is on; `POWER mw=` one of its nine power settings; `SQUELCH sq=` the squelch, 1 to 21, on FM; `TUNE freq= mode= sq=` puts the radio on its VFO at a frequency typed on the computer, receiving and transmitting on it. Each does what keys of the channel and VFO screens do, to the channel in memory or to a setting: **the codeplug is not written**, and a channel has its own mode and squelch again when the radio next comes to it. No screen was changed: the channel and VFO screens set the radio from the channel in memory when they start, so a change is made there and the screen started again. The radio refuses with a reason while it transmits, with a menu open, with digits half typed on it (a channel number, a frequency: `SELECT` is refused then too, from this version), with the monitor button held and, but for `TUNE`, while it scans; `MODE` and `TUNE` also while a packet from the computer waits, and DMR on a radio loaded for FM only. A change of channel or a frequency from the computer now ends one of the VFO's scans by the VFO screen's own stop, which is what takes the VFO out of dual watch or sweep; until this version `SELECT` used the channel screen's stop for both and left the VFO in that mode (the Companion's development.md, trap 60). `INFO` gains `sq=`, the squelch in force on FM. The functions are in `aprsKissRadio.c`, which the PC test does not run.
+- *In v1.2:* the manual's topic USB to a PC names the program **OpenGD77 Companion**, its name from version 1.7 (it was APRS Companion). Nothing else changed in the firmware for 1.7; the program works without it.
+
 ### Not ported
 
 Said plainly, so nobody goes looking:
@@ -135,11 +154,11 @@ Use the image for the radio's hardware revision. The user's radio is **V5**. Rel
 The firmware loader in the OpenGD77 CPS (Extras > Firmware loader) takes the released zip as it is. The Python loader takes a `.bin`: your own build, or the one unpacked from the zip.
 
 ```
-python3 md9600/MD9600_firmware/tools/opengd77_stm32_firmware_loader.py -m MD-9600 -s "MD9600-CSV(2571V5)-V26.45.bin" -f OpenGD77-MD9600-KD7YCX-v1.1-HW_V5.bin
+python3 md9600/MD9600_firmware/tools/opengd77_stm32_firmware_loader.py -m MD-9600 -s "MD9600-CSV(2571V5)-V26.45.bin" -f OpenGD77-MD9600-KD7YCX-v1.2-HW_V5.bin
 ```
 
 - The `-s` file is TYT's official MD-9600 firmware, supplied by you. The loader takes the DMR voice codec from it. Expected SHA-256: `d8a653307222e576ee416ab6d4704d14758fa71c1b0e826ffd840f26266cf11f`.
-- After flashing, Menu → Firmware info shows the build date and, in brackets, the source commit the image was built from. One page down, the first credits page reads `KD7YCX Edition v1.1` (`v1.0` on the first release). The two builds before version 1.0 showed `[ GITVERS D ]` in place of a commit; the second read `202612051544xx` as its date and the first `20261205014212`.
+- After flashing, Menu → Firmware info shows the build date and, in brackets, the source commit the image was built from. One page down, the first credits page reads `KD7YCX Edition v1.2` (`v1.0` and `v1.1` on the earlier releases). The two builds before version 1.0 showed `[ GITVERS D ]` in place of a commit; the second read `202612051544xx` as its date and the first `20261205014212`.
 - **Read the codeplug with the CPS and save it before using Radio Setup or Delete Channel.** They write to the codeplug in the radio.
 - The bootloader is not touched. To go back, flash an official OpenGD77 MD-9600 image from <https://www.opengd77.com>.
 
@@ -188,7 +207,7 @@ Src Auto>ADC* F:off
 ADC lvl  6306 dc 2048
 Cdc lvl     0 pk    0
 I2S ok E0 09>89 RX
-Tone 85% Flg 7587
+Tone 85% USB PC 12
 ok 5 bad 0 sw 0
 ```
 
@@ -201,7 +220,8 @@ ok 5 bad 0 sw 0
 | `I2S` | `ok` if the HR-C6000 was clocking audio at the last start, `NO` if not, `--` before the first attempt |
 | `E0 a>b` | The codec register as found and as set, then the codec input selected |
 | `Tone` | How strongly the APRS decoder sees its two tones |
-| `Flg` / `ok` / `bad` | Frame markers seen, packets decoded, packets that failed their checksum |
+| `USB` | The USB link: `off`, `on` (the USB KISS setting), `PC` (the OpenGD77 Companion has said HELLO), `CPS` (paused for the CPS), `HS` (hotspot mode). Then the packets sent to the PC, last three digits. Replaced the count of frame markers (`Flg`) in v1.2, with the USB link |
+| `ok` / `bad` | Packets decoded, packets that failed their checksum |
 | `sw` | How many times Auto has changed route |
 
 Keys: Up / Down choose Auto, ADC or Cdc. The knob changes the codec's input (RX, MIC, B5, B4). Ent toggles Force. Back leaves, which resets the codec input and Force but keeps the route choice.
@@ -252,6 +272,13 @@ Faults the test showed in the message-sending round, all fixed:
 - The key beep that follows Ent would have sounded during the first bits of every packet, through the SPI link the packet's tones are set through.
 - **In v1.0:** the three "log cleared" beeps were replaced by the ordinary key beep before they could be heard.
 
+| **The USB link** (v1.2). The real USB receive code on a stand-in USB stack, with the PC's side written into the test: the link off; the CPS's radio-information read; HELLO and INFO; escapes; a frame from the PC on the air byte for byte, whole and one byte per USB packet; CPS requests around frames; a stale frame; every refusal; a busy channel for 30 seconds; a transmission waited out; INFO on a frequency change; a PC that does not read; the CPS pause; the HELLO timeout; the USB KISS setting; hotspot mode | Pass. Five of the checks were seen to fail with their fix taken out |
+| **The lights and the meter over the USB link** (v1.2), section 14 of the test: STAT only in a companion's session; told at once when a light changes, ten times a second while the meter moves, once a second otherwise; a short burst kept at its strength and a signal that has gone not held; a chattering squelch held to 20 a second; every power setting; one STAT while a packet goes out; lists still whole with the squelch flapping; a PC that does not read; quiet after a CPS request; BYE | Pass. Each of fourteen rules taken out made a check fail |
+| **The radio set by hand over the USB link** (v1.2), section 16 of the test: MODE, POWER, SQUELCH and TUNE only in a companion's session; each mode, every power setting, the squelch at both ends and on DMR, a frequency tuned in and out of band and during a scan; the squelch in INFO, and a change of it at the radio told; every refusal (a menu, digits half typed, the monitor button, a scan, a transmission, a packet waiting, DMR on a radio without it) | Pass. The functions that change the radio are not in the test: it has four variables in their place |
+| **The scan and the channel's width over the USB link** (v1.2), section 15 of the test: SCAN only in a companion's session; start, stop, nuisance and continue against a stand-in scan; the channel told four times a second while the scan moves, and first when it stops; every refusal; a scan started on the radio; a channel change ending a scan; one of the VFO's scans shown and stopped only; the width in INFO and in the channel list | Pass. The radio's own scan functions are not in the test |
+| **The OpenGD77 Companion's core** against the firmware: `make radiosim` builds the link as a PC program, and `companion/test` (833 checks) connects to it among other ports, receives, sends, loses the cable and finds the radio again, lists zones and channels and changes channel, follows the lights, the meter and the power setting, starts, stops and moves on a scan, and exchanges messages and acknowledgements on the air | Pass |
+| **Zones and channels** (v1.2), PC test section 13, on a stand-in codeplug: the lists, All Channels, an empty and a missing zone, a packet during a list, a list given up when the PC stops reading, `SELECT` and each refusal, the knob, VFO mode | Pass. Its checks were seen to fail with their fixes taken out |
+
 What the PC test cannot show: anything about the real audio on either route, real levels, timing on the real processor, or the screens on the real display.
 
 ## Not proven on hardware
@@ -263,6 +290,8 @@ What the PC test cannot show: anything about the real audio on either route, rea
 5. **Sending APRS messages** was tested on the V5 radio before v1.1 was published. WhatsApp and e-mail depend on more than the radio: an iGate must hear the packet, and the WTSAPP and EMAIL-2 services are run by other people.
 6. **The position beacon after TA8BMO's transmit fixes.** It was confirmed working before them, in v1.0. The changes are to the preamble length and the end of the frame, and are covered by the PC test only through the message packets, which share the code.
 7. **The microphone fault in v1.0** has only been seen in the code and the PC test.
+8. **The USB link** (v1.2) works on the user's V5 radio with the OpenGD77 Companion (5 December 2026). Not tried: other APRS programs with the USB KISS setting, the CPS while the link is on. When the CPS sends its `C` 7 is not known, so the link's pause for the CPS also ends after 10 seconds of CPS quiet. With the zone and channel commands, the lights and meter and the scan requests, 6,716 bytes of RAM are free; stack use has never been measured. The lights and meter build runs on the user's radio (their picture of 6 December 2026 shows the panel with a channel, its frequency and the meter's figure); whether the lights follow the radio's own has not been reported. The scan worked from the PC has not been seen on a radio: its PC test runs against a stand-in scan.
+9. **Changing channel from the PC** (v1.2) has run in the PC test only against a stand-in codeplug. It is in the firmware on the user's radio, but using it has not been reported; nor has the scan, the mode, the power, the squelch or a frequency set from the PC.
 
 ## Files changed
 
@@ -278,9 +307,13 @@ Relative to the upstream MD-9600 source, under [md9600/MD9600_firmware/](../md96
 | `application/source/functions/fmAudioTap.c`, `.h` | New. The audio hub: both routes, level meters, automatic selection |
 | `application/source/interfaces/rxAudioAdc.c`, `.h` | New. ADC2 + TIM2 + DMA2 stream 3 capture of pin PC3 |
 | `application/source/user_interface/menuLogs.c` | New. Logs, Call Log, Morse Log |
-| `application/source/user_interface/menuAPRSLog.c` | New. APRS list, station and diagnostics pages; opens the message pages |
+| `application/source/user_interface/menuAPRSLog.c` | New. APRS list, station and diagnostics pages; opens the message pages. `aprsLogIsComposing()` for the USB link (v1.2) |
 | `application/source/user_interface/menuAPRSSend.c` | New. The Send Message, WhatsApp and E-mail pages (TA8BMO's composers from the handheld's `uiTxScreen.c`, redrawn and rewritten for this radio's keys) |
-| `application/source/functions/aprs.c`, `aprs.h` | TA8BMO's transmit fixes and `aprsSendInfoField()`, with the configuration loading, channel check and refusal reasons added here |
+| `application/source/functions/aprs.c`, `aprs.h` | TA8BMO's transmit fixes and `aprsSendInfoField()`, with the configuration loading, channel check and refusal reasons added here. For the USB link (v1.2): split into checks, encoding and keying; the encoder's overflow flag; `aprsSendRawFrame()`, `aprsGetSender()` |
+| `application/source/functions/aprsKiss.c`, `.h` | New in v1.2. The USB link |
+| `application/source/functions/aprsKissRadio.c`, `.h` | New in v1.2. The link's view of the zones, channels and location, and changing channel for the PC |
+| `USB_DEVICE/App/usbd_cdc_if.c`, `application/source/usb/usb_com.c`, `application/source/interfaces/gps.c` | v1.2. USB packets routed to the link; the pause for the CPS; GPS lines held off while the link is on |
+| `application/source/user_interface/menuAPRSOptions.c`, `application/include/functions/settings.h` | v1.2. The USB KISS row, stored in a spare option bit |
 | `application/source/user_interface/menuUserManual.c`, `application/include/user_interface/userManualText.h` | New. The manual viewer and its generated text |
 | `application/source/user_interface/menuChannelZone.c` | New. Radio Setup and 5T Contacts |
 | `application/source/user_interface/menuChannelDetails.c` | Delete Channel row |
@@ -289,7 +322,7 @@ Relative to the upstream MD-9600 source, under [md9600/MD9600_firmware/](../md96
 | `application/include/user_interface/languages/uiLanguage.h`, `english.h`, `application/source/user_interface/uiLocalisation.c`, `uiLocalisation.h` | Four strings added at the end of the language table (275 to 278): Logs, User Manual, Radio Setup, 5T Contacts |
 | `application/source/functions/codeplug.c`, `codeplug.h` | Zone create, channel delete, password, 5-Tone contact routines from the handheld |
 | `application/source/interfaces/i2s.c`, `i2s.h` | Receive callback for the codec route |
-| `application/source/applicationMain.c` | Runs the audio hub and the decoders once per main-loop pass; blocks PTT while Radio Setup is open |
+| `application/source/applicationMain.c` | Runs the audio hub and the decoders once per main-loop pass, and the USB link after them; blocks PTT while Radio Setup is open |
 | `STM32F405VGTX_FLASH.ld` | A memory section for the decoders' working state |
 | `application/include/dmr_codec/codec.h`, `application/source/dmr_codec/codec_interface.c` | Fix so the stock source links with a current compiler |
 
@@ -310,7 +343,7 @@ For the record, the second build, the one first confirmed on a radio (built 5 De
 | V4 | `45d76e1a13784cfc4a857bd44b0c084aa7f48c73e16a8bf52d661f2472b99098` |
 | V5 | `dfdaa562dba4d63155a9c448a59019b5f5bad33d4e8a9064ae8bf628e7c74f19` |
 
-Resources at version 1.0: 87,932 bytes of code space still free below the codec, and about 8,000 bytes of main RAM between static data and the top of the stack. At version 1.1, with message sending: 78,708 bytes of code space on V5, the fullest of the four, and 7,764 bytes of RAM.
+Resources at version 1.0: 87,932 bytes of code space still free below the codec, and about 8,000 bytes of main RAM between static data and the top of the stack. At version 1.1, with message sending: 78,708 bytes of code space on V5, the fullest of the four, and 7,764 bytes of RAM. With the USB link and its manual topic (v1.2): 73,636 and 6,804; with everything since built on the link for the OpenGD77 Companion, up to its version 1.6: 67,212 and 6,716; at v1.2, with the manual naming the program OpenGD77 Companion: 67,180 and 6,716.
 
 The main-menu table was read back out of the V5 image after the build: 13 entries, the last three pointing at strings 275, 276 and 277 ("Logs", "User Manual", "Radio Setup") and at the three new screens.
 
@@ -319,6 +352,7 @@ The main-menu table was read back out of the V5 image after the build: 13 entrie
 | Folder | Contents |
 |---|---|
 | [md9600/](../md9600/) | The port: upstream MD-9600 source plus the changes, Makefile, PC test, manual text |
+| `companion/` | A clone of the [OpenGD77 Companion](https://github.com/kkendall99/OpenGD77-Companion), a repository of its own, left out of this one by `.gitignore` |
 | [docs/](.) | This file, [HAL.md](HAL.md) and [dev-instructions.md](dev-instructions.md) |
 | [scripts/](../scripts/) | The script that fetches the compiler |
 

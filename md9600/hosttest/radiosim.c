@@ -1,0 +1,508 @@
+// radiosim: the MD-9600's USB link, run on this PC from the real firmware files,
+// for the companion's tests (companion/test) to talk to.
+//
+// Copyright (C) 2026 KD7YCX. Part of OpenGD77-MD9600-KD7YCX and under the
+// OpenGD77 licence: see license.txt. No commercial use.
+//
+// Not compiled on its own: test_aprs.c includes it in place of the PC test's
+// main() when built with -DRADIOSIM (make radiosim), so that it has the same
+// stand-in hardware - the USB stack under the real usbd_cdc_if.c, the
+// transmitter, the audio - and drives the same firmware code: aprsKiss.c,
+// aprs.c, aprsDecode.c.
+//
+// The driver talks to it over stdin and stdout in messages of one type byte,
+// a length of two bytes (low first) and that many bytes. Each command is
+// answered, when it has been carried out, with K and the simulation's clock.
+//
+//   To radiosim
+//     W bytes      the PC writes these to the serial port: they reach the
+//                  radio cut into USB packets of 64 bytes, as the host sends
+//                  them. No time passes.
+//     T ms         (4 bytes) the radio's main loop runs this many milliseconds
+//     A text       another station transmits "FROM>TO,DIGI:info" (one
+//                  digipeater at most) and the radio hears it: about a second
+//                  and a half, during which the channel is busy
+//     S key=value  busy=0|1, mode=FM|DMR, call=..., reading=0|1 (the PC
+//                  collects what the radio sends), kiss=0|1 (the USB KISS
+//                  setting), freq=Hz, rxonly=0|1, menu=0|1 (a screen with
+//                  unfinished work is open: SELECT is refused), vfo=0|1,
+//                  knob=zone,channel (the radio's own knob or zone list moves
+//                  it there), loc=lat,lon in degrees, or loc= for none,
+//                  signal=channel (that channel has a signal on it and a scan
+//                  stops there; 0 for none), scankey=0|1 (a scan ended or
+//                  started with the radio's own keys), vfoscan=0|1|2 (one of
+//                  the VFO's scans: none, moving, stopped on a signal),
+//                  wide=0|1 (the width set on the radio: 12.5 or 25kHz). The
+//                  zones and channels are the stand-in codeplug at the top of
+//                  test_aprs.c; its scan goes to the zone's next channel
+//                  every 60ms
+//     Q            the end
+//
+//   From radiosim
+//     R bytes      what the radio sent over USB, as the PC received it
+//     O frame      a frame the radio transmitted, decoded from the tone of
+//                  each bit the firmware set: addresses to information field,
+//                  checksum checked and taken off
+//     E text       something went wrong inside the simulated radio
+//     K ms         (4 bytes) the command is done; the clock now
+//
+// Everything the PC test would print goes to stderr.
+
+#include <unistd.h>
+
+static int rsOut = -1;
+static int rsFailuresSeen = 0;
+
+static void rsWrite(const void *data, size_t len)
+{
+	const uint8_t *p = (const uint8_t *) data;
+
+	while (len > 0)
+	{
+		ssize_t n = write(rsOut, p, len);
+
+		if (n <= 0)
+		{
+			exit(2);
+		}
+		p += n;
+		len -= (size_t) n;
+	}
+}
+
+static void rsSend(char type, const void *data, int len)
+{
+	uint8_t head[3] = { (uint8_t) type, (uint8_t)(len & 0xFF), (uint8_t)((len >> 8) & 0xFF) };
+
+	rsWrite(head, 3);
+	if (len > 0)
+	{
+		rsWrite(data, (size_t) len);
+	}
+}
+
+static bool rsRead(uint8_t *buf, size_t len)
+{
+	while (len > 0)
+	{
+		ssize_t n = read(0, buf, len);
+
+		if (n <= 0)
+		{
+			return false;
+		}
+		buf += n;
+		len -= (size_t) n;
+	}
+	return true;
+}
+
+// What the PC has received goes to the driver, and the buffer starts again.
+static void rsFlushUsb(void)
+{
+	int from = 0;
+
+	while (from < simPcInLen)
+	{
+		int n = (((simPcInLen - from) > 60000) ? 60000 : (simPcInLen - from));
+
+		rsSend('R', &simPcIn[from], n);
+		from += n;
+	}
+	simPcInLen = 0;
+}
+
+// The frame in the tones of a transmission: NRZI (no change is a one), bit
+// stuffing, flags, and the checksum, undone as a receiver would.
+static void rsReportTransmission(void)
+{
+	uint8_t bits[8192];
+	int nbits = 0;
+	int ones = 0;
+	bool level = false; // the encoder starts from this
+	bool found = false;
+
+	for (int i = 0; i < simTxLogLen; i++)
+	{
+		bool tone = (simTxLog[i] != 0);
+		int b = ((tone == level) ? 1 : 0);
+
+		level = tone;
+
+		if (b)
+		{
+			ones++;
+			if (ones == 6)
+			{
+				continue; // a flag or an abort: the next bit says which
+			}
+			if (ones > 6)
+			{
+				nbits = 0; // abort
+				continue;
+			}
+			bits[nbits++] = 1;
+		}
+		else
+		{
+			if (ones == 5)
+			{
+				ones = 0; // stuffed
+				continue;
+			}
+			if (ones == 6)
+			{
+				// A flag. Its 0 and first five 1s were taken as data.
+				int frameBits = (nbits - 6);
+
+				if ((frameBits >= (18 * 8)) && ((frameBits % 8) == 0))
+				{
+					uint8_t frame[1024];
+					int len = (frameBits / 8);
+					uint16_t crc = 0xFFFF;
+
+					for (int j = 0; j < len; j++)
+					{
+						frame[j] = 0;
+						for (int k = 0; k < 8; k++)
+						{
+							frame[j] |= (uint8_t)(bits[(j * 8) + k] << k);
+						}
+						crc ^= frame[j];
+						for (int k = 0; k < 8; k++)
+						{
+							crc = ((crc & 1) ? ((crc >> 1) ^ 0x8408) : (crc >> 1));
+						}
+					}
+
+					if (crc == 0xF0B8) // the residue of an intact frame and its checksum
+					{
+						rsSend('O', frame, (len - 2));
+						found = true;
+					}
+				}
+				nbits = 0;
+				ones = 0;
+				continue;
+			}
+			ones = 0;
+			bits[nbits++] = 0;
+		}
+
+		if (nbits >= (int) sizeof(bits))
+		{
+			nbits = 0;
+		}
+	}
+
+	if (found == false)
+	{
+		static const char why[] = "the radio transmitted something no receiver could decode";
+
+		rsSend('E', why, (int) strlen(why));
+	}
+	simTxLogLen = 0;
+}
+
+static bool rsWasSending = false;
+
+static void rsPass(void)
+{
+	simPass(false);
+
+	if (simTim6Running)
+	{
+		rsWasSending = true;
+	}
+	else if (rsWasSending)
+	{
+		rsWasSending = false;
+		rsReportTransmission();
+		audioLen = 0; // the transmitter records into the same buffer
+	}
+}
+
+static void rsSet(const char *kv)
+{
+	const char *v = strchr(kv, '=');
+
+	if (v == NULL)
+	{
+		return;
+	}
+	v++;
+
+	if (strncmp(kv, "busy=", 5) == 0)
+	{
+		simChannelBusy = (*v == '1');
+	}
+	else if (strncmp(kv, "mode=", 5) == 0)
+	{
+		simMode = ((strcmp(v, "DMR") == 0) ? RADIO_MODE_DIGITAL : RADIO_MODE_ANALOG);
+	}
+	else if (strncmp(kv, "call=", 5) == 0)
+	{
+		static char call[16];
+
+		snprintf(call, sizeof(call), "%s", v);
+		simOwnCall = call;
+	}
+	else if (strncmp(kv, "reading=", 8) == 0)
+	{
+		simPcReading = (*v == '1');
+	}
+	else if (strncmp(kv, "kiss=", 5) == 0)
+	{
+		if (*v == '1')
+		{
+			nonVolatileSettings.bitfieldOptions |= BIT_USB_KISS;
+		}
+		else
+		{
+			nonVolatileSettings.bitfieldOptions &= ~BIT_USB_KISS;
+		}
+	}
+	else if (strncmp(kv, "freq=", 5) == 0)
+	{
+		simChannel.rxFreq = (uint32_t)(strtoul(v, NULL, 10) / 10U);
+		simChannel.txFreq = simChannel.rxFreq;
+	}
+	else if (strncmp(kv, "rxonly=", 7) == 0)
+	{
+		simChannelRxOnly = (*v == '1');
+	}
+	else if (strncmp(kv, "menu=", 5) == 0)
+	{
+		simMenuOpen = (*v == '1');
+	}
+	else if (strncmp(kv, "vfo=", 4) == 0)
+	{
+		simInVfo = (*v == '1');
+	}
+	else if (strncmp(kv, "knob=", 5) == 0)
+	{
+		// Where the radio's own controls put it: as SELECT would, without the PC.
+		int zone = 0;
+		int channel = 0;
+		bool menu = simMenuOpen;
+
+		sscanf(v, "%d,%d", &zone, &channel);
+		simMenuOpen = false;
+		if (kissRadioSelect(zone, channel) == NULL)
+		{
+			simSelects--;
+		}
+		simMenuOpen = menu;
+	}
+	else if (strncmp(kv, "signal=", 7) == 0)
+	{
+		// The channel that has a signal on it, 0 for none: a scan stops there.
+		simScanSignalOn = atoi(v);
+	}
+	else if (strncmp(kv, "scankey=", 8) == 0)
+	{
+		// The person at the radio starts a scan (1) or ends it (0) with its keys.
+		bool menu = simMenuOpen;
+
+		simMenuOpen = false;
+		kissRadioScan((*v == '1') ? KISS_SCAN_ASK_START : KISS_SCAN_ASK_STOP);
+		simMenuOpen = menu;
+	}
+	else if (strncmp(kv, "vfoscan=", 8) == 0)
+	{
+		// One of the VFO's scans: 0 none, 1 moving, 2 stopped on a signal.
+		simScanIsVfo = (*v != '0');
+		simInVfo = (simInVfo || simScanIsVfo);
+		simScanSet(atoi(v));
+	}
+	else if (strncmp(kv, "wide=", 5) == 0)
+	{
+		// The width set on the radio, on the channel it is on: 1 for 25kHz.
+		simWide = (*v == '1');
+	}
+	else if (strncmp(kv, "squelch=", 8) == 0)
+	{
+		// The squelch set with the radio's keys, on the channel it is on: 1 to 21.
+		simSquelch = atoi(v);
+	}
+	else if (strncmp(kv, "monitor=", 8) == 0)
+	{
+		// The radio's monitor button is held (1) or let go (0).
+		simMonitoring = (*v == '1');
+	}
+	else if (strncmp(kv, "typing=", 7) == 0)
+	{
+		// Digits are half typed on the radio (1), or not (0).
+		simTyping = (*v == '1');
+	}
+	else if (strncmp(kv, "nodmr=", 6) == 0)
+	{
+		// The radio was flashed for FM only (1).
+		simNoDmr = (*v == '1');
+	}
+	else if (strncmp(kv, "rssi=", 5) == 0)
+	{
+		simRssiDbm = atoi(v);
+	}
+	else if (strncmp(kv, "power=", 6) == 0)
+	{
+		simPowerMw = atoi(v);
+	}
+	else if (strncmp(kv, "ptt=", 4) == 0)
+	{
+		// The person at the radio presses or lets go of the microphone's button.
+		LedWrite(LED_RED, ((*v == '1') ? 1 : 0));
+		trxTransmissionEnabled = (*v == '1');
+		trxIsTransmitting = (*v == '1');
+	}
+	else if (strncmp(kv, "loc=", 4) == 0)
+	{
+		double lat;
+		double lon;
+
+		if (sscanf(v, "%lf,%lf", &lat, &lon) == 2)
+		{
+			nonVolatileSettings.locationLat = doubleToFixed32(lat);
+			nonVolatileSettings.locationLon = doubleToFixed32(lon);
+		}
+		else
+		{
+			nonVolatileSettings.locationLat = SETTINGS_UNITIALISED_LOCATION_LAT;
+		}
+	}
+}
+
+// "FROM>TO,DIGI:info", heard by the radio.
+static void rsAir(char *text)
+{
+	char *gt = strchr(text, '>');
+	char *colon = strchr(text, ':');
+	char *comma;
+
+	if ((gt == NULL) || (colon == NULL) || (colon < gt))
+	{
+		static const char why[] = "A: expected FROM>TO,DIGI:info";
+
+		rsSend('E', why, (int) strlen(why));
+		return;
+	}
+	*gt = 0;
+	*colon = 0;
+	comma = strchr(gt + 1, ',');
+	if (comma != NULL)
+	{
+		*comma = 0;
+	}
+
+	// A radio that is transmitting hears nothing: let its packet finish first.
+	for (int i = 0; (i < 10000) && (simTim6Running || (aprsTxProgress != APRS_TX_IDLE)); i++)
+	{
+		rsPass();
+	}
+
+	audioLen = 0;
+	modPacket(text, (gt + 1), ((comma != NULL) ? (comma + 1) : NULL), (colon + 1));
+	simChannelBusy = true; // the squelch is open while it is on the air
+	playAll();
+	simChannelBusy = false;
+	audioLen = 0;
+}
+
+int main(void)
+{
+	// The protocol keeps the real stdout; anything printed goes to stderr.
+	rsOut = dup(1);
+	dup2(2, 1);
+
+	memset(simEeprom, 0xFF, sizeof(simEeprom));
+
+	// Receive as section 11 of the PC test does: the audio on the ADC pin.
+	resetRouteChoice();
+	simAdcFeed = FEED_AUDIO;
+	simCodecFeed = FEED_SILENT;
+	simRegE0 = 0x09;
+
+	// The PC has opened the port.
+	hUsbDeviceFS.ep_out[0].maxpacket = 64;
+	hUsbDeviceFS.pClassData = &simCdc;
+	USBD_Interface_fops_FS.Init();
+	for (int i = 0; i < 100; i++) { simPass(false); }
+	simPcInLen = 0;
+
+	for (;;)
+	{
+		uint8_t head[3];
+		static uint8_t data[65536];
+		int len;
+
+		if (rsRead(head, 3) == false)
+		{
+			return 0;
+		}
+		len = (head[1] | (head[2] << 8));
+		if ((len > 0) && (rsRead(data, (size_t) len) == false))
+		{
+			return 0;
+		}
+		data[len] = 0;
+
+		switch (head[0])
+		{
+			case 'W':
+				usbFromPc(data, len, 64, false);
+				break;
+
+			case 'T':
+				{
+					uint32_t ms = (uint32_t) data[0] | ((uint32_t) data[1] << 8) | ((uint32_t) data[2] << 16) | ((uint32_t) data[3] << 24);
+
+					for (uint32_t i = 0; i < ms; i++)
+					{
+						rsPass();
+					}
+				}
+				break;
+
+			case 'A':
+				rsAir((char *) data);
+				break;
+
+			case 'S':
+				rsSet((const char *) data);
+				break;
+
+			case 'Q':
+				{
+					uint8_t now[4] = { (uint8_t) simMillis, (uint8_t)(simMillis >> 8), (uint8_t)(simMillis >> 16), (uint8_t)(simMillis >> 24) };
+
+					rsSend('K', now, 4);
+				}
+				return 0;
+
+			default:
+				{
+					static const char why[] = "unknown command";
+
+					rsSend('E', why, (int) strlen(why));
+				}
+				break;
+		}
+
+		rsFlushUsb();
+
+		if (failures != rsFailuresSeen)
+		{
+			char why[80];
+
+			snprintf(why, sizeof(why), "%d check(s) failed inside the simulated radio: see stderr", (failures - rsFailuresSeen));
+			rsFailuresSeen = failures;
+			rsSend('E', why, (int) strlen(why));
+		}
+
+		{
+			uint8_t now[4] = { (uint8_t) simMillis, (uint8_t)(simMillis >> 8), (uint8_t)(simMillis >> 16), (uint8_t)(simMillis >> 24) };
+
+			rsSend('K', now, 4);
+		}
+	}
+}

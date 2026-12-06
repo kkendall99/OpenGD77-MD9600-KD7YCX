@@ -64,6 +64,7 @@
 // ---------------------------------------------------------------------------
 #include <math.h>
 #include "functions/aprsDecode.h"
+#include "functions/aprsKiss.h"
 #include "functions/fmAudioTap.h"
 // (MD-9600 port) the capture lives in functions/fmAudioTap.c here, not fiveToneDecode.c
 #include "functions/ticks.h"
@@ -1329,6 +1330,7 @@ void aprsDecodeTick(bool hasSignal)
 		int len = aprsPendingLen;
 
 		aprsPublish(aprsPending, len);
+		aprsKissOfferDecoded(aprsPending, len); // to the PC, while the USB link is on
 		aprsPendingLen = 0;
 		fmAudioTapNoteDecode(); // whichever audio route carried this one is the one that works
 

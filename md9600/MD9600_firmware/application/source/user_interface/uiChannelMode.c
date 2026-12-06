@@ -888,16 +888,7 @@ static void handleEvent(uiEvent_t *ev)
 #endif
 			)
 			{
-				// There is two channels available in the Zone, just stop scanning
-				if (uiDataGlobal.Scan.nuisanceDeleteIndex == (uiDataGlobal.Scan.availableChannelsCount - 2))
-				{
-					uiDataGlobal.Scan.lastIteration = true;
-				}
-
-				uiDataGlobal.Scan.nuisanceDelete[uiDataGlobal.Scan.nuisanceDeleteIndex] = uiDataGlobal.currentSelectedChannelNumber;
-				uiDataGlobal.Scan.nuisanceDeleteIndex = (uiDataGlobal.Scan.nuisanceDeleteIndex + 1) % MAX_ZONE_SCAN_NUISANCE_CHANNELS;
-				uiDataGlobal.Scan.timer.timeout = SCAN_SKIP_CHANNEL_INTERVAL;	//force scan to continue;
-				uiDataGlobal.Scan.state = SCAN_STATE_SCANNING;
+				uiChannelModeScanMoveOn(true); // the same as the PC's Nuisance button (KD7YCX)
 				keyboardReset();
 				return;
 			}
@@ -2663,6 +2654,64 @@ void uiChannelModeStopScanning(void)
 bool uiChannelModeIsScanning(void)
 {
 	return uiDataGlobal.Scan.active;
+}
+
+// A channel number half typed on the keypad ("Goto 12"), for the USB link: the
+// PC does not move the radio from under it (aprsKissRadio.c). (KD7YCX)
+bool uiChannelModeIsEnteringNumber(void)
+{
+	return (directChannelNumber > 0);
+}
+
+// The scan as the keys work it, for the USB link as well (aprsKissRadio.c): the
+// Scan, Nuisance and Continue buttons of the OpenGD77 Companion. (KD7YCX)
+
+// Starts a scan of the current zone, as Up held does. False when the zone cannot
+// be scanned: that takes two channels that are not marked to be skipped.
+bool uiChannelModeScanStart(void)
+{
+	if (uiDataGlobal.Scan.active == false)
+	{
+		scanStart(false);
+	}
+
+	return uiDataGlobal.Scan.active;
+}
+
+// Ends the scan as a key does, and stays on the channel the scan is on.
+void uiChannelModeScanStop(void)
+{
+	if (uiDataGlobal.Scan.active)
+	{
+		scanStop(true);
+	}
+}
+
+// Moves the scan on from the channel it has stopped on. With nuisance, that
+// channel is left out of the scan until the scan is started again, as the Right
+// key does; without, it stays in. False unless the scan is stopped on a channel.
+bool uiChannelModeScanMoveOn(bool nuisance)
+{
+	if ((uiDataGlobal.Scan.active == false) || (uiDataGlobal.Scan.state != SCAN_STATE_PAUSED))
+	{
+		return false;
+	}
+
+	if (nuisance)
+	{
+		// There is two channels available in the Zone, just stop scanning
+		if (uiDataGlobal.Scan.nuisanceDeleteIndex == (uiDataGlobal.Scan.availableChannelsCount - 2))
+		{
+			uiDataGlobal.Scan.lastIteration = true;
+		}
+
+		uiDataGlobal.Scan.nuisanceDelete[uiDataGlobal.Scan.nuisanceDeleteIndex] = uiDataGlobal.currentSelectedChannelNumber;
+		uiDataGlobal.Scan.nuisanceDeleteIndex = (uiDataGlobal.Scan.nuisanceDeleteIndex + 1) % MAX_ZONE_SCAN_NUISANCE_CHANNELS;
+	}
+
+	uiDataGlobal.Scan.timer.timeout = SCAN_SKIP_CHANNEL_INTERVAL;	//force scan to continue;
+	uiDataGlobal.Scan.state = SCAN_STATE_SCANNING;
+	return true;
 }
 
 void uiChannelModeColdStart(void)

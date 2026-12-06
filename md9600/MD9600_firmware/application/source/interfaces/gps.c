@@ -33,6 +33,7 @@
 #include "usb/usb_com.h"
 #if defined(PLATFORM_MD9600)
 #include "interfaces/remoteHead.h"
+#include "functions/aprsKiss.h"
 #endif
 
 #if defined(HAS_GPS)
@@ -786,7 +787,7 @@ void gpsTick(void)
 
 			if (gpsLine[0] == '$')
 			{
-				if (nonVolatileSettings.gps >= GPS_MODE_ON_NMEA)
+				if ((nonVolatileSettings.gps >= GPS_MODE_ON_NMEA) && (aprsKissLinkIsOn() == false)) // (MD-9600 port) not between KISS frames
 				{
 					USB_DEBUG_printf("%s\r\n", gpsLine);// Note. NMEA protocol requires CR LF
 

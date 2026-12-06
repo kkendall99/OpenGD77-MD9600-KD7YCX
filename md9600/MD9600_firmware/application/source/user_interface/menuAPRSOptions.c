@@ -137,8 +137,14 @@ enum
 	OPTIONS_MENU_APRS_TURN_ANGLE,
 	OPTIONS_MENU_APRS_TURN_SLOPE,
 	OPTIONS_MENU_APRS_TURN_TIME,
+	OPTIONS_MENU_APRS_USB_KISS, // (MD-9600 port) last, so that no existing row or quick key moves
 	NUM_APRS_MENU_ITEMS
 };
+
+// (MD-9600 port) The USB KISS setting while the screen is open: APRS packets over
+// the USB cable for any KISS program, not only the companion. Saved with the rest
+// on Ent, forgotten on Back, as the beaconing settings are.
+static bool usbKissCopy = false;
 
 static uint8_t getIncValue(uiEvent_t *ev, uint8_t value, uint8_t mStep, uint8_t max)
 {
@@ -167,6 +173,7 @@ menuStatus_t menuAPRSOptions(uiEvent_t *ev, bool isFirstRun)
 		{
 			// Store original APRS settings, used on cancel event.
 			aprsBeaconingGetSettings(&aprsSettingsCopy);
+			usbKissCopy = settingsIsOptionBitSet(BIT_USB_KISS);
 		}
 
 		voicePromptsInit();
@@ -201,6 +208,7 @@ static void updateScreen(bool isFirstRun)
 	char rightSideVar[SCREEN_LINE_BUFFER_SIZE];
 	voicePrompt_t rightSideUnitsPrompt;
 	const char *rightSideUnitsStr;
+	bool leftSideIsLiteral; // not in the language table, so the voice prompt spells it
 
 	displayClearBuf();
 	bool settingOption = uiQuickKeysShowChoices(buf, SCREEN_LINE_BUFFER_SIZE, currentLanguage->aprs_options);
@@ -225,6 +233,7 @@ static void updateScreen(bool isFirstRun)
 			rightSideVar[0] = 0;
 			rightSideUnitsPrompt = PROMPT_SILENCE; // use PROMPT_SILENCE as flag that the unit has not been set
 			rightSideUnitsStr = NULL;
+			leftSideIsLiteral = false;
 
 			switch (mNum)
 			{
@@ -339,6 +348,12 @@ static void updateScreen(bool isFirstRun)
 					rightSideUnitsPrompt = PROMPT_SECONDS;
 					rightSideUnitsStr = "s";
 					break;
+
+				case OPTIONS_MENU_APRS_USB_KISS:
+					leftSide = "USB KISS";
+					leftSideIsLiteral = true;
+					rightSideConst = (usbKissCopy ? currentLanguage->on : currentLanguage->off);
+					break;
 			}
 
 			snprintf(buf, SCREEN_LINE_BUFFER_SIZE, "%s:%s", leftSide, (rightSideVar[0] ? rightSideVar : (rightSideConst ? rightSideConst : "")));
@@ -354,7 +369,14 @@ static void updateScreen(bool isFirstRun)
 
 				if (!wasPlaying || (menuDataGlobal.newOptionSelected || (menuDataGlobal.menuOptionsTimeout > 0)))
 				{
-					voicePromptsAppendLanguageString(leftSide);
+					if (leftSideIsLiteral)
+					{
+						voicePromptsAppendString(leftSide);
+					}
+					else
+					{
+						voicePromptsAppendLanguageString(leftSide);
+					}
 				}
 
 				if ((rightSideVar[0] != 0) || ((rightSideVar[0] == 0) && (rightSideConst == NULL)))
@@ -574,6 +596,10 @@ static void handleEvent(uiEvent_t *ev)
 				case OPTIONS_MENU_APRS_TURN_TIME:
 					aprsSettingsCopy.smart.turnTime = getIncValue(ev, aprsSettingsCopy.smart.turnTime, 10, APRS_SMART_BEACON_TURN_TIME_MAX);
 					break;
+
+				case OPTIONS_MENU_APRS_USB_KISS:
+					usbKissCopy = true;
+					break;
 			}
 		}
 		else if (KEYCHECK_PRESS(ev->keys, KEY_LEFT)
@@ -653,6 +679,10 @@ static void handleEvent(uiEvent_t *ev)
 				case OPTIONS_MENU_APRS_TURN_TIME:
 					aprsSettingsCopy.smart.turnTime = getDecValue(ev, aprsSettingsCopy.smart.turnTime, 10, APRS_SMART_BEACON_TURN_TIME_MIN);
 					break;
+
+				case OPTIONS_MENU_APRS_USB_KISS:
+					usbKissCopy = false;
+					break;
 			}
 		}
 		else if ((ev->keys.event & KEY_MOD_PRESS) && (menuDataGlobal.menuOptionsTimeout > 0))
@@ -679,6 +709,7 @@ static void handleEvent(uiEvent_t *ev)
 static void applySettings(void)
 {
 	aprsBeaconingSetSettings(&aprsSettingsCopy);
+	settingsSetOptionBit(BIT_USB_KISS, usbKissCopy);
 	settingsSaveIfNeeded(true);
 }
 

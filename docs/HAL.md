@@ -669,6 +669,10 @@ Screen text comes from `currentLanguage->…`, a struct of fixed-length strings 
 - `tick_com_request()` in `application/source/usb/usb_com.c` handles the CPS protocol. Commands are single letters: `R` read, `W`/`X` write, `C` command, `D` debug.
 - Read areas: 1 = SPI flash, 2 = "EEPROM", 5 = processor flash, 6 = **display buffer** (a screenshot), 7 = audio buffer, 9 = radio info, 10 = flash security registers (factory calibration).
 - `USB_DEBUG_printf()` exists for debug text over the same port.
+- `CDC_Receive_FS()` (`USB_DEVICE/App/usbd_cdc_if.c`) runs in interrupt context, one USB packet of up to 64 bytes at a time. It routes each packet: hotspot mode first, then a CPS request part-way in, then the APRS link (`aprsKissUsbReceive()`, a packet starting with `C0` or continuing a KISS frame), then the CPS. *Checked in the PC test only.*
+- `CDC_Transmit_FS()` copies the bytes and returns at once, or `USBD_BUSY` while the PC has not collected the previous transfer, for ever if no program has the port open. Never wait on it. It now returns `USBD_FAIL` when the class data is not there yet, where it would have dereferenced a null pointer.
+- During a session with the OpenGD77 Companion (it has said `HELLO`) the radio sends without being asked: a `STAT` line with its two lights (`LedRead()`), its signal in dBm (`trxGetRSSIdBm()`) and its power setting, up to ten times a second. Never otherwise, and not for a second after a CPS request. *Checked in the PC test only.*
+- The driver-dependent device name: the OpenGD77 driver installed by the CPS makes Windows show the port as "OpenGD77 (COMn)", the same for every OpenGD77 radio. The radio's own USB product name is "OpenMD9600 Transceiver". The baud rate, parity and DTR the PC sets are ignored (`CDC_Control_FS()` does nothing with them).
 
 Reading the display buffer and writing the audio buffer over USB are useful hooks for testing without a debugger.
 

@@ -2,6 +2,31 @@
 
 Each version says what it is built on, so that a version number alone identifies the whole lineage.
 
+## v1.2 (December 2026)
+
+Built on OpenGD77 release 20240908, with features from TA8BMO Special Edition v1.2. Made for the [OpenGD77 Companion](https://github.com/kkendall99/OpenGD77-Companion), a Windows program published the same day.
+
+Used during development on one MD-9600, hardware revision V5, with the OpenGD77 Companion (5 and 6 December 2026): the program finds the radio and connects, and the stations and messages heard, the channel, its width and the signal meter reach it. What the program asks of the radio, changing channel, the scan, and setting the mode, the power, the squelch and a frequency, passes the PC test, which runs the radio's own code; using it on a radio has not been reported yet. Nor has USB KISS with another APRS program. Images for V1, V2 and V4 are built from the same source and not yet flashed by anyone.
+
+**Added**
+
+- **APRS over the USB cable.** The radio passes every APRS packet it decodes to a program on the computer and transmits the packets the program sends, as a KISS modem. For the new [OpenGD77 Companion](https://github.com/kkendall99/OpenGD77-Companion) for Windows, which finds the radio by itself and needs nothing set on it, and for other APRS programs
+- **The OpenGD77 Companion can change the radio's channel.** It lists the radio's zones and channels and puts the radio on the one picked, as the zone list and the knob would. The radio says no while a menu is open on it, while a number is being typed on it, while it transmits and while it sends a packet from the computer; nothing half done on the radio is thrown away
+- The radio tells the OpenGD77 Companion which zone and channel it is on, the channel's name and its own location, so that the program can show distances
+- **The radio tells the OpenGD77 Companion what its two lights show, how strong the signal is and what power it is set to**, several times a second. The program (version 1.4) draws the radio's display from it: a green light while the radio receives, a red one while it transmits, a signal meter, and the power while transmitting. The power shown is the radio's setting; the radio cannot measure what it puts out. Nothing changes on the radio's own screen
+- **The OpenGD77 Companion can work the radio's scan.** Its Scan key starts and stops the scan of the zone the radio is on. When the scan has stopped on a channel, Nuisance leaves that channel out until the scan is started again, and Continue goes on with the channel kept in. The radio tells the program whether it is scanning, also when the scan was started on the radio, and where the scan is four times a second. The radio's own keys work the scan as before
+- The radio tells the OpenGD77 Companion whether an FM channel is 25 or 12.5 kHz wide, so that the program (version 1.5) shows FM or FMN as the radio's own screen does. Version 1.4 said FM for both
+- **The OpenGD77 Companion can set the radio by hand.** From the program (version 1.6): the mode of the channel the radio is on (FM, FMN or DMR), its power, its squelch, and a frequency typed on the computer, which the radio tunes its VFO to. Each is what the radio's own keys do. The channels stored in the radio are not changed. The radio says no while a menu is open or a number is being typed on it, while it transmits, while it scans (a frequency typed on the computer ends the scan instead) and while the monitor button is held
+- The radio tells the OpenGD77 Companion the squelch in force on an FM channel
+- Options > APRS options, last row, **USB KISS**: On lets other APRS programs use the radio. Off by default; the OpenGD77 Companion does not need it
+- User Manual: a new topic, USB to a PC. 23 topics in all
+
+**Changed**
+
+- The APRS diagnostics page shows the USB link (`USB` and its state, then the packets sent to the computer) where it showed the count of frame markers
+- A beacon or message too long for the transmitter is refused with "too long" instead of going out cut short. None of the radio's own packets are that long; the check is for packets from a computer
+- GPS lines (GPS set to NMEA) are not sent over USB while the APRS link is on
+
 ## v1.1 (December 2026)
 
 Built on OpenGD77 release 20240908, with features from TA8BMO Special Edition v1.2.

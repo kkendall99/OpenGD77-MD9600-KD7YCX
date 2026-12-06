@@ -25,6 +25,7 @@
 /* USER CODE BEGIN INCLUDE */
 #include "usb/usb_com.h"
 #include "functions/hotspot.h"
+#include "functions/aprsKiss.h"
 #if defined(HAS_GPS)
 #include "user_interface/uiGlobals.h"
 #include "interfaces/gps.h"
@@ -328,6 +329,13 @@ static int8_t CDC_Receive_FS(uint8_t* Buf, uint32_t *Len)
 				}
 			}
 		}
+		else if ((s_receivingBufferOffset == 0) && aprsKissUsbReceive(Buf, (uint32_t) recvSize))
+		{
+			// (MD-9600 port) A KISS frame, or the next part of one: the APRS link
+			// over USB (aprsKiss.c). Tested before a waiting CPS request is
+			// answered '-', because a frame longer than one USB packet carries
+			// on in packets that can start with any byte.
+		}
 		else
 		{
 			if (com_request == 0)
@@ -506,6 +514,11 @@ uint8_t CDC_Transmit_FS(uint8_t* Buf, uint16_t Len)
   USBD_CDC_HandleTypeDef *hcdc = (USBD_CDC_HandleTypeDef*)hUsbDeviceFS.pClassData;
 
   uint32_t maxLen = SAFE_MIN(Len, sizeof(UserTxBufferFS));
+
+  if (hcdc == NULL) // (MD-9600 port) not set up by the PC yet, or the cable is out
+  {
+	  return USBD_FAIL;
+  }
 
   if (hcdc->TxState != 0){
 	  return USBD_BUSY;

@@ -285,12 +285,18 @@ static bool aprsBeaconingLocationIsValid(aprsBeaconingLocation_t *location);
 static bool gpsFixIsValid(void);
 static void enqueueCharNrzi(AX25Encoder_t *encoderData, uint8_t data, bool useBitStuffing);
 
+// (MD-9600 port) Set when enqueueBit() had to drop a bit. A frame from the PC
+// can be longer than anything the radio composes itself; it is refused when this
+// is set, before the radio is keyed, rather than sent cut short.
+static bool encoderOverflow = false;
+
 static void enqueueBit(AX25Encoder_t *encoderData, bool data)
 {
 	// Never past the end of the buffer. Nothing the radio sends comes near it, but
 	// a frame cut short is better than memory after the buffer overwritten.
 	if (encoderData->packetBufferBitPosition >= (AX25_PACKET_BUFFER_SIZE * 8U))
 	{
+		encoderOverflow = true;
 		return;
 	}
 
@@ -883,9 +889,106 @@ static void aprsLoadMessageConfig(void)
 	config->paths[1].SSID = 1;
 }
 
+// Why the radio must not transmit right now, or NULL. These are the checks every
+// transmission that is not a beacon makes: one composed on the radio and one
+// handed over by the PC alike.
+static const char *aprsTxChecks(void)
+{
+	if (aprsRadioIsBusy())
+	{
+		return "radio busy";
+	}
+
+	if (trxGetMode() != RADIO_MODE_ANALOG)
+	{
+		return "FM only";
+	}
+
+	if (uiDataGlobal.Scan.active)
+	{
+		return "scanning";
+	}
+
+	if ((currentChannelData->txFreq == 0) || (codeplugChannelGetFlag(currentChannelData, CHANNEL_FLAG_RX_ONLY) != 0))
+	{
+		return "RX only";
+	}
+
+	if ((nonVolatileSettings.txFreqLimited != BAND_LIMITS_NONE) &&
+			(trxCheckFrequencyInAmateurBand(currentChannelData->txFreq) == false) &&
+			(codeplugChannelGetFlag(currentChannelData, CHANNEL_FLAG_OUT_OF_BAND) == 0))
+	{
+		return "out of band";
+	}
+
+	return NULL;
+}
+
+bool aprsRadioIsBusy(void)
+{
+	return ((aprsTxProgress != APRS_TX_IDLE) || trxTransmissionEnabled || trxIsTransmitting);
+}
+
+// What the beacon and aprsSendInfoField() wait for before keying: the green LED
+// (squelch open) or the receive audio amplifier on.
+bool aprsChannelIsBusy(void)
+{
+	return (LedRead(LED_GREEN) || ((getAudioAmpStatus() & AUDIO_AMP_MODE_RF) != 0));
+}
+
+const char *aprsSendCheck(void)
+{
+	return aprsTxChecks();
+}
+
+// The encoder, empty, with the preamble in it and the checksum started.
+static void aprsEncoderBegin(void)
+{
+	encoderData.bitStuffingCounter = 0;
+	encoderData.currentBitNRZI = false;
+	memset(encoderData.packetBuffer, 0, AX25_PACKET_BUFFER_SIZE);
+	encoderData.packetBufferBitPosition = 0;
+	encoderOverflow = false;
+
+	enqueueFlagOfLength(&encoderData, APRS_PREAMBLE_FLAGS);
+	encoderData.crc = 0xFFFF; // only covers the data, so start it after the flags
+}
+
+// The checksum and the closing flags. False when the frame did not fit.
+static bool aprsEncoderEnd(void)
+{
+	enqueueCRC(&encoderData);
+	enqueueFlagOfLength(&encoderData, 3U);
+
+	return (encoderOverflow == false);
+}
+
+// Keys the radio and starts the bit stream already in the encoder. The caller
+// has checked that it may, and that the channel is clear.
+static void aprsKeyAndStart(void)
+{
+	// Hand the codec back before keying. The receive decoders hold it while the
+	// squelch is open; waiting for their own tick to notice is too late, because
+	// the settling delay below runs first and blocks this task. (The capture is
+	// in fmAudioTap.c on this radio, not in fiveToneDecode.c.)
+	fmAudioTapRelease();
+
+	LedWrite(LED_GREEN, 0);
+	LedWrite(LED_RED, 1);
+	HRC6000ClearIsWakingState();
+	trxSetTX(); // sets trxTransmissionEnabled, and on this radio trxIsTransmitting, itself
+
+	uint32_t m = ticksGetMillis();
+	while ((ticksGetMillis() - m) < APRS_XMIT_TX_DELAY)
+	{
+		vTaskDelay((1 / portTICK_PERIOD_MS));
+	}
+
+	aprsStartBitStream();
+}
+
 bool aprsSendInfoField(const char *info)
 {
-	uint32_t m;
 	uint32_t waitingForXmit;
 
 	aprsSendRefusal = NULL;
@@ -896,35 +999,9 @@ bool aprsSendInfoField(const char *info)
 		return false;
 	}
 
-	if ((aprsTxProgress != APRS_TX_IDLE) || trxTransmissionEnabled || trxIsTransmitting)
+	aprsSendRefusal = aprsTxChecks();
+	if (aprsSendRefusal != NULL)
 	{
-		aprsSendRefusal = "radio busy";
-		return false;
-	}
-
-	if (trxGetMode() != RADIO_MODE_ANALOG)
-	{
-		aprsSendRefusal = "FM only";
-		return false;
-	}
-
-	if (uiDataGlobal.Scan.active)
-	{
-		aprsSendRefusal = "scanning";
-		return false;
-	}
-
-	if ((currentChannelData->txFreq == 0) || (codeplugChannelGetFlag(currentChannelData, CHANNEL_FLAG_RX_ONLY) != 0))
-	{
-		aprsSendRefusal = "RX only";
-		return false;
-	}
-
-	if ((nonVolatileSettings.txFreqLimited != BAND_LIMITS_NONE) &&
-			(trxCheckFrequencyInAmateurBand(currentChannelData->txFreq) == false) &&
-			(codeplugChannelGetFlag(currentChannelData, CHANNEL_FLAG_OUT_OF_BAND) == 0))
-	{
-		aprsSendRefusal = "out of band";
 		return false;
 	}
 
@@ -940,11 +1017,6 @@ bool aprsSendInfoField(const char *info)
 	aprsLoadMessageConfig();
 	aprsConfig = &aprsBcnData.aprsConfig[APRS_CONFIG_CHANNEL];
 
-	encoderData.bitStuffingCounter = 0;
-	encoderData.currentBitNRZI = false;
-	memset(encoderData.packetBuffer, 0, AX25_PACKET_BUFFER_SIZE);
-	encoderData.packetBufferBitPosition = 0;
-
 	rxPowerSavingSetState(ECOPHASE_POWERSAVE_INACTIVE);
 
 #if defined(HAS_GPS)
@@ -958,7 +1030,7 @@ bool aprsSendInfoField(const char *info)
 	watchdogRun(false);
 
 	waitingForXmit = (APRS_ANTI_COLLISION_MS_MAX / RSSI_NOISE_SAMPLE_PERIOD_PIT);
-	while ((waitingForXmit > 0) && (LedRead(LED_GREEN) || ((getAudioAmpStatus() & AUDIO_AMP_MODE_RF) != 0)))
+	while ((waitingForXmit > 0) && aprsChannelIsBusy())
 	{
 		vTaskDelay((RSSI_NOISE_SAMPLE_PERIOD_PIT / portTICK_PERIOD_MS));
 		waitingForXmit--;
@@ -969,42 +1041,133 @@ bool aprsSendInfoField(const char *info)
 
 	if (waitingForXmit == 0U)
 	{
+		aprsSendRefusal = "chan. busy";
+	}
+	else
+	{
+		// Encoded before keying, so that a frame that does not fit is refused
+		// with nothing keyed.
+		aprsEncoderBegin();
+		enqueueHeader(&encoderData);
+		enqueueString(&encoderData, info);
+		if (aprsEncoderEnd() == false)
+		{
+			aprsSendRefusal = "too long";
+		}
+	}
+
+	if (aprsSendRefusal != NULL)
+	{
 #if defined(HAS_GPS)
 		if (nonVolatileSettings.gps > GPS_MODE_OFF)
 		{
 			gpsDataInputStartStop(true);
 		}
 #endif
+		return false;
+	}
+
+	aprsKeyAndStart();
+	return true;
+}
+
+// (MD-9600 port) A whole AX.25 frame from the PC (aprsKiss.c), in two parts
+// because it may wrap round the end of the queue it waits in. The frame carries
+// its own addresses, so there is no "no own call" here; every other refusal of
+// aprsSendInfoField() applies, and one more: "too long", when it does not fit
+// the encoder. The caller waits for a clear channel without blocking (it can be
+// busy for much longer than the two seconds aprsSendInfoField() allows) and
+// calls this once it is; if it has become busy again, this refuses.
+bool aprsSendRawFrame(const uint8_t *part1, int len1, const uint8_t *part2, int len2)
+{
+	aprsSendRefusal = aprsTxChecks();
+	if (aprsSendRefusal != NULL)
+	{
+		return false;
+	}
+
+	aprsEncoderBegin();
+	for (int i = 0; i < len1; i++)
+	{
+		enqueueCharNrzi(&encoderData, part1[i], true);
+	}
+	for (int i = 0; i < len2; i++)
+	{
+		enqueueCharNrzi(&encoderData, part2[i], true);
+	}
+
+	if (aprsEncoderEnd() == false)
+	{
+		aprsSendRefusal = "too long";
+		return false;
+	}
+
+	if (aprsChannelIsBusy())
+	{
 		aprsSendRefusal = "chan. busy";
 		return false;
 	}
 
-	// Hand the codec back before keying. The receive decoders hold it while the
-	// squelch is open; waiting for their own tick to notice is too late, because
-	// the settling delay below runs first and blocks this task. (The capture is
-	// in fmAudioTap.c on this radio, not in fiveToneDecode.c.)
-	fmAudioTapRelease();
+	rxPowerSavingSetState(ECOPHASE_POWERSAVE_INACTIVE);
 
-	LedWrite(LED_GREEN, 0);
-	LedWrite(LED_RED, 1);
-	HRC6000ClearIsWakingState();
-	trxSetTX(); // sets trxTransmissionEnabled, and on this radio trxIsTransmitting, itself
-
-	m = ticksGetMillis();
-	while ((ticksGetMillis() - m) < APRS_XMIT_TX_DELAY)
+#if defined(HAS_GPS)
+	if (nonVolatileSettings.gps > GPS_MODE_OFF)
 	{
-		vTaskDelay((1 / portTICK_PERIOD_MS));
+		gpsDataInputStartStop(false); // aprsBeaconingTxStateTick() starts it again
 	}
+#endif
 
-	enqueueFlagOfLength(&encoderData, APRS_PREAMBLE_FLAGS);
-	encoderData.crc = 0xFFFF; // only covers the data, so start it after the flags
-	enqueueHeader(&encoderData);
-	enqueueString(&encoderData, info);
-	enqueueCRC(&encoderData);
-	enqueueFlagOfLength(&encoderData, 3U);
-
-	aprsStartBitStream();
+	aprsKeyAndStart();
 	return true;
+}
+
+// (MD-9600 port) The sender aprsSendInfoField() would put in a header right
+// now: the callsign (the radio name up to its first space, six characters at
+// most), the SSID and the path as "WIDE1-1,WIDE2-1". For the PC, so that what it
+// sends carries the same sender as what the radio composes itself.
+void aprsGetSender(char *call, int callSize, uint8_t *ssid, char *path, int pathSize)
+{
+	char name[12];
+	int n = 0;
+	codeplugAPRS_Config_t *config;
+
+	codeplugGetRadioName(name);
+	while ((n < 6) && (n < (callSize - 1)) && (name[n] != 0) && (name[n] != ' '))
+	{
+		call[n] = name[n];
+		n++;
+	}
+	call[n] = 0;
+
+	aprsLoadMessageConfig();
+	config = &aprsBcnData.aprsConfig[APRS_CONFIG_CHANNEL];
+	*ssid = config->senderSSID;
+
+	path[0] = 0;
+	for (int p = 0; p < 2; p++)
+	{
+		char hop[12];
+		int len = 0;
+
+		while ((len < 6) && (config->paths[p].name[len] != 0) && (config->paths[p].name[len] != ' '))
+		{
+			hop[len] = config->paths[p].name[len];
+			len++;
+		}
+		hop[len] = 0;
+
+		if (len == 0)
+		{
+			break;
+		}
+
+		if (config->paths[p].SSID != 0)
+		{
+			snprintf(hop + len, (sizeof(hop) - len), "-%u", (unsigned) config->paths[p].SSID);
+		}
+
+		snprintf(path + strlen(path), (pathSize - strlen(path)), "%s%s", ((p > 0) ? "," : ""), hop);
+	}
 }
 
 void aprsBitStreamSender(void)

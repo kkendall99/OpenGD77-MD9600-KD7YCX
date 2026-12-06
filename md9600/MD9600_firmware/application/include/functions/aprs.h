@@ -164,6 +164,16 @@ bool aprsSendInfoField(const char *info);
 // (MD-9600 port) Why the last aprsSendInfoField() sent nothing: a few words for
 // the screen ("FM only", "chan. busy"), or "" if it did send.
 const char *aprsSendInfoFieldRefusal(void);
+// (MD-9600 port) For the USB link (aprsKiss.c). aprsSendRawFrame() sends a whole
+// AX.25 frame (addresses to information field, no checksum) without waiting for
+// the channel; its refusals come from aprsSendInfoFieldRefusal() as well.
+// aprsSendCheck() is the reason a transmission would be refused now, before
+// looking at the channel, or NULL.
+bool aprsSendRawFrame(const uint8_t *part1, int len1, const uint8_t *part2, int len2);
+const char *aprsSendCheck(void);
+bool aprsRadioIsBusy(void);
+bool aprsChannelIsBusy(void);
+void aprsGetSender(char *call, int callSize, uint8_t *ssid, char *path, int pathSize);
 void aprsBeaconingPrepareSatelliteConfig(void);
 void aprsBeaconingInvalidateFixedPosition(void);
 bool aprsBeaconingIsSuspended(void);

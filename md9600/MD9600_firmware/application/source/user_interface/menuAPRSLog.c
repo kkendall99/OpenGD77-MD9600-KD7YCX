@@ -67,6 +67,7 @@
 // ---------------------------------------------------------------------------
 #include <math.h>
 #include "functions/aprsDecode.h"
+#include "functions/aprsKiss.h"
 #include "functions/fmAudioTap.h"
 #include "functions/settings.h"
 #include "functions/sound.h"
@@ -701,6 +702,11 @@ static const char *aprsSourceName(fmAudioTapSource_t source)
 //                      found and as set, and what it was asked to digitise.
 //   Tone               the demodulator's confidence: near 96% on clean 1200
 //                      baud packet, 20-40% on noise.
+//   USB on 12          the APRS link over USB (aprsKiss.c): off; on (the USB
+//                      KISS setting); PC (the companion said HELLO); CPS
+//                      (paused for the CPS); HS (hotspot mode). Then how many
+//                      decoded packets went to the PC. (This line used to end
+//                      with the count of HDLC flags seen.)
 //   ok / bad / sw      frames that passed their checksum, frames that did not,
 //                      and how often Auto changed route.
 static void aprsDrawDiag(void)
@@ -748,7 +754,12 @@ static void aprsDrawDiag(void)
 	}
 	aprsDrawLine(3, buf);
 
-	snprintf(buf, sizeof(buf), "Tone %d%% Flg %lu", aprsDecodeGetTonePeakPct(), (unsigned long) (flags % 100000UL));
+	{
+		uint32_t toPc, fromPc, lost;
+
+		aprsKissGetCounts(&toPc, &fromPc, &lost);
+		snprintf(buf, sizeof(buf), "Tone %d%% USB %s %lu", aprsDecodeGetTonePeakPct(), aprsKissStateName(), (unsigned long) (toPc % 1000UL));
+	}
 	aprsDrawLine(4, buf);
 
 	snprintf(buf, sizeof(buf), "ok %lu bad %lu sw %lu", (unsigned long) (good % 10000UL), (unsigned long) (bad % 10000UL), (unsigned long) (s.switches % 1000UL));
@@ -844,6 +855,11 @@ void aprsLogPageOpen(uiEvent_t *ev)
 	aprsLastDraw = ev->time;
 	aprsLastCount = aprsDecodeGetCount();
 	aprsShowScreen();
+}
+
+bool aprsLogIsComposing(void)
+{
+	return (aprsPage == APRS_PAGE_SEND);
 }
 
 // One pass with the APRS log open. Returns false when Red was pressed on the

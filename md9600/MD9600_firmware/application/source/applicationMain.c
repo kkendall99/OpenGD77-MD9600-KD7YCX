@@ -54,6 +54,7 @@
 #include "functions/fiveToneDecode.h"
 #include "functions/morseDecode.h"
 #include "functions/aprsDecode.h"
+#include "functions/aprsKiss.h"
 
 #if defined(USING_EXTERNAL_DEBUGGER)
 #include "SeggerRTT/RTT/SEGGER_RTT.h"
@@ -937,6 +938,7 @@ void applicationMainTask(void)
 		fiveToneDecodeTick(fmHasSignal); // also runs the DTMF decoder's tick
 		morseDecodeTick(fmHasSignal);
 		aprsDecodeTick(fmHasSignal);
+		aprsKissTick(); // the APRS link over USB: right after the decoder, so a packet goes to the PC on the pass it is decoded
 
 		if (!trxTransmissionEnabled && (updateLastHeard == true))
 		{

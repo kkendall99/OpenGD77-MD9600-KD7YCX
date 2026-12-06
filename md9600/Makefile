@@ -6,6 +6,7 @@
 #   make HW=5          build for one hardware revision (1, 2, 4 or 5)
 #   make all-hw        build all four
 #   make hosttest      run the decoders and the Logs screens on this PC against generated signals
+#   make radiosim      build the simulated radio that the companion's tests talk to
 #   make release       test, build all four from a clean tree and stage them, zipped, for publishing
 #   make clean
 #
@@ -29,7 +30,7 @@ $(error HW must be 1, 2, 4 or 5 (there is no MD-9600 hardware revision 3))
 endif
 
 ifeq ($(wildcard $(CC)),)
-ifeq ($(filter clean hosttest,$(MAKECMDGOALS)),)
+ifeq ($(filter clean hosttest radiosim,$(MAKECMDGOALS)),)
 $(error No compiler at $(CC). Run ../scripts/fetch-toolchain.sh once, or pass TOOLCHAIN=<folder holding arm-none-eabi-gcc>)
 endif
 endif
@@ -45,7 +46,7 @@ endif
 #                    The last character is "+" when files under md9600/ differ
 #                    from that commit. Outside a git checkout (a source zip) it
 #                    is the edition version instead.
-EDITION_VERSION := 1.1
+EDITION_VERSION := 1.2
 GITVERSION      := $(shell h=$$(git rev-parse --short=7 HEAD 2>/dev/null) || { echo v$(EDITION_VERSION); exit 0; }; \
                      if git diff --quiet HEAD -- . 2>/dev/null; then echo $$h; else echo "$${h%?}+"; fi)
 
@@ -99,7 +100,7 @@ LDFLAGS := $(MCU) -T$(FW)/STM32F405VGTX_FLASH.ld --specs=nosys.specs --specs=nan
            -Wl,-Map=$(TARGET).map -Wl,--gc-sections -static \
            -Wl,--start-group -lc -lm -Wl,--end-group
 
-.PHONY: all all-hw hosttest release clean
+.PHONY: all all-hw hosttest radiosim release clean
 all: $(OUTBIN)
 
 # The files that show the version are recompiled whenever it changes, which
@@ -167,15 +168,30 @@ HOSTTEST_SRC := hosttest/test_aprs.c \
 	$(FW)/application/source/functions/aprs.c \
 	$(FW)/application/source/user_interface/menuAPRSLog.c \
 	$(FW)/application/source/user_interface/menuAPRSSend.c \
-	$(FW)/application/source/user_interface/menuLogs.c
+	$(FW)/application/source/user_interface/menuLogs.c \
+	$(FW)/application/source/functions/aprsKiss.c \
+	$(FW)/USB_DEVICE/App/usbd_cdc_if.c
 
 hosttest: $(HOSTTEST_BIN)
 	./$(HOSTTEST_BIN)
 
+# The same firmware files and stand-in hardware, driven over stdin and stdout
+# instead of by the tests: the radio for the companion's tests to talk to
+# (companion/test). The protocol is described at the top of hosttest/radiosim.c.
+RADIOSIM_BIN := hosttest/build/radiosim
+
+radiosim: $(RADIOSIM_BIN)
+
+$(RADIOSIM_BIN): $(HOSTTEST_SRC) hosttest/radiosim.c $(shell find hosttest/stubs -name '*.h')
+	@mkdir -p $(dir $@)
+	$(HOSTCC) -std=gnu11 -O1 -g -Wall -Wno-format -Wno-format-truncation -Wno-unused-function \
+		-DPLATFORM_MD9600 -DMD9600_VERSION_5 -DEDITION_VERSION='"$(EDITION_VERSION)"' -DRADIOSIM -Ihosttest/stubs -I$(FW)/application/include \
+		$(HOSTTEST_SRC) -lm -o $@
+
 $(HOSTTEST_BIN): $(HOSTTEST_SRC) $(shell find hosttest/stubs -name '*.h')
 	@mkdir -p $(dir $@)
 	$(HOSTCC) -std=gnu11 -O1 -g -Wall -Wno-format -Wno-format-truncation -Wno-unused-function \
-		-DPLATFORM_MD9600 -DMD9600_VERSION_5 -Ihosttest/stubs -I$(FW)/application/include \
+		-DPLATFORM_MD9600 -DMD9600_VERSION_5 -DEDITION_VERSION='"$(EDITION_VERSION)"' -Ihosttest/stubs -I$(FW)/application/include \
 		$(HOSTTEST_SRC) -lm -o $@
 
 # Stage a release in ../dist/: one zip for each hardware revision, holding

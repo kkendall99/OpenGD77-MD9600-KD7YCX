@@ -1,6 +1,6 @@
 # Developing custom firmware for the TYT MD-9600 in this workspace
 
-Instructions for whoever makes the next change, written so that nothing below has to be worked out again. Last updated 5 December 2026.
+Instructions for whoever makes the next change, written so that nothing below has to be worked out again. Last updated 6 December 2026.
 
 **Read this file first, all of it.** Then open the other two only where a task needs them:
 
@@ -9,6 +9,7 @@ Instructions for whoever makes the next change, written so that nothing below ha
 | This file | How to work here: the build-test-flash loop, the limits, step-by-step recipes, how to port from the handheld, mistakes already made |
 | [HAL.md](HAL.md) | The radio itself: pins, clocks, memory map, the HR-C6000, display, keys, timers and DMA in use, storage. Section 18 lists every trap found |
 | [aprs_port.md](aprs_port.md) | What has been built so far, how the user operates it, the diagnostics page, test results, image hashes |
+| [The Companion's development.md](https://github.com/kkendall99/OpenGD77-Companion/blob/main/docs/development.md) (in this workspace `companion/docs/development.md`) | The OpenGD77 Companion, a repository of its own cloned into `companion/`: a Windows program that uses the radio as its APRS modem over USB. The agreement between radio and PC (section 4), what was built, the tests, progress |
 
 ---
 
@@ -19,7 +20,8 @@ Instructions for whoever makes the next change, written so that nothing below ha
 - The user's goal from here is their own features on this platform. Expect requests of two kinds: more of the TA8BMO handheld edition (section 7 lists what is left), and things that exist nowhere yet.
 - The project is a git repository, published as **OpenGD77-MD9600-KD7YCX** (on the radio: "KD7YCX Edition") at <https://github.com/kkendall99/OpenGD77-MD9600-KD7YCX>. Its first commit is the untouched stock source, tagged `opengd77-20240908`; the port is everything after it. Section 3 has the working loop and 3.7 how a release is made.
 - **APRS message sending is in v1.1** (5 December 2026): a message to a station, a WhatsApp text and an e-mail, composed on the radio and sent with the beacon's transmitter. The user tested it on V5 before it was published. [aprs_port.md](aprs_port.md) has the details.
-- **v1.1 is the current release**: tag `v1.1`, released 5 December 2026 at <https://github.com/kkendall99/OpenGD77-MD9600-KD7YCX/releases/tag/v1.1>. The first, v1.0, is tag `v1.0`, commit `3c55b8d`. Each time the user tested V5 before it went out. People without a compiler get the firmware from there: one zip for each hardware revision, which the firmware loader in the OpenGD77 CPS opens as it is.
+- **The OpenGD77 Companion's first hand-over works on the user's V5 radio** (5 December 2026): a Windows program beside the radio, joined to it by a KISS link over USB that the firmware now has, with a **USB KISS** setting for other APRS programs. **Step 5 is built and tested on this PC, waiting for the second hand-over:** messages, readable positions, a station's history, every packet, CSV files, settings, and changing the radio's zone and channel from the PC (link version 2, `aprsKissRadio.c`). Committed and released in v1.2. Since then the program alone has moved on, with no new firmware: 1.2 gave it its own look, which the user has run on Windows, and **1.3 (6 December 2026) lets a message still going out be stopped and a conversation be deleted**, built and waiting for the user to try. **1.4 (6 December 2026) puts the radio's panel in the window's band**, at the user's request: a drawn LCD with the channel and frequency, a green light for receiving, a red one for transmitting, a signal meter, and the power the radio is set to while it transmits. It needs new firmware again (link version 3: `STAT` several times a second, and `BYE`); **the user flashed it and sent a picture of the panel working, 6 December 2026.** The radio does not measure its output power: what is shown is the setting. **1.5 (6 December 2026) adds three keys to that panel, Scan, Nuisance and Continue**, which work the radio's own scan of the zone it is on, with a SCAN flag on the glass while it scans, and shows FMN for a 12.5 kHz channel where 1.4 said FM. New firmware once more (link version 4: `SCAN`, `scan` in `STAT`, `bw` in `INFO` and `CHANNEL`; three small functions in `uiChannelMode.c` that the Right key's nuisance delete now shares), which the user flashed and sent a picture of, running (6 December 2026). **1.6 (6 December 2026) lets the radio be set by hand from the program**, at the user's request: a card on the Channel page with a frequency to tune the VFO to, the mode (FM, FMN, DMR) and the squelch; one click on a channel in place of a button; channel up and down keys on the panel; and the mode and power flags on the glass made clickable. New firmware once more (link version 5: `MODE`, `POWER`, `SQUELCH`, `TUNE`, `sq` in `INFO`; four functions in `aprsKissRadio.c`, no screen changed), built and waiting for the user to flash and try. Three things in it are readings of the request that the user has yet to confirm (README 7.3): the power goes round the radio's nine settings, not in 5 W steps; the narrow mode reads FMN; a typed frequency goes to the VFO without a shift. The user then sent pictures of 1.6 running on their PC, connected (6 December 2026). **1.7 (6 December 2026) renames the program OpenGD77 Companion** (it was APRS Companion; the user means it to serve more OpenGD77 radios than the MD-9600 and to publish it in a repository of its own), shows the radio's model over the callsign (from the radio-information read the program already makes, so no firmware change) and adds a search to the Messages page. No new firmware: only the radio's manual names the program, and was changed to the new name. [the Companion's development.md](https://github.com/kkendall99/OpenGD77-Companion/blob/main/docs/development.md) is its record; read it before touching `usb_com.c`, `usbd_cdc_if.c`, `aprsKiss.c` or `aprsKissRadio.c`.
+- **v1.2 is the current release**: tag `v1.2`, released 6 December 2026 at <https://github.com/kkendall99/OpenGD77-MD9600-KD7YCX/releases/tag/v1.2>, the first with the USB link, published together with the OpenGD77 Companion 1.7 (<https://github.com/kkendall99/OpenGD77-Companion/releases/tag/v1.7>). The user verified the Companion 1.7 `.exe` and gave the go-ahead for both; the v1.2 release image itself was not flashed before it went out, and link version 5's four requests have not been reported tried on a radio. Before it: v1.1, tag `v1.1`, 5 December 2026, and v1.0, tag `v1.0`, commit `3c55b8d`, each tested by the user on V5 before it went out. People without a compiler get the firmware from there: one zip for each hardware revision, which the firmware loader in the OpenGD77 CPS opens as it is.
 
 ---
 
@@ -33,7 +35,9 @@ Paths in this document are relative to the repository root, and commands that be
 | [md9600/Makefile](../md9600/Makefile) | The build. Replaces the STM32CubeIDE project | Yes |
 | [md9600/hosttest/](../md9600/hosttest/) | PC-side test: real firmware files compiled for the PC against stand-in headers | Yes |
 | [md9600/usermanual/](../md9600/usermanual/) | Text of the on-radio manual and its generator | Yes |
+| `companion/` | **A git repository of its own**, <https://github.com/kkendall99/OpenGD77-Companion>, cloned here; this repository's `.gitignore` leaves it out. The OpenGD77 Companion for Windows, in C#: `core/` (no Windows types), `app/` (the window; builds the `.exe`), `test/` (runs the core against the firmware through `radiosim`), `preview/` (the window with a pretend radio, run here to save a picture of every page). [the Companion's development.md](https://github.com/kkendall99/OpenGD77-Companion/blob/main/docs/development.md) section 7 | Yes |
 | `md9600/build/HW_V1`, `V2`, `V4`, `V5` | Build output. The `.bin` in each is what gets flashed | Generated |
+| `md9600/hosttest/build/`, `companion/*/bin/`, `companion/*/obj/`, `companion/preview/fonts/`, `companion/preview/shots*/` | Build output of the PC test, `radiosim` and the companion; the preview's fetched fonts and its pictures | Generated |
 | [docs/](.) | These documents | Keep current |
 | [README.md](../README.md), [CREDITS.md](../CREDITS.md), [CHANGELOG.md](../CHANGELOG.md) | What the public reads first | Keep current |
 | [scripts/fetch-toolchain.sh](../scripts/fetch-toolchain.sh) | Downloads the compiler into `toolchain/` | Rarely |
@@ -88,8 +92,11 @@ cd md9600
 make hosttest      # PC test. Must end with: ALL PASSED (0 failures)
 make HW=5          # one revision (1, 2, 4 or 5). The user's radio is 5
 make all-hw        # all four, before handing over
+make radiosim      # the firmware's USB link as a PC program, for the companion's tests
 make clean
 ```
+
+A change to the USB link (`aprsKiss.c`, `aprsKissRadio.c`, `usbd_cdc_if.c`, `usb_com.c`, the transmit path in `aprs.c`) is also tested from the PC's side: `cd companion/test && dotnet run -c Release` must end with `ALL PASSED (0 failures)`. It rebuilds `radiosim` itself.
 
 - Any new `.c` file under `MD9600_firmware/application/source/` is compiled automatically. Headers go under `application/include/` in the matching folder.
 - The build must stay at **zero warnings**. Check with `make all-hw 2>&1 | grep -i -E "warning|error"`.
@@ -108,8 +115,8 @@ cd md9600
 
 | Budget | How to read it | Now |
 |---|---|---|
-| Code space | `0x0807537C` minus the address of `.codec_bin_section_1` (fourth column). The linker fails the build at zero | 78,708 bytes free on V5, the fullest (87,932 at v1.0) |
-| Main RAM | `_estack` minus `end`. This gap is the main stack, which interrupts also use. Real stack use has never been measured; treat 4 KB as the floor until it is | 7,764 bytes free (8,004 at v1.0) |
+| Code space | `0x0807537C` minus the address of `.codec_bin_section_1` (fourth column). The linker fails the build at zero | 67,180 bytes free on V5, the fullest, with the USB link, its zone and channel commands, its lights and meter, its scan requests and its requests that set the radio (67,212 before the manual named the OpenGD77 Companion, 69,164 before those requests, 70,460 before the scan requests, 71,268 before the lights and meter, 73,636 with the link alone, 78,708 at v1.1, 87,932 at v1.0) |
+| Main RAM | `_estack` minus `end`. This gap is the main stack, which interrupts also use. Real stack use has never been measured; treat 4 KB as the floor until it is | 6,716 bytes free with the USB link, its zone and channel commands, its lights and meter, its scan requests and its requests that set the radio (the same before those, 6,724 before the scan requests, 6,756 before the lights and meter, 6,804 with the link alone, 7,764 at v1.1, 8,004 at v1.0) |
 
 The `.bin` is 769,804 bytes whatever the code size, because the codec sits at a fixed address and code grows into the gap below it. File size tells you nothing about the code.
 
@@ -373,7 +380,7 @@ This is how the audio problem was solved in one flash instead of several.
 
 `bool aprsSendInfoField(const char *info)` in `functions/aprs.c` sends any APRS information field (everything after the header) on the channel the radio is on, with the beacon's encoder and transmitter. A message is `":ADDRESSEE:text{id"`, the addressee padded with spaces to exactly nine characters.
 
-- It refuses rather than transmit when the radio must not: DMR channel, receive-only or out-of-band channel, scanning, already transmitting, no callsign. `aprsSendInfoFieldRefusal()` gives a short reason for the screen. **Show it**: nobody can see into the radio.
+- It refuses rather than transmit when the radio must not: DMR channel, receive-only or out-of-band channel, scanning, already transmitting, no callsign, and "too long" when the packet would not fit the encoder (it is encoded before keying, and the encoder now says when it dropped a bit). `aprsSendInfoFieldRefusal()` gives a short reason for the screen. **Show it**: nobody can see into the radio.
 - It waits up to two seconds for the channel to be clear, as the beacon does, and blocks the main loop while it waits. Draw "Sending..." before the call.
 - It returns with the radio keyed and the packet going out under interrupt (TIM6, one bit per interrupt). The main loop's `aprsBeaconingTick()` unkeys when it has gone. Watch `aprsTxProgress` come back to `APRS_TX_IDLE`; do nothing to the radio yourself.
 - Until then: no beeps (5.8) and no keys acted on.
@@ -381,11 +388,13 @@ This is how the audio problem was solved in one flash instead of several.
 
 Model: `sendNow()` and `sendWatchTransmit()` in `menuAPRSSend.c`. The same interrupt-and-tone-generator method would carry any other tone signalling (5-Tone, Morse) onto the air.
 
+**Without blocking**, as the USB link does: `aprsSendRawFrame(part1, len1, part2, len2)` sends a whole frame (addresses, control, protocol, information) and returns at once, keyed or refused; `aprsSendInfoFieldRefusal()` says why. Wait for a clear channel yourself first, from the main loop, with `aprsRadioIsBusy()` and `aprsChannelIsBusy()`; `aprsSendCheck()` gives the other refusals beforehand. `aprsGetSender()` gives the callsign, SSID and path a message from the radio would carry. Model: the transmit states in `aprsKissTick()`.
+
 ---
 
 ## 6. The PC test
 
-`make hosttest` builds [md9600/hosttest/test_aprs.c](../md9600/hosttest/test_aprs.c) (about 2,200 lines) together with **the real firmware source files** named in `HOSTTEST_SRC` in the Makefile, for the PC.
+`make hosttest` builds [md9600/hosttest/test_aprs.c](../md9600/hosttest/test_aprs.c) (about 2,800 lines) together with **the real firmware source files** named in `HOSTTEST_SRC` in the Makefile, for the PC. Those include the real USB receive path, `usbd_cdc_if.c` and `usb_com.c`, on a stand-in USB stack (`stubs/usbd_cdc.h`, `stubs/usb/usb_com.h`).
 
 How it works:
 
@@ -411,6 +420,12 @@ The handles for a new test:
 | `idle(ms)` | Time passing with the screen open |
 | `showScreen(title)`, `gridHas(text)` | Print the display; ask whether text is on it |
 | `CHECK(condition, "message", …)` | Counts a failure and carries on |
+| `usbFromPc(bytes, len, packetSize, …)` | Bytes from the PC, cut into USB packets as the host sends them, through the real `CDC_Receive_FS()` |
+| `simPcReading`, `simPcIn`, `simPcInLen` | Whether the PC collects what the radio sends (false: `CDC_Transmit_FS()` answers busy for ever), and what it has collected |
+| `pcSay("HELLO v=1")`, `pcAwaitText(ms)`, `pcSendFrame(…)`, `pcTransmit(…)`, `pcAwaitTx(ms)`, `pcAwaitPackets(…)`, `airPacket(…)` | The companion's side of the link, in C: a message, the radio's answer, a frame to send, its `TX` answer, packets reaching the PC, a packet on the air |
+| `simTxLog`, `simTxLogLen` | The tone of every bit the radio sent, which `radiosim` decodes |
+| `settingsUsbMode`, `simMode`, `simChannel` | Hotspot mode, FM or DMR, the channel's frequencies |
+| `simCodeplug`, `simZones`, `simZone`, `simChannelNumber`, `simInVfo`, `simMenuOpen`, `simSelects` | A stand-in for `aprsKissRadio.c` (which is not under test): three zones and All Channels, where the radio is, VFO mode, a screen with unfinished work open, and how many channel changes the PC made. Changing channel sets the frequencies the rest of the test uses |
 
 To put another firmware file under test: add it to `HOSTTEST_SRC`, run, and add to the stubs whatever the compiler reports missing. Keep stub behaviour identical to the firmware's where the test depends on it; a stub of `menuGetMenuOffset()` that differed from the real one cost a debugging round.
 
@@ -418,7 +433,9 @@ What it is for: **logic.** It found four real faults before any flash, one of th
 
 After adding a check for a fault, take the fix out once and see the check fail. Two of this round's checks were proved that way; a check that cannot fail is how the microphone fault got through v1.0 (section 10, mistake 11).
 
-What it cannot show: real audio levels, interrupt timing and CPU load, the display's actual look, anything involving the HR-C6000 or the codeplug on a real radio. The Radio Setup screens (`menuChannelZone.c`) are not under test at all.
+What it cannot show: real audio levels, interrupt timing and CPU load, the display's actual look, anything involving the HR-C6000 or the codeplug on a real radio. The Radio Setup screens (`menuChannelZone.c`) and the USB link's view of the codeplug and screens (`aprsKissRadio.c`) are not under test at all.
+
+**`make radiosim`** builds the same files, with [hosttest/radiosim.c](../md9600/hosttest/radiosim.c) in place of the test's `main()`, into a program that the companion's tests drive over standard input and output: bytes from the PC, time passing, a packet on the air, a condition changed; back come the bytes the radio sent and the frames it transmitted. Its protocol is in [the Companion's development.md](https://github.com/kkendall99/OpenGD77-Companion/blob/main/docs/development.md) section 6.
 
 ---
 
@@ -536,6 +553,8 @@ So that they are made only once.
 ## 11. Before you call a change done
 
 - [ ] `make hosttest` ends with `ALL PASSED (0 failures)`, and covers the new logic
+- [ ] If the USB link or the transmit path changed: `companion/test` ends with `ALL PASSED (0 failures)` (3.2)
+- [ ] If the Companion's window changed: `companion/preview/run.sh`, and every picture looked at, at 100% and at 150% ([the Companion's development.md](https://github.com/kkendall99/OpenGD77-Companion/blob/main/docs/development.md) 7.6)
 - [ ] `make all-hw` builds all four revisions with zero warnings
 - [ ] Code space and RAM checked (3.3); image checked (3.4)
 - [ ] Anything the user will look for by name is confirmed present in the V5 `.bin`

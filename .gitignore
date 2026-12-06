@@ -1,6 +1,10 @@
-# Build output (make, make hosttest)
+# Build output (make, make hosttest, make radiosim)
 /md9600/build/
 /md9600/hosttest/build/
+
+# The OpenGD77 Companion: a repository of its own
+# (https://github.com/kkendall99/OpenGD77-Companion), cloned here.
+/companion/
 
 # Made by the Makefile: an empty, 0xFF-filled stand-in for the AMBE codec.
 # The real codec is never part of this source. The firmware loader adds it

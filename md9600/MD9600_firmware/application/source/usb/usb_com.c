@@ -42,6 +42,7 @@
 #include "main.h"
 #include "interfaces/settingsStorage.h"
 #include "interfaces/gps.h"
+#include "functions/aprsKiss.h"
 
 #define GITVERSIONREV GITVERSION
 
@@ -637,6 +638,7 @@ static void cpsHandleCommand(void)
 #if defined(HAS_GPS)
 			cpsStopGPSNMEA();
 #endif
+			aprsKissCpsBegin(); // (MD-9600 port) nothing unasked for on the port while the CPS talks to the radio
 
 			if (menuSystemGetCurrentMenuNumber() == MENU_SATELLITE)
 			{
@@ -855,6 +857,7 @@ static void cpsHandleCommand(void)
 			}
 			break;
 		case 7:
+			aprsKissCpsEnd();
 #if defined(HAS_GPS)
 			if (previousGPSState >= GPS_MODE_ON_NMEA)
 			{
@@ -872,6 +875,7 @@ static void cpsHandleCommand(void)
 #if defined(HAS_GPS)
 			cpsStopGPSNMEA();
 #endif
+			aprsKissCpsBegin();
 			break;
 		default:
 			break;
@@ -885,6 +889,8 @@ static void cpsHandleCommand(void)
 
 static void handleCPSRequest(void)
 {
+	aprsKissCpsActivity(); // (MD-9600 port) the USB link stays paused while the CPS is busy
+
 	//Handle read
 	switch(com_requestbuffer[0])
 	{
