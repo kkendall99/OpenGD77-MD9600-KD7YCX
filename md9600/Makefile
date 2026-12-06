@@ -6,7 +6,7 @@
 #   make HW=5          build for one hardware revision (1, 2, 4 or 5)
 #   make all-hw        build all four
 #   make hosttest      run the decoders and the Logs screens on this PC against generated signals
-#   make release       test, build all four from a clean tree and stage them, with a zip, for publishing
+#   make release       test, build all four from a clean tree and stage them, zipped, for publishing
 #   make clean
 #
 # The compiler is expected in ../toolchain (run ../scripts/fetch-toolchain.sh
@@ -99,7 +99,7 @@ LDFLAGS := $(MCU) -T$(FW)/STM32F405VGTX_FLASH.ld --specs=nosys.specs --specs=nan
            -Wl,-Map=$(TARGET).map -Wl,--gc-sections -static \
            -Wl,--start-group -lc -lm -Wl,--end-group
 
-.PHONY: all all-hw hosttest release release-zip clean
+.PHONY: all all-hw hosttest release clean
 all: $(OUTBIN)
 
 # The files that show the version are recompiled whenever it changes, which
@@ -174,23 +174,22 @@ $(HOSTTEST_BIN): $(HOSTTEST_SRC) $(shell find hosttest/stubs -name '*.h')
 		-DPLATFORM_MD9600 -DMD9600_VERSION_5 -Ihosttest/stubs -I$(FW)/application/include \
 		$(HOSTTEST_SRC) -lm -o $@
 
-# Stage a release in ../dist/: the four images under their published names,
-# their checksums, and the licence and credits that must travel with a binary.
-# The same files, with a README.txt, are then packed into one zip beside the
-# folder: the download for people who do not build.
+# Stage a release in ../dist/: one zip for each hardware revision, holding
+# that revision's image under its published name and nothing else, with the
+# zips' checksums and the licence and credits that must travel with a binary.
+# The images are published zipped and only zipped, as official OpenGD77
+# firmware is: the firmware loader in the OpenGD77 CPS lists zip files, not
+# .bin files, and opens the zip itself. Nobody should have to unpack anything.
 # It refuses to run on uncommitted changes, so that the commit shown on the
 # radio's Firmware info page names exactly the source the images came from,
 # and it never overwrites a release that is already staged.
-RELEASE_NAME  := OpenGD77-MD9600-KD7YCX-v$(EDITION_VERSION)
-RELEASE_DIR   := ../dist/$(RELEASE_NAME)
-RELEASE_ZIP   := $(RELEASE_DIR).zip
-RELEASE_FILES := README.txt $(foreach v,1 2 4 5,$(RELEASE_NAME)-HW_V$(v).bin) SHA256SUMS license.txt CREDITS.md
+RELEASE_NAME := OpenGD77-MD9600-KD7YCX-v$(EDITION_VERSION)
+RELEASE_DIR  := ../dist/$(RELEASE_NAME)
 
 release:
 	@git rev-parse --git-dir > /dev/null 2>&1 || { echo "release: this is not a git checkout"; exit 1; }
 	@[ -z "$$(git status --porcelain --untracked-files=no)" ] || { echo "release: commit your changes first"; git status --short --untracked-files=no; exit 1; }
 	@[ ! -e $(RELEASE_DIR) ] || { echo "release: $(RELEASE_DIR) is already there. Move it away, or raise EDITION_VERSION"; exit 1; }
-	@[ ! -e $(RELEASE_ZIP) ] || { echo "release: $(RELEASE_ZIP) is already there. Move it away, or raise EDITION_VERSION"; exit 1; }
 	@command -v zip > /dev/null || { echo "release: zip is not installed"; exit 1; }
 	$(MAKE) clean
 	@mkdir -p build
@@ -199,22 +198,10 @@ release:
 	$(MAKE) all-hw
 	mkdir -p $(RELEASE_DIR)
 	for v in 1 2 4 5; do cp build/HW_V$$v/MD9600_firmware_V$${v}HW.bin $(RELEASE_DIR)/$(RELEASE_NAME)-HW_V$$v.bin; done
+	cd $(RELEASE_DIR) && for v in 1 2 4 5; do zip -q -X -9 -m $(RELEASE_NAME)-HW_V$$v.zip $(RELEASE_NAME)-HW_V$$v.bin || exit 1; done
 	cp license.txt ../CREDITS.md $(RELEASE_DIR)/
-	cd $(RELEASE_DIR) && sha256sum *.bin > SHA256SUMS
-	@$(MAKE) --no-print-directory release-zip
-	@echo "$(RELEASE_NAME), built from commit $(GITVERSION), is staged in $(RELEASE_DIR) and packed as $(RELEASE_ZIP)"
-
-# Pack a staged release into its zip. "make release" ends with this. The
-# README.txt in the zip names the commit, so every image is first checked to
-# carry it. To pack a folder that was staged from an earlier commit, pass
-# GITVERSION=<that commit>.
-release-zip:
-	@[ -d $(RELEASE_DIR) ] || { echo "release-zip: nothing is staged in $(RELEASE_DIR)"; exit 1; }
-	@[ ! -e $(RELEASE_ZIP) ] || { echo "release-zip: $(RELEASE_ZIP) is already there"; exit 1; }
-	@for v in 1 2 4 5; do grep -q -a -F -e '$(GITVERSION)' $(RELEASE_DIR)/$(RELEASE_NAME)-HW_V$$v.bin \
-		|| { echo "release-zip: the staged V$$v image was not built from commit $(GITVERSION)"; exit 1; }; done
-	sed -e 's/@VERSION@/$(EDITION_VERSION)/g' -e 's/@COMMIT@/$(GITVERSION)/g' release-readme.txt > $(RELEASE_DIR)/README.txt
-	cd ../dist && zip -q -X -9 $(RELEASE_NAME).zip $(addprefix $(RELEASE_NAME)/,$(RELEASE_FILES))
+	cd $(RELEASE_DIR) && sha256sum *.zip > SHA256SUMS
+	@echo "$(RELEASE_NAME), built from commit $(GITVERSION), is staged in $(RELEASE_DIR)"
 
 clean:
 	rm -rf build hosttest/build

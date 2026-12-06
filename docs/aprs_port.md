@@ -97,7 +97,9 @@ Said plainly, so nobody goes looking:
 
 ### Flashing
 
-Use the image for the radio's hardware revision. The user's radio is **V5**. Released images are on the [Releases page](https://github.com/kkendall99/OpenGD77-MD9600-KD7YCX/releases); a build of your own is `md9600/build/HW_V5/MD9600_firmware_V5HW.bin`.
+Use the image for the radio's hardware revision. The user's radio is **V5**. Released images are on the [Releases page](https://github.com/kkendall99/OpenGD77-MD9600-KD7YCX/releases), one zip per hardware revision; a build of your own is `md9600/build/HW_V5/MD9600_firmware_V5HW.bin`.
+
+The firmware loader in the OpenGD77 CPS (Extras > Firmware loader) takes the released zip as it is. The Python loader takes a `.bin`: your own build, or the one unpacked from the zip.
 
 ```
 python3 md9600/MD9600_firmware/tools/opengd77_stm32_firmware_loader.py -m MD-9600 -s "MD9600-CSV(2571V5)-V26.45.bin" -f OpenGD77-MD9600-KD7YCX-v1.0-HW_V5.bin
@@ -239,7 +241,7 @@ To change the on-radio manual: edit `md9600/usermanual/manual_en.txt`, run `pyth
 
 ## The images
 
-Released images are on the [Releases page](https://github.com/kkendall99/OpenGD77-MD9600-KD7YCX/releases), one per hardware revision, named `OpenGD77-MD9600-KD7YCX-v<version>-HW_V<n>.bin`, with their SHA-256 in `SHA256SUMS` beside them, and all four together in `OpenGD77-MD9600-KD7YCX-v<version>.zip`. Each is 769,804 bytes. A rebuild of the same source gives different hashes, because the build time is compiled in.
+Released images are on the [Releases page](https://github.com/kkendall99/OpenGD77-MD9600-KD7YCX/releases), one zip per hardware revision, named `OpenGD77-MD9600-KD7YCX-v<version>-HW_V<n>.zip`, with the zips' SHA-256 in `SHA256SUMS` beside them. Each zip holds one image, of the same name ending in `.bin`, and nothing else: the form the OpenGD77 CPS firmware loader opens. Each image is 769,804 bytes. A rebuild of the same source gives different hashes, because the build time is compiled in.
 
 For the record, the second build, the one first confirmed on a radio (built 5 December 2026 at 15:44, before the project had version numbers):
 

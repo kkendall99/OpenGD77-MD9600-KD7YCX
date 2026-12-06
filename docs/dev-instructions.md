@@ -18,7 +18,7 @@ Instructions for whoever makes the next change, written so that nothing below ha
 - **It runs on the user's radio.** On 5 December 2026 the user flashed the second build to their MD-9600 (**hardware revision V5**) and reported APRS decoding. Custom firmware on this radio is therefore a solved problem end to end: source, compiler, build, image, flash.
 - The user's goal from here is their own features on this platform. Expect requests of two kinds: more of the TA8BMO handheld edition (section 7 lists what is left), and things that exist nowhere yet.
 - The project is a git repository, published as **OpenGD77-MD9600-KD7YCX** (on the radio: "KD7YCX Edition") at <https://github.com/kkendall99/OpenGD77-MD9600-KD7YCX>. Its first commit is the untouched stock source, tagged `opengd77-20240908`; the port is everything after it. Section 3 has the working loop and 3.7 how a release is made.
-- **v1.0 is published**: tag `v1.0`, commit `3c55b8d`, released 5 December 2026 at <https://github.com/kkendall99/OpenGD77-MD9600-KD7YCX/releases/tag/v1.0>. The user flashed its V5 image and reported that it runs before it went out. People without a compiler get the firmware from there: one zip with all four images.
+- **v1.0 is published**: tag `v1.0`, commit `3c55b8d`, released 5 December 2026 at <https://github.com/kkendall99/OpenGD77-MD9600-KD7YCX/releases/tag/v1.0>. The user flashed its V5 image and reported that it runs before it went out. People without a compiler get the firmware from there: one zip for each hardware revision, which the firmware loader in the OpenGD77 CPS opens as it is.
 
 ---
 
@@ -32,7 +32,6 @@ Paths in this document are relative to the repository root, and commands that be
 | [md9600/Makefile](../md9600/Makefile) | The build. Replaces the STM32CubeIDE project | Yes |
 | [md9600/hosttest/](../md9600/hosttest/) | PC-side test: real firmware files compiled for the PC against stand-in headers | Yes |
 | [md9600/usermanual/](../md9600/usermanual/) | Text of the on-radio manual and its generator | Yes |
-| [md9600/release-readme.txt](../md9600/release-readme.txt) | The `README.txt` that goes into a release zip (3.7) | When what it says changes |
 | `md9600/build/HW_V1`, `V2`, `V4`, `V5` | Build output. The `.bin` in each is what gets flashed | Generated |
 | [docs/](.) | These documents | Keep current |
 | [README.md](../README.md), [CREDITS.md](../CREDITS.md), [CHANGELOG.md](../CHANGELOG.md) | What the public reads first | Keep current |
@@ -43,7 +42,7 @@ The folders below are **not in the repository** (`.gitignore` lists them). They 
 | Path | What it is | Where it comes from |
 |---|---|---|
 | `toolchain/` | Arm GNU Toolchain 14.3. Nothing else needs installing | `scripts/fetch-toolchain.sh` |
-| `dist/` | Staged releases and their zips, and the images of builds already confirmed on a radio | `make release` (3.7) |
+| `dist/` | Staged releases, and the images of builds already confirmed on a radio | `make release` (3.7) |
 | `opengd77/MDUV380_firmware/` | TA8BMO's handheld source, v1.2. **Where ported features come from.** Never edit | The `opengd77/` folder of <https://github.com/TA8BMO/OpenGD77-TA8BMO>, tag `v1.2` |
 | `upstream/MDUV380_20240908/` | Untouched stock handheld source, to diff TA8BMO's tree against. Never edit | `OpenGD77_MDUV380_DM1701_20240908.zip` from the downloads at <https://www.opengd77.com> |
 | `upstream/MD9600_20240908/` | Untouched stock MD-9600 source | The same files as the tag `opengd77-20240908`: use the tag |
@@ -156,14 +155,16 @@ Tell the user, in this order: which file to flash and the build date to expect; 
 
 ### 3.7 Publishing a release
 
-A release is a version number, a tag, and four images that anyone can trace back to their source. Most people who want the firmware have no compiler: the release on GitHub, and the zip attached to it, is how they get it.
+A release is a version number, a tag, and four images that anyone can trace back to their source.
 
-1. Raise `EDITION_VERSION` in the Makefile, add the version to [CHANGELOG.md](../CHANGELOG.md), update the README where it names the version, read [release-readme.txt](../md9600/release-readme.txt) for anything that is no longer true, and commit.
-2. `cd md9600 && make release`. It refuses to run with uncommitted changes, runs the PC test, builds all four revisions from clean, and stages them in `dist/OpenGD77-MD9600-KD7YCX-v<version>/` with `SHA256SUMS`, the licence, the credits and a `README.txt`. It then packs that folder into `dist/OpenGD77-MD9600-KD7YCX-v<version>.zip` (it needs `zip`). It will not overwrite a release that is already staged.
-3. **The user flashes the V5 image from that folder and confirms it on the radio.** Nothing is published before that.
-4. Tag the commit the images were built from (`git tag -a v<version>`), push the branch and the tag, and attach the zip and the staged files to a GitHub release of that tag. The zip is the download the README sends people to; the loose files are for whoever wants one image. The licence requires its text to travel with a binary, which is why `license.txt` is among the files and inside the zip.
+**Images are published zipped, one image to a zip, and in no other form.** The firmware loader in the OpenGD77 CPS lists zip files, not `.bin` files, and opens the zip itself; official OpenGD77 firmware comes the same way. Many of the people who will download this are not at ease with a computer and will not unpack, rename or choose between files inside an archive. Never attach a loose `.bin`, and never put more than one image in a zip.
 
-File names carry the version and the hardware revision: `OpenGD77-MD9600-KD7YCX-v1.0-HW_V5.bin`, and all four together in `OpenGD77-MD9600-KD7YCX-v1.0.zip`. Version numbers are `major.minor`. Each changelog entry states the OpenGD77 release and the TA8BMO edition the version is built on, so the number alone identifies the lineage.
+1. Raise `EDITION_VERSION` in the Makefile, add the version to [CHANGELOG.md](../CHANGELOG.md), update the README where it names the version, and commit.
+2. `cd md9600 && make release`. It refuses to run with uncommitted changes, runs the PC test, builds all four revisions from clean, and stages them in `dist/OpenGD77-MD9600-KD7YCX-v<version>/`: one zip for each revision holding that revision's `.bin`, with `SHA256SUMS` of the zips, the licence and the credits. It needs `zip`. It will not overwrite a release that is already staged.
+3. **The user flashes the V5 zip from that folder and confirms it on the radio.** Nothing is published before that. The CPS loader takes the zip as it is; the Python loader of 3.6 needs the `.bin` unpacked from it.
+4. Tag the commit the images were built from (`git tag -a v<version>`), push the branch and the tag, and attach everything in the staged folder to a GitHub release of that tag: the four zips, `SHA256SUMS`, `license.txt` and `CREDITS.md`. The licence requires its text to travel with a binary, which is why `license.txt` is among the files.
+
+File names carry the version and the hardware revision: `OpenGD77-MD9600-KD7YCX-v1.0-HW_V5.zip`, holding `OpenGD77-MD9600-KD7YCX-v1.0-HW_V5.bin`. Version numbers are `major.minor`. Each changelog entry states the OpenGD77 release and the TA8BMO edition the version is built on, so the number alone identifies the lineage.
 
 ---
 
@@ -469,6 +470,7 @@ Where to look for something:
 - When they report something missing or not working, the next reply should contain the fix, not an explanation of what the build does contain and not a request to look again. Ask for a reading from the radio only when nothing else can answer the question, and make it one specific thing (recipe 5.10).
 - Reports: results first and short. Say plainly what is not included and what could not be verified without the radio, in the first report, before they find it.
 - Never say something works on the radio until they have said so.
+- The people who download a release are radio amateurs, many of them elderly and not at ease with a computer. Anything that takes a step out of getting the firmware onto the radio is worth the work, and anything that adds a choice or a step is a cost.
 
 ---
 
@@ -485,6 +487,7 @@ So that they are made only once.
 7. **Unbounded output:** printing a file that holds a 12,900-character line; grepping for a token that is on every line of a header.
 8. **Forgetting the build date.** An incremental build does not change it, and then the user cannot tell whether the flash took.
 9. **Documents with links relative to the wrong folder.** These documents live in `docs/`; links to source need `../`.
+10. **Publishing the images in a form the loader does not show.** v1.0 first went out as loose `.bin` files, which the CPS firmware loader does not list, and then, when the user asked for zips, as one zip of all four images with a README, which is no better. What was wanted was the form OpenGD77 itself uses: one zip per hardware revision with one `.bin` in it (3.7). When a request names a format, find out what consumes it before building.
 
 ---
 

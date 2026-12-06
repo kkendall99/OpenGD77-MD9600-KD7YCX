@@ -8,7 +8,7 @@ The decoders and menus come from the [TA8BMO Special Edition](https://github.com
 
 > **Status: v1.0, early.** Flashed and used on one radio, hardware revision **V5**, where APRS reception is confirmed on the air. Images for revisions V1, V2 and V4 are built from the same source and have not yet been flashed by anyone. See [What is proven](#what-is-proven-and-what-is-not). Reports from other radios are very welcome.
 
-**Download:** the [latest release](https://github.com/kkendall99/OpenGD77-MD9600-KD7YCX/releases/latest) has ready-built images for all four hardware revisions in one zip. You do not need a compiler. [Installing](#installing) has the steps.
+**Download:** the [latest release](https://github.com/kkendall99/OpenGD77-MD9600-KD7YCX/releases/latest) has a ready-built zip for each hardware revision. You do not need a compiler, and you do not unpack the zip: the firmware loader opens it as it is. [Installing](#installing) has the steps.
 
 ## What it adds
 
@@ -71,7 +71,7 @@ This build identifies itself in three places, so that a report or a forum post c
 |---|---|---|
 | Menu > Firmware info | Build date and time, the source commit in brackets, the hardware revision | `20261205...`, `[ 1a2b3c4 D ]`, `HW v5 CPU:STM` |
 | Firmware info, one page down (Credits) | Edition name and version | `KD7YCX Edition v1.0` |
-| The file you flashed | Version and hardware revision | `OpenGD77-MD9600-KD7YCX-v1.0-HW_V5.bin` |
+| The file you flashed | Version and hardware revision | `OpenGD77-MD9600-KD7YCX-v1.0-HW_V5.zip` |
 
 The seven characters in brackets are a commit in this repository: `https://github.com/kkendall99/OpenGD77-MD9600-KD7YCX/commit/1a2b3c4` shows the exact source. A `+` in the last place means the image was built from modified source. The letter after it is `D` when the DMR voice codec is present and `F` when the radio was flashed FM-only.
 
@@ -87,10 +87,12 @@ How to tell it from its relatives:
 You install it the way you install any OpenGD77 firmware on an MD-9600. If you have never done that, read the [OpenGD77 user guide](https://github.com/LibreDMR/OpenGD77_UserGuide) first.
 
 1. **Find your hardware revision.** There are four: V1, V2, V4 and V5. A running OpenGD77 shows it under Menu > Firmware info. An image for the wrong revision will not tune correctly.
-2. **Download** `OpenGD77-MD9600-KD7YCX-v1.0.zip` from the [Releases page](https://github.com/kkendall99/OpenGD77-MD9600-KD7YCX/releases) and unpack it. It holds the images for all four revisions, `SHA256SUMS` to check them against, the licence, the credits and a short README. Take the image for your revision. The same files are also attached to the release one by one.
+2. **Download** the zip for your revision from the [Releases page](https://github.com/kkendall99/OpenGD77-MD9600-KD7YCX/releases). For a V5 radio that is `OpenGD77-MD9600-KD7YCX-v1.0-HW_V5.zip`. **Leave it zipped**: the firmware loader opens the zip itself.
 3. **Save your codeplug** with the OpenGD77 CPS. Radio Setup and Delete Channel change the codeplug in the radio, and only a saved copy brings a deleted channel back.
 4. **Have the donor firmware ready.** As with every OpenGD77 build, the DMR voice codec is not in this firmware. The loader copies it from TYT's official firmware, `MD9600-CSV(2571V5)-V26.45.bin`, which you supply.
-5. **Flash** with the radio in firmware update mode. With the Python loader from this repository (needs `pyusb`):
+5. **Flash** with the radio in firmware update mode. In the OpenGD77 CPS, open Extras > Firmware loader, choose the MD-9600, and select the zip you downloaded. The loader lists zip files, which is why the firmware is published as one.
+
+   The Python loader in this repository (needs `pyusb`) wants the `.bin` instead, so unpack the zip for it:
 
    ```
    python3 md9600/MD9600_firmware/tools/opengd77_stm32_firmware_loader.py \
@@ -98,7 +100,7 @@ You install it the way you install any OpenGD77 firmware on an MD-9600. If you h
        -f OpenGD77-MD9600-KD7YCX-v1.0-HW_V5.bin
    ```
 
-   The firmware loader in the OpenGD77 CPS takes the same kind of file. This build has so far only been flashed with the Python loader.
+   This build has so far only been flashed with the Python loader.
 6. **Check** Menu > Firmware info for the new build date, then look for Logs at the end of the main menu. From the first menu row, one step up reaches it.
 
 **Going back.** The radio's bootloader is never touched. To return to stock, flash an official OpenGD77 MD-9600 image from [opengd77.com](https://www.opengd77.com) the same way.
