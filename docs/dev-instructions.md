@@ -18,8 +18,8 @@ Instructions for whoever makes the next change, written so that nothing below ha
 - **It runs on the user's radio.** On 5 December 2026 the user flashed the second build to their MD-9600 (**hardware revision V5**) and reported APRS decoding. Custom firmware on this radio is therefore a solved problem end to end: source, compiler, build, image, flash.
 - The user's goal from here is their own features on this platform. Expect requests of two kinds: more of the TA8BMO handheld edition (section 7 lists what is left), and things that exist nowhere yet.
 - The project is a git repository, published as **OpenGD77-MD9600-KD7YCX** (on the radio: "KD7YCX Edition") at <https://github.com/kkendall99/OpenGD77-MD9600-KD7YCX>. Its first commit is the untouched stock source, tagged `opengd77-20240908`; the port is everything after it. Section 3 has the working loop and 3.7 how a release is made.
-- **APRS message sending was ported after v1.0** (5 December 2026): a message to a station, a WhatsApp text and an e-mail, composed on the radio and sent with the beacon's transmitter. It is in the source and passes the PC test; **the user has not yet confirmed it on the radio and it is in no release.** [aprs_port.md](aprs_port.md) has the details.
-- **v1.0 is published**: tag `v1.0`, commit `3c55b8d`, released 5 December 2026 at <https://github.com/kkendall99/OpenGD77-MD9600-KD7YCX/releases/tag/v1.0>. The user flashed its V5 image and reported that it runs before it went out. People without a compiler get the firmware from there: one zip for each hardware revision, which the firmware loader in the OpenGD77 CPS opens as it is.
+- **APRS message sending is in v1.1** (5 December 2026): a message to a station, a WhatsApp text and an e-mail, composed on the radio and sent with the beacon's transmitter. The user tested it on V5 before it was published. [aprs_port.md](aprs_port.md) has the details.
+- **v1.1 is the current release**: tag `v1.1`, released 5 December 2026 at <https://github.com/kkendall99/OpenGD77-MD9600-KD7YCX/releases/tag/v1.1>. The first, v1.0, is tag `v1.0`, commit `3c55b8d`. Each time the user tested V5 before it went out. People without a compiler get the firmware from there: one zip for each hardware revision, which the firmware loader in the OpenGD77 CPS opens as it is.
 
 ---
 
@@ -134,7 +134,7 @@ Menu > Firmware info says which build is running, and **the user checks the buil
 |---|---|
 | Build date and time | The moment `menuFirmwareInfoScreen.c` was compiled |
 | `[ xxxxxxx D ]` | `GITVERSION` in the Makefile: the commit the image was built from. The last character is `+` when files under `md9600/` differ from that commit. `D` means the DMR codec is present, `F` that the radio was flashed FM-only |
-| `KD7YCX Edition v1.0`, one page down, on the first credits page | `EDITION_VERSION` in the Makefile |
+| `KD7YCX Edition v1.1`, one page down, on the first credits page | `EDITION_VERSION` in the Makefile |
 
 The Makefile recompiles that file whenever the commit or the version changes, so a build from a new commit always carries a new date. Two builds from the same state of the tree do not. While iterating on uncommitted changes, force it before the build that is handed over:
 
@@ -167,7 +167,7 @@ A release is a version number, a tag, and four images that anyone can trace back
 3. **The user flashes the V5 zip from that folder and confirms it on the radio.** Nothing is published before that. The CPS loader takes the zip as it is; the Python loader of 3.6 needs the `.bin` unpacked from it.
 4. Tag the commit the images were built from (`git tag -a v<version>`), push the branch and the tag, and attach everything in the staged folder to a GitHub release of that tag: the four zips, `SHA256SUMS`, `license.txt` and `CREDITS.md`. The licence requires its text to travel with a binary, which is why `license.txt` is among the files.
 
-File names carry the version and the hardware revision: `OpenGD77-MD9600-KD7YCX-v1.0-HW_V5.zip`, holding `OpenGD77-MD9600-KD7YCX-v1.0-HW_V5.bin`. Version numbers are `major.minor`. Each changelog entry states the OpenGD77 release and the TA8BMO edition the version is built on, so the number alone identifies the lineage.
+File names carry the version and the hardware revision: `OpenGD77-MD9600-KD7YCX-v1.1-HW_V5.zip`, holding `OpenGD77-MD9600-KD7YCX-v1.1-HW_V5.bin`. Version numbers are `major.minor`. Each changelog entry states the OpenGD77 release and the TA8BMO edition the version is built on, so the number alone identifies the lineage.
 
 ---
 

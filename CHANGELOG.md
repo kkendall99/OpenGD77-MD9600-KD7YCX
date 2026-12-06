@@ -2,11 +2,11 @@
 
 Each version says what it is built on, so that a version number alone identifies the whole lineage.
 
-## Unreleased
+## v1.1 (December 2026)
 
-In the source, in no download. Built on OpenGD77 release 20240908, with features from TA8BMO Special Edition v1.2, as v1.0 is.
+Built on OpenGD77 release 20240908, with features from TA8BMO Special Edition v1.2.
 
-Passes the PC test. **Not yet flashed to a radio, and no message has been sent on the air.**
+Tested on one MD-9600, hardware revision V5, before release. Images for V1, V2 and V4 are built from the same source and not yet flashed by anyone.
 
 **Added**
 

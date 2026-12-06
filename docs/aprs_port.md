@@ -10,7 +10,7 @@ The three main-menu entries of the "OpenGD77 – TA8BMO Special Edition" handhel
 
 | Main menu entry | What it holds |
 |---|---|
-| **Logs** | APRS Log, Call Log (5-Tone and DTMF codes), Morse Log. From the APRS Log: send an APRS message, a WhatsApp text or an e-mail (added after v1.0) |
+| **Logs** | APRS Log, Call Log (5-Tone and DTMF codes), Morse Log. From the APRS Log: send an APRS message, a WhatsApp text or an e-mail (added in v1.1) |
 | **User Manual** | On-radio manual, 22 topics, written for the MD-9600 |
 | **Radio Setup** | New Channel, New Zone, Edit Zones, Callsign, APRS Settings, Power-on Passwd |
 
@@ -18,7 +18,7 @@ Also added, as on the handheld: **Contacts → 5T Contacts**, **Channel details 
 
 **Status: running on the user's radio.** On 5 December 2026 the user flashed the second build to their MD-9600 (hardware revision V5) and reported APRS working. It builds for all four revisions without warnings and passes its PC test. What has still not been confirmed on a radio is listed under [Not proven on hardware](#not-proven-on-hardware).
 
-**Sending APRS messages was added after v1.0 and has not been on a radio yet.** It builds for all four revisions without warnings and passes the PC test, in which the radio's own transmit code is run and what it would put on the air is decoded again. It is in no release. See [Sending APRS messages](#sending-aprs-messages).
+**Version 1.1 adds sending APRS messages.** The user tested it on the V5 radio before it was published. It builds for all four revisions without warnings and passes the PC test, in which the radio's own transmit code is run and what it would put on the air is decoded again. See [Sending APRS messages](#sending-aprs-messages).
 
 Hardware background for everything below is in [HAL.md](HAL.md).
 
@@ -34,7 +34,7 @@ Hardware background for everything below is in [HAL.md](HAL.md).
 
 **Version 1.0.** The second build, given a name, a version and a source commit that the radio can show (see [Flashing](#flashing)), and nothing else: no change to the decoders, the screens or the audio. It is the first published release.
 
-**After v1.0: sending.** TA8BMO's APRS message sending, ported the same day: his fixes to the beacon's transmitter, his `aprsSendInfoField()`, and his three composer screens redone as pages of the APRS log. Along the way a fault was found in v1.0's receive capture that could switch the microphone off during transmit; it is fixed here. Not yet flashed.
+**Version 1.1: sending.** TA8BMO's APRS message sending, ported the same day: his fixes to the beacon's transmitter, his `aprsSendInfoField()`, and his three composer screens redone as pages of the APRS log. Along the way a fault was found in v1.0's receive capture that could switch the microphone off during transmit; it is fixed here. The user tested it on V5 before it was published.
 
 Two assumptions from the start of the project that turned out wrong, kept here because they explain the shape of the work:
 
@@ -49,7 +49,7 @@ Two assumptions from the start of the project that turned out wrong, kept here b
 |---|---|---|
 | Main menu, last three rows | Logs, User Manual, Radio Setup | Same order and labels as the handheld. From the first row of the menu, one step up reaches them |
 | Logs | APRS Log | 16 stations, newest first; station page; diagnostics page |
-| Logs → APRS Log, then P4 or `*` | Send Message, WhatsApp, E-mail | Three pages, each with who it goes to and a text. Added after v1.0 |
+| Logs → APRS Log, then P4 or `*` | Send Message, WhatsApp, E-mail | Three pages, each with who it goes to and a text. Added in v1.1 |
 | Logs | Call Log | Last 32 5-Tone and DTMF codes with time and frequency; detail page; kept at power-off |
 | Logs | Morse Log | Live copy plus stored messages with frequency; kept at power-off |
 | Contacts | 5T Contacts | Names for codes; a logged code with a name is shown by name |
@@ -90,7 +90,7 @@ ADC samples are 12-bit, so they are stripped of their DC level and scaled by 16 
 
 ### Sending APRS messages
 
-Added after v1.0. From the APRS list or a station's page, P4 (or `*` on the microphone) opens **Send Message**; P4 again goes on to **WhatsApp**, then **E-mail**, then round to the first. If the highlighted packet is a message to this radio, the page opens already addressed to its sender, and the page of such a message says `P4:reply`.
+Added in v1.1. From the APRS list or a station's page, P4 (or `*` on the microphone) opens **Send Message**; P4 again goes on to **WhatsApp**, then **E-mail**, then round to the first. If the highlighted packet is a message to this radio, the page opens already addressed to its sender, and the page of such a message says `P4:reply`.
 
 | Page | Fields | What goes on the air |
 |---|---|---|
@@ -135,11 +135,11 @@ Use the image for the radio's hardware revision. The user's radio is **V5**. Rel
 The firmware loader in the OpenGD77 CPS (Extras > Firmware loader) takes the released zip as it is. The Python loader takes a `.bin`: your own build, or the one unpacked from the zip.
 
 ```
-python3 md9600/MD9600_firmware/tools/opengd77_stm32_firmware_loader.py -m MD-9600 -s "MD9600-CSV(2571V5)-V26.45.bin" -f OpenGD77-MD9600-KD7YCX-v1.0-HW_V5.bin
+python3 md9600/MD9600_firmware/tools/opengd77_stm32_firmware_loader.py -m MD-9600 -s "MD9600-CSV(2571V5)-V26.45.bin" -f OpenGD77-MD9600-KD7YCX-v1.1-HW_V5.bin
 ```
 
 - The `-s` file is TYT's official MD-9600 firmware, supplied by you. The loader takes the DMR voice codec from it. Expected SHA-256: `d8a653307222e576ee416ab6d4704d14758fa71c1b0e826ffd840f26266cf11f`.
-- After flashing, Menu → Firmware info shows the build date and, in brackets, the source commit the image was built from. One page down, the first credits page reads `KD7YCX Edition v1.0`. The two builds before version 1.0 showed `[ GITVERS D ]` in place of a commit; the second read `202612051544xx` as its date and the first `20261205014212`.
+- After flashing, Menu → Firmware info shows the build date and, in brackets, the source commit the image was built from. One page down, the first credits page reads `KD7YCX Edition v1.1` (`v1.0` on the first release). The two builds before version 1.0 showed `[ GITVERS D ]` in place of a commit; the second read `202612051544xx` as its date and the first `20261205014212`.
 - **Read the codeplug with the CPS and save it before using Radio Setup or Delete Channel.** They write to the codeplug in the radio.
 - The bootloader is not touched. To go back, flash an official OpenGD77 MD-9600 image from <https://www.opengd77.com>.
 
@@ -260,7 +260,7 @@ What the PC test cannot show: anything about the real audio on either route, rea
 2. **5-Tone, DTMF and Morse on real signals.** Only APRS has been reported working. The 5-Tone and Morse detectors were tuned on the handheld's codec audio. The energy-share test above removes most of the dependence on level, but not all.
 3. **Radio Setup, 5T Contacts and Delete Channel** write the codeplug through the same routines as the stock firmware's own channel editing. Their logic is TA8BMO's, run on the handheld; the MD-9600 screens for them are new and have only been compiled and read, not exercised by the PC test.
 4. **How the screens look** on the real display.
-5. **Sending APRS messages: everything.** No message has been sent from a radio. In particular: whether the packets decode on another station and are digipeated (the transmit path is the stock beacon's, with TA8BMO's longer preamble; deviation and tone levels are whatever the beacon's are); whether typing feels right on the real keypad; whether the WTSAPP and EMAIL-2 services accept what is sent. The quickest check is a message to the callsign in the user's handheld, which should show it as a message for it.
+5. **Sending APRS messages** was tested on the V5 radio before v1.1 was published. WhatsApp and e-mail depend on more than the radio: an iGate must hear the packet, and the WTSAPP and EMAIL-2 services are run by other people.
 6. **The position beacon after TA8BMO's transmit fixes.** It was confirmed working before them, in v1.0. The changes are to the preamble length and the end of the frame, and are covered by the PC test only through the message packets, which share the code.
 7. **The microphone fault in v1.0** has only been seen in the code and the PC test.
 
@@ -310,7 +310,7 @@ For the record, the second build, the one first confirmed on a radio (built 5 De
 | V4 | `45d76e1a13784cfc4a857bd44b0c084aa7f48c73e16a8bf52d661f2472b99098` |
 | V5 | `dfdaa562dba4d63155a9c448a59019b5f5bad33d4e8a9064ae8bf628e7c74f19` |
 
-Resources at version 1.0: 87,932 bytes of code space still free below the codec, and about 8,000 bytes of main RAM between static data and the top of the stack. With message sending: 78,708 bytes of code space on V5, the fullest of the four, and 7,764 bytes of RAM.
+Resources at version 1.0: 87,932 bytes of code space still free below the codec, and about 8,000 bytes of main RAM between static data and the top of the stack. At version 1.1, with message sending: 78,708 bytes of code space on V5, the fullest of the four, and 7,764 bytes of RAM.
 
 The main-menu table was read back out of the V5 image after the build: 13 entries, the last three pointing at strings 275, 276 and 277 ("Logs", "User Manual", "Radio Setup") and at the three new screens.
 

@@ -4,11 +4,11 @@ Custom [OpenGD77](https://www.opengd77.com) firmware for the **TYT MD-9600** mob
 
 Together with the position beacon that OpenGD77 already sends, that makes the MD-9600 a two-way APRS radio: it beacons out, and now it also listens.
 
-**New since v1.0, and not yet in a download:** sending APRS messages typed on the microphone keypad, to a callsign, to a WhatsApp number or to an e-mail address. It is in the source and will be in the next release once it has been checked on a radio. See [Sending messages](#sending-messages).
+**New in v1.1:** sending APRS messages typed on the microphone keypad, to a callsign, to a WhatsApp number or to an e-mail address. See [Sending messages](#sending-messages).
 
 The decoders and menus come from the [TA8BMO Special Edition](https://github.com/TA8BMO/OpenGD77-TA8BMO), which TA8BMO wrote for the MD-UV380 family of handhelds. This project ports them to the MD-9600, a different radio with a different display, front panel and audio hardware. To our knowledge it is the first time these features have run on an MD-9600.
 
-> **Status: v1.0, early.** Flashed and used on one radio, hardware revision **V5**, where APRS reception is confirmed on the air. Images for revisions V1, V2 and V4 are built from the same source and have not yet been flashed by anyone. See [What is proven](#what-is-proven-and-what-is-not). Reports from other radios are very welcome.
+> **Status: v1.1, early.** Flashed and used on one radio, hardware revision **V5**, where APRS reception is confirmed on the air and v1.1, with message sending, was tested before release. Images for revisions V1, V2 and V4 are built from the same source and have not yet been flashed by anyone. See [What is proven](#what-is-proven-and-what-is-not). Reports from other radios are very welcome.
 
 **Download:** the [latest release](https://github.com/kkendall99/OpenGD77-MD9600-KD7YCX/releases/latest) has a ready-built zip for each hardware revision. You do not need a compiler, and you do not unpack the zip: the firmware loader opens it as it is. [Installing](#installing) has the steps.
 
@@ -46,13 +46,13 @@ Nothing has to be switched on. On any FM channel, whenever the squelch is open, 
 |---|---|---|
 | Out | Sends your position as an APRS beacon | Stock OpenGD77, unchanged. This build adds a way to create and edit the APRS settings on the radio (Radio Setup > APRS Settings) |
 | In | Decodes 1200 baud APRS packets and logs the stations, with distance and bearing when the radio knows its own position | New on the MD-9600 |
-| Out | Sends an APRS message to a callsign, a WhatsApp number or an e-mail address | TA8BMO's handheld edition, adapted. **After v1.0: not yet in a download** |
+| Out | Sends an APRS message to a callsign, a WhatsApp number or an e-mail address | TA8BMO's handheld edition, adapted. **New in v1.1** |
 
 APRS **messages** addressed to you are shown and marked in the APRS Log. The radio does not acknowledge them. It is not a digipeater or an iGate.
 
 ### Sending messages
 
-**This part is newer than v1.0.** It is in the source and not yet in a download, because it has not been checked on a radio.
+New in v1.1.
 
 In Logs > APRS Log, press **P4** (or `*` on the microphone). The Send Message page opens; P4 again goes on to WhatsApp, then E-mail.
 
@@ -81,7 +81,7 @@ These parts of TA8BMO's handheld edition are **not** in this build: the RX recor
 | Runs on the radio, hardware revision V5 | **Confirmed** |
 | APRS reception on the air, V5 | **Confirmed** |
 | 5-Tone, DTMF and Morse decoding on real signals | Passes the PC test with generated audio. Not yet reported from a radio |
-| Sending APRS messages, WhatsApp and e-mail (after v1.0) | Passes the PC test, which runs the radio's own transmit code and decodes what it would send. **Never sent from a radio.** Not in any download yet |
+| Sending APRS messages, WhatsApp and e-mail, V5 | **Tested** on the radio before v1.1 was released. WhatsApp and e-mail also need an iGate to hear you, and services run by other people |
 | Radio Setup, 5T Contacts, Delete Channel | Compiled and reviewed. They write the codeplug with the same routines as OpenGD77's own channel editing. Not yet reported from a radio |
 | Hardware revisions V1, V2, V4 | Built, never flashed. The receive audio route this build depends on has only been seen working on V5 |
 
@@ -94,12 +94,12 @@ This build identifies itself in three places, so that a report or a forum post c
 | Where | What it shows | Example |
 |---|---|---|
 | Menu > Firmware info | Build date and time, the source commit in brackets, the hardware revision | `20261205...`, `[ 1a2b3c4 D ]`, `HW v5 CPU:STM` |
-| Firmware info, one page down (Credits) | Edition name and version | `KD7YCX Edition v1.0` |
-| The file you flashed | Version and hardware revision | `OpenGD77-MD9600-KD7YCX-v1.0-HW_V5.zip` |
+| Firmware info, one page down (Credits) | Edition name and version | `KD7YCX Edition v1.1` |
+| The file you flashed | Version and hardware revision | `OpenGD77-MD9600-KD7YCX-v1.1-HW_V5.zip` |
 
 The seven characters in brackets are a commit in this repository: `https://github.com/kkendall99/OpenGD77-MD9600-KD7YCX/commit/1a2b3c4` shows the exact source. A `+` in the last place means the image was built from modified source. The letter after it is `D` when the DMR voice codec is present and `F` when the radio was flashed FM-only.
 
-When you refer to it, please use the full name and version: **OpenGD77-MD9600-KD7YCX v1.0**. Each release states what it is built on. v1.0 is OpenGD77 release 20240908 with features from TA8BMO Special Edition v1.2.
+When you refer to it, please use the full name and version: **OpenGD77-MD9600-KD7YCX v1.1**. Each release states what it is built on. v1.1 is OpenGD77 release 20240908 with features from TA8BMO Special Edition v1.2.
 
 How to tell it from its relatives:
 
@@ -111,7 +111,7 @@ How to tell it from its relatives:
 You install it the way you install any OpenGD77 firmware on an MD-9600. If you have never done that, read the [OpenGD77 user guide](https://github.com/LibreDMR/OpenGD77_UserGuide) first.
 
 1. **Find your hardware revision.** There are four: V1, V2, V4 and V5. A running OpenGD77 shows it under Menu > Firmware info. An image for the wrong revision will not tune correctly.
-2. **Download** the zip for your revision from the [Releases page](https://github.com/kkendall99/OpenGD77-MD9600-KD7YCX/releases). For a V5 radio that is `OpenGD77-MD9600-KD7YCX-v1.0-HW_V5.zip`. **Leave it zipped**: the firmware loader opens the zip itself.
+2. **Download** the zip for your revision from the [Releases page](https://github.com/kkendall99/OpenGD77-MD9600-KD7YCX/releases). For a V5 radio that is `OpenGD77-MD9600-KD7YCX-v1.1-HW_V5.zip`. **Leave it zipped**: the firmware loader opens the zip itself.
 3. **Save your codeplug** with the OpenGD77 CPS. Radio Setup and Delete Channel change the codeplug in the radio, and only a saved copy brings a deleted channel back.
 4. **Have the donor firmware ready.** As with every OpenGD77 build, the DMR voice codec is not in this firmware. The loader copies it from TYT's official firmware, `MD9600-CSV(2571V5)-V26.45.bin`, which you supply.
 5. **Flash** with the radio in firmware update mode. In the OpenGD77 CPS, open Extras > Firmware loader, choose the MD-9600, and select the zip you downloaded. The loader lists zip files, which is why the firmware is published as one.
@@ -121,7 +121,7 @@ You install it the way you install any OpenGD77 firmware on an MD-9600. If you h
    ```
    python3 md9600/MD9600_firmware/tools/opengd77_stm32_firmware_loader.py \
        -m MD-9600 -s "MD9600-CSV(2571V5)-V26.45.bin" \
-       -f OpenGD77-MD9600-KD7YCX-v1.0-HW_V5.bin
+       -f OpenGD77-MD9600-KD7YCX-v1.1-HW_V5.bin
    ```
 
    This build has so far only been flashed with the Python loader.

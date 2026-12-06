@@ -762,6 +762,6 @@ The bootloader region is never erased, so a bad build is recovered by putting th
 - APRS decodes on the V5 radio with the two-route build. Which route is in use (`Src` line of the diagnostics page), and what are `ADC lvl` and `dc` there? Does PC3 (`RX_2T/5T`) carry audio on V1, V2 and V4? (Section 14.)
 - Why did the I2S route deliver nothing usable on the V5 radio: no clock, a silent codec input, or level?
 - What do bits 5 and 4 of codec register 0xE0 do?
-- APRS messages sent by the port's message pages: not yet heard from a radio. Does a packet decode on another station, and does the key beep stay off during it? Does keying with the squelch open and the microphone live work on v1.0, where the code says the capture switched the microphone off?
+- APRS message sending was tested on V5 before v1.1 was published. Not reported separately: whether the key beep stays off during a packet, and whether, on v1.0, keying with the squelch open really left the microphone off, as the code says.
 - Which synthesiser parts exactly are the "SKY" and "TI" chips? The source names only the families.
 - A newer OpenGD77 release (20260131) exists. This work is on 20240908 because the TA8BMO code is written against it. What changed for the MD-9600 in between has not been looked at.
