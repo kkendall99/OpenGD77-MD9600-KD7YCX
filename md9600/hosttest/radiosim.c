@@ -35,7 +35,10 @@
 //                  stops there; 0 for none), scankey=0|1 (a scan ended or
 //                  started with the radio's own keys), vfoscan=0|1|2 (one of
 //                  the VFO's scans: none, moving, stopped on a signal),
-//                  wide=0|1 (the width set on the radio: 12.5 or 25kHz). The
+//                  wide=0|1 (the width set on the radio: 12.5 or 25kHz),
+//                  touch=1|0 (a key of the radio's own pressed, which ends a
+//                  transmission of the PC's sound, or let go), tot=n (the
+//                  channel's time-out timer, in 15 seconds, 0 for none). The
 //                  zones and channels are the stand-in codeplug at the top of
 //                  test_aprs.c; its scan goes to the zone's next channel
 //                  every 60ms
@@ -46,6 +49,11 @@
 //     O frame      a frame the radio transmitted, decoded from the tone of
 //                  each bit the firmware set: addresses to information field,
 //                  checksum checked and taken off
+//     P text       the radio has unkeyed after a transmission of the PC's
+//                  sound (PTT on): "samples=n cycles=c peak=p", what the beep
+//                  pin was fed: n samples (six seconds are kept), c whole
+//                  cycles of a tone in them, its largest swing p in timer
+//                  counts (full scale is 560)
 //     E text       something went wrong inside the simulated radio
 //     K ms         (4 bytes) the command is done; the clock now
 //
@@ -208,10 +216,28 @@ static void rsReportTransmission(void)
 }
 
 static bool rsWasSending = false;
+static bool rsWasPlaying = false;
 
 static void rsPass(void)
 {
 	simPass(false);
+
+	if (simPwmOn)
+	{
+		rsWasPlaying = true;
+	}
+	else if (rsWasPlaying)
+	{
+		char text[80];
+		int cycles;
+		int peak;
+
+		rsWasPlaying = false;
+		pwmTone(&cycles, &peak);
+		snprintf(text, sizeof(text), "samples=%d cycles=%d peak=%d", simPwmLogLen, cycles, peak);
+		rsSend('P', text, (int) strlen(text));
+		simPwmLogLen = 0;
+	}
 
 	if (simTim6Running)
 	{
@@ -238,6 +264,14 @@ static void rsSet(const char *kv)
 	if (strncmp(kv, "busy=", 5) == 0)
 	{
 		simChannelBusy = (*v == '1');
+	}
+	else if (strncmp(kv, "touch=", 6) == 0)
+	{
+		(void) pcTxRadioTouched((*v == '1'), (*v == '1')); // a key of the radio's own pressed, or let go
+	}
+	else if (strncmp(kv, "tot=", 4) == 0)
+	{
+		simChannel.tot = (uint8_t) atoi(v);
 	}
 	else if (strncmp(kv, "mode=", 5) == 0)
 	{

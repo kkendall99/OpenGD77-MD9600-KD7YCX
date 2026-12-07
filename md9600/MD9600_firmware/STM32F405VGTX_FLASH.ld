@@ -222,6 +222,18 @@ SECTIONS
     . = ALIGN(4);
   } >RAM
 
+  /* (MD-9600 port) Buffers in CCM RAM, which nothing else uses: neither loaded
+   * nor cleared, so they take no flash and the code must not read a byte it
+   * has not written. Only the processor reaches CCM RAM: no DMA buffer here.
+   * The PC's sound for the transmitter (pcTx.c) is the first. */
+  .ccmbuffers (NOLOAD) :
+  {
+    . = ALIGN(4);
+    *(.ccmbuffers)
+    *(.ccmbuffers*)
+    . = ALIGN(4);
+  } >CCMRAM
+
   /* User_heap_stack section, used to check that there is enough "RAM" Ram  type memory left */
   ._user_heap_stack :
   {

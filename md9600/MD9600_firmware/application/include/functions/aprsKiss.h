@@ -46,8 +46,10 @@
 // tuned to a frequency typed on the PC), and INFO says the squelch (sq).
 // 6: also AUDIO (what the radio is playing, FM or DMR, sent to the PC as
 // frames of their own while the companion asks for it), and INFO says whether
-// it is on (au).
-#define APRS_KISS_LINK_VERSION 6
+// it is on (au). 7: also PTT (the radio keyed for the PC's sound, which the PC
+// sends as frames of their own, pcTx.c), and PTT end when the radio ended such
+// a transmission by itself.
+#define APRS_KISS_LINK_VERSION 7
 
 // Interrupt context, from CDC_Receive_FS(), for every USB packet that is not for
 // the hotspot and does not continue a CPS request. Returns true when the packet

@@ -56,6 +56,8 @@
 #include "functions/aprsDecode.h"
 #include "functions/aprsKiss.h"
 #include "functions/hangRecorder.h"
+#include "user_interface/menuFmTxTest.h"
+#include "functions/pcTx.h"
 
 #if defined(USING_EXTERNAL_DEBUGGER)
 #include "SeggerRTT/RTT/SEGGER_RTT.h"
@@ -549,6 +551,19 @@ void applicationMainTask(void)
 				key_event = EVENT_KEY_NONE;
 				keyboardReset();
 			}
+		}
+
+		// (MD-9600 port) While the PC has the radio keyed (pcTx.c), the first
+		// touch of the radio's own keys, PTT or knob ends that transmission,
+		// and does nothing else: what is read is thrown away until it has all
+		// been let go, so that the PTT that ended it does not key the radio again.
+		if (pcTxRadioTouched((((key_event != EVENT_KEY_NONE) && (keys.key != 0)) || ((button_event != EVENT_BUTTON_NONE) && (buttons != BUTTON_NONE))),
+				((keys.key != 0) || ((buttons & BUTTON_PTT) != 0))))
+		{
+			button_event = EVENT_BUTTON_NONE;
+			key_event = EVENT_KEY_NONE;
+			buttons &= ~BUTTON_PTT;
+			keyboardReset();
 		}
 
 		// Lockscreen shouldn't be called on KEY_POWER down event,
@@ -1346,6 +1361,7 @@ void applicationMainTask(void)
 		voxTick();
 		gpsTick();
 		aprsBeaconingTick(&ev);
+		fmTxTestTick(&ev); // test image: ends an FM TX test on time, on PTT, or when its screen is left
 		settingsSaveIfNeeded(false);
 
 		if (((trxTransmissionEnabled || trxIsTransmitting) == false))

@@ -1,7 +1,7 @@
 #ifndef HOSTTEST_CODEPLUG_H
 #define HOSTTEST_CODEPLUG_H
 #include "main.h"
-typedef struct { uint32_t rxFreq; uint32_t txFreq; uint16_t rxTone; uint8_t aprsConfigIndex; } struct_codeplugChannel_t;
+typedef struct { uint32_t rxFreq; uint32_t txFreq; uint16_t rxTone; uint8_t aprsConfigIndex; uint8_t tot; } struct_codeplugChannel_t; // tot: the time-out timer, in 15s, 0 for none
 typedef enum { CHANNEL_FLAG_OUT_OF_BAND = 0, CHANNEL_FLAG_RX_ONLY } ChannelFlag_t;
 uint8_t codeplugChannelGetFlag(struct_codeplugChannel_t *channelBuf, ChannelFlag_t flag);
 

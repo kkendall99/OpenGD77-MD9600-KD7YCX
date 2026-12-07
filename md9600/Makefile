@@ -171,6 +171,7 @@ HOSTTEST_SRC := hosttest/test_aprs.c \
 	$(FW)/application/source/user_interface/menuLogs.c \
 	$(FW)/application/source/functions/aprsKiss.c \
 	$(FW)/application/source/functions/usbAudio.c \
+	$(FW)/application/source/functions/pcTx.c \
 	$(FW)/USB_DEVICE/App/usbd_cdc_if.c
 
 hosttest: $(HOSTTEST_BIN)

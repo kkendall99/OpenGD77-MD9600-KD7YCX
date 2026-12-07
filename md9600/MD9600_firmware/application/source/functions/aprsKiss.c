@@ -73,6 +73,12 @@
 //  STAT and the lists, which can wait. Only during a HELLO session, and not
 //  while the CPS is asking for something.
 //
+//  The PC's sound on the air. The companion's PTT key says PTT on and PTT off;
+//  in between it sends its sound as frames of a command of their own (8), the
+//  same shape as the radio's sound going the other way. They go straight from
+//  the USB interrupt to pcTx.c, which keys the radio, plays them on the beep
+//  pin and unkeys; a transmission the PC leaves on is ended there too.
+//
 //  The link is on while a program has said HELLO in the last 35 seconds (the
 //  companion repeats it every ten), or while the USB KISS setting is on. It is
 //  off in hotspot mode, and the setting's link pauses from the CPS's C 0 or
@@ -87,6 +93,7 @@
 #include "functions/ticks.h"
 #include "functions/trx.h"
 #include "functions/usbAudio.h"
+#include "functions/pcTx.h"
 #include "usb/usb_com.h"
 
 #define KISS_FEND               0xC0
@@ -99,6 +106,7 @@
 #define KISS_CMD_SLOT_TIME      0x03
 #define KISS_CMD_COMPANION      0x06
 #define KISS_CMD_AUDIO          0x07  // to the PC only: what the radio is playing (usbAudio.h)
+#define KISS_CMD_PC_SOUND       0x08  // from the PC only: its sound, for the transmitter (pcTx.h)
 #define KISS_CMD_RETURN         0xFF
 
 #define KISS_QUEUE_SIZE         512U  // frames from the PC waiting to go on the air
@@ -138,7 +146,8 @@ typedef enum
 	RX_TO_QUEUE,
 	RX_TO_CTL,
 	RX_TO_PARAM,
-	RX_TO_BYE     // a companion message while the last is unread: only BYE is taken
+	RX_TO_BYE,    // a companion message while the last is unread: only BYE is taken
+	RX_TO_SOUND   // the PC's sound: byte by byte to pcTx.c
 } kissRxTarget_t;
 
 typedef enum
@@ -206,7 +215,10 @@ static bool              kissInfoWide;               // 25kHz: FM on the radio's
 static uint8_t           kissInfoSquelch;            // 1 to 21 as the radio counts it; 0 on DMR
 static uint8_t           kissScanSeen;               // the scan as the last look for a new INFO found it
 static const char       *kissAnswer;                 // "ok" or a refusal, waiting to go to the companion,
-static const char       *kissAnswerTo;               // and the request it answers: SELECT, SCAN, MODE, POWER, SQUELCH or TUNE
+static const char       *kissAnswerTo;               // and the request it answers: SELECT, SCAN, MODE, POWER, SQUELCH, TUNE, AUDIO or PTT
+static const char       *kissPttEnded;               // why the radio ended a transmission of the PC's by itself, to be told
+static bool               kissPttDonePending;         // kissPttDone is to be told
+static pcTxReport_t       kissPttDone;                // what became of the PC's last transmission
 static uint32_t          kissStatSampleAt;
 static bool              kissStatPending;            // the companion is due a STAT
 static bool              kissStatRx;                 // the lights and the power as last looked at
@@ -282,6 +294,11 @@ static void kissRxStartBody(uint8_t cmd)
 			kissRxTarget = RX_TO_PARAM;
 			break;
 
+		case KISS_CMD_PC_SOUND:
+			kissRxTarget = RX_TO_SOUND;
+			pcTxFrameBegin();
+			break;
+
 		default:
 			kissRxTarget = RX_TO_NOWHERE;
 			break;
@@ -326,6 +343,10 @@ static void kissRxStore(uint8_t b)
 			{
 				kissRxTarget = RX_TO_NOWHERE; // some other message: dropped
 			}
+			break;
+
+		case RX_TO_SOUND:
+			pcTxFrameByte(kissRxCount, b);
 			break;
 
 		default:
@@ -376,6 +397,10 @@ static void kissRxEndFrame(void)
 			{
 				kissByeWaiting = true;
 			}
+			break;
+
+		case RX_TO_SOUND:
+			pcTxFrameEnd(kissRxCount);
 			break;
 
 		case RX_TO_PARAM:
@@ -537,6 +562,8 @@ void aprsKissCpsBegin(void)
 	kissStatPending = false;
 	kissTxAnswer = NULL;
 	kissAnswer = NULL;
+	kissPttEnded = NULL;
+	kissPttDonePending = false;
 	kissListWhat = LIST_NONE;
 	kissHeldLen = 0;
 }
@@ -676,6 +703,8 @@ static void kissBye(void)
 	kissStatPending = false;
 	kissTxAnswer = NULL;
 	kissAnswer = NULL;
+	kissPttEnded = NULL;
+	kissPttDonePending = false;
 	kissListWhat = LIST_NONE;
 }
 
@@ -698,6 +727,8 @@ static void kissHandleCompanionMessage(uint32_t now)
 			// Nothing from before belongs to this program.
 			kissTxAnswer = NULL;
 			kissAnswer = NULL;
+			kissPttEnded = NULL;
+			kissPttDonePending = false;
 			kissListWhat = LIST_NONE;
 			kissStatDbmHeld = false;
 		}
@@ -852,6 +883,34 @@ static void kissHandleCompanionMessage(uint32_t now)
 		{
 			usbAudioSetOn(what[1] == 'n');
 			kissAnswerWith(NULL); // INFO follows, and says how it stands
+		}
+		else
+		{
+			kissAnswer = "bad request";
+		}
+	}
+	else if (kissIsWord(text, "PTT"))
+	{
+		const char *what = &text[3];
+
+		while (*what == ' ')
+		{
+			what++;
+		}
+
+		// The companion's PTT key: the radio keyed for the PC's sound, and
+		// let go again once what has come has played (pcTx.c).
+		kissAnswerTo = "PTT";
+		if (kissIsWord(what, "on"))
+		{
+			const char *why = pcTxOn(kissFrameInHand());
+
+			kissAnswer = ((why != NULL) ? why : "ok");
+		}
+		else if (kissIsWord(what, "off"))
+		{
+			pcTxOff();
+			kissAnswer = "ok";
 		}
 		else
 		{
@@ -1253,6 +1312,8 @@ typedef enum
 	OUT_NOTHING = 0,
 	OUT_TX_ANSWER,
 	OUT_ANSWER,
+	OUT_PTT_ENDED,
+	OUT_PTT_DONE,
 	OUT_INFO,
 	OUT_PACKET,
 	OUT_AUDIO,
@@ -1280,6 +1341,20 @@ static void kissUsbOut(uint32_t now)
 	{
 		what = OUT_ANSWER;
 		snprintf(text, sizeof(text), "%s %s%s", kissAnswerTo, ((strcmp(kissAnswer, "ok") == 0) ? "" : "no "), kissAnswer);
+		len = kissFrame(out, KISS_CMD_COMPANION, (const uint8_t *) text, strlen(text));
+	}
+	else if (kissHello && (kissPttEnded != NULL))
+	{
+		what = OUT_PTT_ENDED;
+		snprintf(text, sizeof(text), "PTT end %s", kissPttEnded);
+		len = kissFrame(out, KISS_CMD_COMPANION, (const uint8_t *) text, strlen(text));
+	}
+	else if (kissHello && kissPttDonePending)
+	{
+		what = OUT_PTT_DONE;
+		snprintf(text, sizeof(text), "PTT done frames=%lu lost=%lu missed=%lu gaps=%lu skips=%lu khz=%u",
+				(unsigned long) kissPttDone.frames, (unsigned long) kissPttDone.lost, (unsigned long) kissPttDone.missed,
+				(unsigned long) kissPttDone.gaps, (unsigned long) kissPttDone.skips, (unsigned) kissPttDone.khz);
 		len = kissFrame(out, KISS_CMD_COMPANION, (const uint8_t *) text, strlen(text));
 	}
 	else if (kissHello && kissInfoPending)
@@ -1317,6 +1392,8 @@ static void kissUsbOut(uint32_t now)
 		// Nobody to tell: the setting's link, or a session that has ended.
 		kissTxAnswer = NULL;
 		kissAnswer = NULL;
+		kissPttEnded = NULL;
+		kissPttDonePending = false;
 		kissListWhat = LIST_NONE;
 		kissUsbWaiting = false;
 		return;
@@ -1346,6 +1423,14 @@ static void kissUsbOut(uint32_t now)
 
 		case OUT_ANSWER:
 			kissAnswer = NULL;
+			break;
+
+		case OUT_PTT_ENDED:
+			kissPttEnded = NULL;
+			break;
+
+		case OUT_PTT_DONE:
+			kissPttDonePending = false;
 			break;
 
 		case OUT_INFO:
@@ -1483,6 +1568,18 @@ void aprsKissTick(void)
 	if (linkOn == false)
 	{
 		kissHeldLen = 0;
+	}
+
+	// The PC's transmission, which ends with the session however that ended:
+	// nobody is left to let go of the key.
+	pcTxTick(now, (kissHello && (settingsUsbMode != USB_MODE_HOTSPOT)));
+	if (kissPttEnded == NULL)
+	{
+		kissPttEnded = pcTxTakeEnded();
+	}
+	if ((kissPttDonePending == false) && pcTxTakeReport(&kissPttDone))
+	{
+		kissPttDonePending = kissHello; // told only to a companion still there
 	}
 
 	kissTxTick(now, linkOn);

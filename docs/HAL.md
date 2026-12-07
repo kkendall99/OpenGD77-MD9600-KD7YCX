@@ -41,7 +41,7 @@ Differences from the handheld that matter most when porting code:
 | Display | 160×128 colour | 128×64 one colour |
 | FM speaker audio | Through the AT1846S | Analogue path switched by GPIO, not through the HR-C6000 |
 | CTCSS/DCS receive | AT1846S | HR-C6000 |
-| CCM RAM | Used | Unused (see section 3) |
+| CCM RAM | Used | Nearly unused: one 4 KB buffer (see section 3) |
 | Power switch | Hardware | Software standby (see section 12) |
 
 ---
@@ -100,7 +100,7 @@ The linker script is `STM32F405VGTX_FLASH.ld`.
 | Region | Size | State |
 |---|---|---|
 | Main RAM, 0x20000000 | 128 KB | Nearly full. In the port build about 8 KB separated the end of static data from the top of the stack at v1.0; 6,052 bytes with everything since (dev-instructions 3.3 has the count) |
-| CCM RAM, 0x10000000 | 64 KB | **Completely unused on the MD-9600.** The linker section for it is commented out |
+| CCM RAM, 0x10000000 | 64 KB | **Nearly unused on the MD-9600.** Since 7 December 2026 the port's `.ccmbuffers` section (NOLOAD: neither loaded nor cleared) holds the 4 KB ring of the PC's sound (`pcTx.c`). TA8BMO's `.ccmram` section is still commented out |
 | Backup RAM (`BKPSRAM_BASE`) | 4 KB | Survives a reset. Holds the "radio is in standby" flag |
 
 Things to know about RAM:
@@ -172,8 +172,8 @@ From `Core/Inc/main.h` and `MD9600_firmware.ioc`. "Out" and "In" are plain GPIO.
 | PA3 | VOX | ADC1 ch 3 | Microphone level, used for VOX and the transmit level meter |
 | PC3 | RX_2T/5T | ADC2 ch 13 | Not read by the stock firmware. **The port samples it as receive audio** (section 14). By its name, received audio for two-tone / five-tone decoding *(inferred, untested)* |
 | PA2 | QT/DQT_IN | ADC2 ch 2 | **Never read by the firmware.** By its name, the sub-audible (CTCSS/DCS) part of received audio *(inferred)* |
-| PC7 | CTC/DCS_PWM | Out | Unused. TYT's firmware generated CTCSS on it; OpenGD77 uses the HR-C6000 instead |
-| PC8 | BEEP_PWM | Out | Unused. Beeps come from the HR-C6000 |
+| PC7 | CTC/DCS_PWM | Out | Unused. TYT's firmware generated CTCSS on it; OpenGD77 uses the HR-C6000 instead. A 1 kHz square wave on it (TIM8 channel 2, AF3) reached the air only faintly (user, 7 December 2026): a low-pass sub-tone path |
+| PC8 | BEEP_PWM | Out | Unused by the firmware. Beeps come from the HR-C6000. **PWM on it reaches the FM transmitter cleanly** with 0xE0 bit 1 set and bit 6 (microphone) off: a 1 kHz square wave from TIM8 channel 3 (AF3) was heard as a very clear tone (user, 7 December 2026, [fm-audio-input.md](fm-audio-input.md)). That it enters through the C6000's second input is likely, not proven. It also plays from the speaker when the beep amplifier is on (`enableAudioAmp(AUDIO_AMP_MODE_BEEP)`), receiving, with 0xE0 bit 1 off (user, 7 December 2026): TYT's beep line |
 
 ### HR-C6000
 
@@ -294,10 +294,20 @@ FM deviation values written to register 0x35: VHF 0x68 (25 kHz) / 0x40 (12.5 kHz
 | 6 (0x40) | "Mic input to Line in 1". Set = microphone is digitised |
 | 5, 4 | Undocumented |
 | 3, 0 (0x09) | Set in every mode. Comments mention "LineOut2" and "I2S slave mode" |
+| 1 (0x02) | The C6000's second analogue input (Mic_p, after OpenRTX). Not set by the firmware. With it set and bit 6 off, PWM on PC8 is transmitted (7 December 2026) |
 
 Related: register 0xE2 bit 1 enables the DAC to line out (`HRC6000SetLineOut()`); 0xE4 is microphone gain (`0xE0 + gain`); 0x37 is codec DAC gain.
 
-**Who writes it.** `HRC6000SetFMRx()` (0x89), `HRC6000SetFMTx()` (0xC9) and `HRC6000SetDMR()` write the whole register on every change of mode or direction. `HRC6000SetMic()` changes bit 6 alone; the APRS transmitter uses it to switch the microphone off for the length of a packet. The port's receive capture (`fmAudioTap.c`) saves the register, changes it while the squelch is open, and puts the saved value back afterwards. **Code that saves and restores this register must not restore it once the radio has gone to transmit or to DMR:** the value it saved belongs to receive, and written back during transmit it switches the microphone off. That was a fault in v1.0, found by reading the code and reproduced in the PC test; it was never reported from a radio.
+**Who writes it.** `HRC6000SetFMRx()` (0x89), `HRC6000SetFMTx()` (0xC9) and `HRC6000SetDMR()` write the whole register on every change of mode or direction. `HRC6000SetMic()` changes bit 6 alone; the APRS transmitter uses it to switch the microphone off for the length of a packet. The port's receive capture (`fmAudioTap.c`) saves the register, changes it while the squelch is open, and puts the saved value back afterwards. The port's PTT from the PC (`pcTx.c`) writes 0x8B after keying (microphone off, second input on, for PC8's PWM) and lets `HRC6000SetFMRx()` put 0x89 back when it unkeys. **Code that saves and restores this register must not restore it once the radio has gone to transmit or to DMR:** the value it saved belongs to receive, and written back during transmit it switches the microphone off. That was a fault in v1.0, found by reading the code and reproduced in the PC test; it was never reported from a radio.
+
+### FM data area (RAM 0x030 to 0x42F)
+
+Found 7 December 2026 ([fm-audio-input.md](fm-audio-input.md), tests R0a and R0b). In FM mode the C6000 records audio into two 256-sample halves of its RAM, 16-bit, high byte first, 8,000 samples a second, the halves taking turns every 32 ms:
+
+- **Receiving:** the demodulated audio, into the receive RAM. Read with command 0xC2 and a long address (bit 6, then the address low byte first). Register 0x82 bit 1 is set each time a half is full.
+- **Transmitting:** the audio being sent (the microphone's), into the transmit RAM. Read with command 0xC6. 0x82 bit 7 each half.
+
+Writing the transmit RAM changes nothing on air, in every setting tried. Nothing in the firmware reads 0x82 in FM mode (the interrupt handlers act only in DMR), so a reader can clear it through 0x83 freely.
 
 ### Audio link (I2S3)
 
@@ -500,13 +510,15 @@ The ADC clock is PCLK2 / 8 = 4.5 MHz, so one conversion takes (144 + 12) / 4.5 M
 | DMA1 stream 5 | I2S transmit |
 | DMA2 stream 2 | USART1 receive (GPS) |
 | DMA2 stream 3 | **Port:** ADC2 samples (channel 1), circular, half and full interrupts |
+| TIM8 ch 3 | **Port:** PWM on PC8 (AF3) while the PC's sound is transmitted (`pcTxPwm.c`): 64 kHz carrier, an update every 8 periods (8 kHz). Off, its clock stopped, at all other times. Also the FM TX Test page |
+| DMA2 stream 1, channel 7 | **Port:** TIM8_UP to `TIM8->CCR3`, circular over 128 half-words, half and full interrupts at priority 5 (`DMA2_Stream1_IRQHandler`) |
 | DMA1 streams 1, 3 | USART3 (remote head) |
 | EXTI 0, 1, 2 | HR-C6000 interrupts |
 | EXTI 10 | Rotary encoder |
 
 All application interrupts are at priority 5, the highest level from which FreeRTOS calls are allowed. TIM14 is at 3.
 
-Free, as far as the source shows: I2C1 (configured, unused), TIM1, TIM5, TIM7–TIM13, and the DMA2 streams other than 2 and 3.
+Free, as far as the source shows: I2C1 (configured, unused), TIM1, TIM5, TIM7, TIM9–TIM13, and the DMA2 streams other than 1, 2 and 3.
 
 **There is no watchdog.** The hardware watchdog modules are not compiled in, and `watchdogRun()` is an empty function on this radio. A loop that never returns hangs the radio until power is removed; a loop that runs for seconds only freezes the display and keys for that long.
 

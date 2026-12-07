@@ -1,0 +1,606 @@
+/*
+ * Copyright (C) 2026 KD7YCX (MD-9600 port)
+ *
+ * The PC's sound on the air: the OpenGD77 Companion's PTT key.
+ *
+ *
+ * Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions
+ * are met:
+ *
+ * 1. Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer.
+ *
+ * 2. Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer
+ *    in the documentation and/or other materials provided with the distribution.
+ *
+ * 3. Neither the name of the copyright holder nor the names of its contributors may be used to endorse or promote products derived
+ *    from this software without specific prior written permission.
+ *
+ * 4. Use of this source code or binary releases for commercial purposes is strictly forbidden. This includes, without limitation,
+ *    incorporation in a commercial product or incorporation into a product or project which allows commercial use.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+ * LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+ * HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+ * LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+ * ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE
+ * USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ *
+ */
+
+// ---------------------------------------------------------------------------
+// How the PC's sound gets on the air (docs/fm-audio-input.md, section 10)
+//
+// The C6000 takes no sound from the processor on FM: its "FM data area" only
+// records. What does reach the transmitter is the beep pin, PC8, with the
+// codec register 0xE0 set to 0x8B (microphone off, the C6000's second
+// analogue input on). A PWM on that pin, its width changed 8000 times a
+// second, is a sound the radio's own filters smooth (pcTxPwm.c): 64kHz, with
+// which a WAV file from the companion went out perfectly (user, 7 December
+// 2026). The test page can try others (pcTx.h).
+//
+// The companion says "PTT on" (aprsKiss.c), the radio keys as an APRS packet
+// keys it, and the PC sends its sound as KISS frames of command 8: a number,
+// a kind, 160 samples of 20ms a byte each, mu-law, as the radio's own sound
+// goes the other way. The USB interrupt puts the samples in a ring of 512ms;
+// the DMA interrupt takes them out at 8000 a second. Nothing plays until
+// 150ms have come, so that the PC's unevenness (a frame late here, three at
+// once there) is not heard. A ring that runs dry while still keyed plays
+// silence and waits for 60ms more; one that holds more than 400ms skips back
+// to 150ms. "PTT off" plays what has come, then the radio unkeys.
+//
+// At the start the pin's average rises from nothing to the middle over 70ms,
+// and at the end it falls again, so that the step is not a thump on the air.
+//
+// A transmission the PC has left on is ended by the radio: no sound for a
+// second and a half (the program has stopped, the cable is out), the
+// channel's time-out timer (five minutes when the channel has none), the end
+// of the companion's session, or the first touch of the radio's own keys,
+// PTT or knob: the person at the radio always wins.
+//
+// One writer each: the USB interrupt moves ptHead, the DMA interrupt ptTail,
+// and both are 32-bit counts read whole. The main loop sets them only while
+// neither interrupt can touch them (before the PWM starts and frames are
+// taken).
+// ---------------------------------------------------------------------------
+#include "main.h"
+#include "functions/settings.h"
+#include "functions/rxPowerSaving.h"
+#include "functions/aprs.h"
+#include "functions/fmAudioTap.h"
+#include "functions/pcTx.h"
+#include "functions/ticks.h"
+#include "functions/trx.h"
+#include "hardware/HR-C6000.h"
+#include "interfaces/hr-c6000_spi.h"
+
+#define PT_RING_SIZE      4096U  // samples, a power of two: 512ms
+#define PT_RING_MASK      (PT_RING_SIZE - 1U)
+#define PT_PRIME_FIRST    1200U  // 150ms gathered before the first sample plays
+#define PT_PRIME_AGAIN     480U  // 60ms after the ring ran dry
+#define PT_HIGH           3200U  // 400ms waiting: skip back to PT_PRIME_FIRST
+#define PT_RAMP            560U  // samples for the pin's average to rise to the middle, or fall: 70ms
+#define PT_SILENT_MS      1500U  // no frame this long: the PC has stopped
+#define PT_LONGEST_MS   300000U  // five minutes, on a channel without a time-out timer
+#define PT_STOP_MS        1000U  // the longest a stop may take before the radio unkeys regardless
+#define PT_CODEC_E0       0x8BU  // microphone off (bit 6), the C6000's second input on (bit 1)
+
+typedef enum
+{
+	PT_OFF = 0, // not started; the pin is not driven by the timer
+	PT_RISE,    // the pin's average rising to the middle
+	PT_PRIME,   // waiting for enough sound
+	PT_PLAY,
+	PT_TONE,    // the test page's tone
+	PT_FALL,    // the pin's average falling to nothing
+	PT_DONE     // fallen: the main loop may unkey
+} ptPlay_t;
+
+// The sound waiting to play. CCM RAM: only the processor reaches it, and it
+// is the only thing there (HAL.md section 3); main RAM is short. Not cleared
+// at start: no byte is read from it that was not written first.
+__attribute__((section(".ccmbuffers"))) static uint8_t ptRing[PT_RING_SIZE];
+
+// Everything else starts at zero, so that none of it adds to the image (dev-instructions 3.3).
+static volatile uint32_t ptHead;        // samples put in: the USB interrupt's
+static volatile uint32_t ptTail;        // samples played: the DMA interrupt's
+static volatile bool     ptAccepting;   // frames are taken: the PC has the radio keyed and has not let go
+static volatile uint32_t ptFramesIn;
+static volatile uint32_t ptFramesDropped;
+static bool              ptFrameKeep;   // the frame coming in is being kept
+
+static volatile uint8_t  ptPlay;        // ptPlay_t: the DMA interrupt's once the PWM runs
+static volatile bool     ptDrain;       // the main loop's: play what has come, then fall
+static volatile bool     ptCut;         // the main loop's: fall now, and throw away what has come
+static volatile bool     ptTone;
+static volatile uint32_t ptGaps;
+static volatile uint32_t ptSkips;
+static volatile uint32_t ptMissed;
+static uint8_t           ptLastNumber;
+static bool              ptNumbered;    // ptLastNumber holds a frame's number
+static uint16_t          ptRamp;        // 0 to PT_RAMP: the pin's average, as a share of the middle
+static uint16_t          ptPrimeAt;
+static uint8_t           ptToneStep;
+static uint8_t           ptToneKind;    // PC_TX_TONE_SINE or _SQUARE
+static uint8_t           ptCarrierSet;  // 0: the default, PTT's; otherwise the test page's carrier + 1, while its tone plays
+static uint16_t          ptTop;         // the carrier's period in timer counts, while it runs
+static uint16_t          ptMid;         // the pin's average with no sound
+static uint16_t          ptSwing;       // the largest sample's distance from it
+static bool              ptReportReady;
+static pcTxReport_t      ptReport;
+
+static bool              ptKeyed;       // the radio is keyed for the PC
+static bool              ptStopping;
+static bool              ptCodecSet;    // 0xE0 has been written for this transmission
+static bool              ptTouchHeld;
+static uint32_t          ptKeyedAt;
+static uint32_t          ptStopAt;
+static uint32_t          ptLastFrameAt;
+static uint32_t          ptFramesSeen;
+static const char       *ptEndWhy;      // why the radio is ending it, for the companion
+static const char       *ptEndPending;
+
+// 1kHz at 8000 samples a second, at 80% of the largest sample.
+static const int16_t ptToneWave[8] = { 0, 18536, 26214, 18536, 0, -18536, -26214, -18536 };
+
+static const uint16_t ptTops[PC_TX_CARRIERS]    = { 2250U, 1125U, 500U, 250U };
+static const uint8_t  ptPeriods[PC_TX_CARRIERS] = { 4U, 8U, 18U, 36U };
+
+static uint8_t ptCarrier(void)
+{
+	return ((ptCarrierSet != 0U) ? (uint8_t)(ptCarrierSet - 1U) : (uint8_t) PC_TX_CARRIER_DEFAULT);
+}
+
+uint16_t pcTxPwmTop(void)
+{
+	return ptTops[ptCarrier()];
+}
+
+uint8_t pcTxPwmPeriods(void)
+{
+	return ptPeriods[ptCarrier()];
+}
+
+uint16_t pcTxCarrierKhz(void)
+{
+	return (uint16_t)(72000U / ptTops[ptCarrier()]);
+}
+
+// ---------------------------------------------------------------------------
+// From the PC, in interrupt context
+// ---------------------------------------------------------------------------
+
+void pcTxFrameBegin(void)
+{
+	ptFrameKeep = (ptAccepting && ((PT_RING_SIZE - (ptHead - ptTail)) >= PC_TX_FRAME_SAMPLES));
+}
+
+void pcTxFrameByte(uint16_t index, uint8_t b)
+{
+	if ((index == 0U) && ptAccepting)
+	{
+		// The PC numbers its frames: a step is frames that never arrived.
+		if (ptNumbered && (b != (uint8_t)(ptLastNumber + 1U)))
+		{
+			ptMissed += (uint8_t)(b - (uint8_t)(ptLastNumber + 1U));
+		}
+		ptLastNumber = b;
+		ptNumbered = true;
+	}
+
+	if (ptFrameKeep == false)
+	{
+		return;
+	}
+
+	if (index == 1U)
+	{
+		ptFrameKeep = (b == PC_TX_KIND_MULAW); // a kind not known here is passed over
+	}
+	else if ((index >= PC_TX_HEADER_SIZE) && (index < PC_TX_FRAME_SIZE))
+	{
+		ptRing[(ptHead + (index - PC_TX_HEADER_SIZE)) & PT_RING_MASK] = b; // past the head: not playable until the frame is whole
+	}
+}
+
+void pcTxFrameEnd(uint16_t count)
+{
+	if (ptFrameKeep && (count == PC_TX_FRAME_SIZE))
+	{
+		ptHead = (ptHead + PC_TX_FRAME_SAMPLES);
+		ptFramesIn++;
+	}
+	else if (ptAccepting)
+	{
+		ptFramesDropped++;
+	}
+	ptFrameKeep = false;
+}
+
+// ---------------------------------------------------------------------------
+// To the pin, in the DMA's interrupt
+// ---------------------------------------------------------------------------
+
+// One byte back to a sample: G.711 mu-law, as usbAudio.c makes them.
+static int32_t ptMuLaw(uint8_t u)
+{
+	int32_t t;
+
+	u = (uint8_t) ~u;
+	t = ((int32_t)((u & 0x0FU) << 3) + 0x84) << ((u & 0x70U) >> 4);
+	return ((u & 0x80U) ? (0x84 - t) : (t - 0x84));
+}
+
+void pcTxFill(volatile uint16_t *widths, int count)
+{
+	for (int i = 0; i < count; i++)
+	{
+		int32_t s = 0;
+		int32_t w;
+
+		switch (ptPlay)
+		{
+			case PT_RISE:
+				if (ptCut)
+				{
+					ptPlay = PT_FALL;
+				}
+				else if (ptRamp < PT_RAMP)
+				{
+					ptRamp++;
+				}
+				else
+				{
+					ptPlay = (ptTone ? PT_TONE : PT_PRIME);
+				}
+				break;
+
+			case PT_PRIME:
+				{
+					uint32_t have = (ptHead - ptTail);
+
+					if (ptCut)
+					{
+						ptTail = ptHead;
+						ptPlay = PT_FALL;
+					}
+					else if ((have >= ptPrimeAt) || (ptDrain && (have > 0U)))
+					{
+						ptPlay = PT_PLAY;
+					}
+					else if (ptDrain)
+					{
+						ptPlay = PT_FALL;
+					}
+				}
+				break;
+
+			case PT_PLAY:
+				{
+					uint32_t head = ptHead;
+					uint32_t tail = ptTail;
+
+					if (ptCut)
+					{
+						ptTail = head;
+						ptPlay = PT_FALL;
+					}
+					else if (head == tail)
+					{
+						if (ptDrain)
+						{
+							ptPlay = PT_FALL;
+						}
+						else
+						{
+							ptGaps++;
+							ptPrimeAt = PT_PRIME_AGAIN;
+							ptPlay = PT_PRIME;
+						}
+					}
+					else
+					{
+						if ((head - tail) > PT_HIGH)
+						{
+							tail = (head - PT_PRIME_FIRST);
+							ptSkips++;
+						}
+						s = ptMuLaw(ptRing[tail & PT_RING_MASK]);
+						ptTail = (tail + 1U);
+					}
+				}
+				break;
+
+			case PT_TONE:
+				if (ptToneKind == PC_TX_TONE_SQUARE)
+				{
+					s = ((ptToneStep & 4U) ? -32768 : 32767);
+				}
+				else
+				{
+					s = ptToneWave[ptToneStep & 7U];
+				}
+				ptToneStep++;
+				break;
+
+			case PT_FALL:
+				if (ptRamp > 0U)
+				{
+					ptRamp--;
+				}
+				else
+				{
+					ptPlay = PT_DONE;
+				}
+				break;
+
+			default:
+				break;
+		}
+
+		w = ((((int32_t) ptMid * (int32_t) ptRamp) / (int32_t) PT_RAMP) + ((s * (int32_t) ptSwing) / 32768));
+		if (w < 0)
+		{
+			w = 0;
+		}
+		else if (w > (int32_t)(ptTop - 1U))
+		{
+			w = (int32_t)(ptTop - 1U);
+		}
+		widths[i] = (uint16_t) w;
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Main loop
+// ---------------------------------------------------------------------------
+
+// The pin's sound in, the microphone out. The SPI link may be busy: tried
+// again on the next pass until it takes.
+static bool ptSetCodec(void)
+{
+	return (SPI0WritePageRegByte(0x04, 0xE0, PT_CODEC_E0) == 0);
+}
+
+// The player from silence, for a transmission or the test page's tone.
+static void ptPlayerReset(bool tone)
+{
+	ptAccepting = false;
+	if (tone == false)
+	{
+		ptCarrierSet = 0; // PTT: always the default carrier
+	}
+	ptHead = 0;
+	ptTail = 0;
+	ptRamp = 0;
+	ptTop = pcTxPwmTop();
+	ptMid = (uint16_t)(ptTop / 2U);
+	ptSwing = (uint16_t)(ptMid - 2U);
+	ptPrimeAt = PT_PRIME_FIRST;
+	ptDrain = false;
+	ptCut = false;
+	ptTone = tone;
+	ptToneStep = 0;
+	ptFramesIn = 0;
+	ptFramesDropped = 0;
+	ptGaps = 0;
+	ptSkips = 0;
+	ptMissed = 0;
+	ptNumbered = false;
+	ptPlay = PT_RISE;
+}
+
+static void ptStop(bool cut, const char *why)
+{
+	if (ptKeyed == false)
+	{
+		return;
+	}
+
+	ptAccepting = false;
+	if (cut)
+	{
+		ptCut = true;
+	}
+	else
+	{
+		ptDrain = true;
+	}
+
+	if (ptStopping == false)
+	{
+		ptStopping = true;
+		ptStopAt = ticksGetMillis();
+	}
+
+	if ((why != NULL) && (ptEndWhy == NULL))
+	{
+		ptEndWhy = why;
+	}
+}
+
+// As the APRS sender unkeys (aprs.c, APRS_TX_TERMINATE).
+static void ptUnkey(void)
+{
+	ptAccepting = false;
+	pcTxPwmStop();
+	ptPlay = PT_OFF;
+
+	trxTransmissionEnabled = false;
+	LedWrite(LED_RED, 0);
+	trxSetRxCSS(RADIO_DEVICE_PRIMARY, currentChannelData->rxTone);
+	trxActivateRx(true); // the codec register goes back to its receive value with the rest
+	trxIsTransmitting = false;
+
+	ptKeyed = false;
+	ptStopping = false;
+	ptEndPending = ptEndWhy;
+	ptEndWhy = NULL;
+
+	ptReport.frames = ptFramesIn;
+	ptReport.lost = ptFramesDropped;
+	ptReport.missed = ptMissed;
+	ptReport.gaps = ptGaps;
+	ptReport.skips = ptSkips;
+	ptReport.khz = pcTxCarrierKhz();
+	ptReportReady = true;
+}
+
+bool pcTxTakeReport(pcTxReport_t *report)
+{
+	if (ptReportReady == false)
+	{
+		return false;
+	}
+	*report = ptReport;
+	ptReportReady = false;
+	return true;
+}
+
+const char *pcTxOn(bool sending)
+{
+	const char *why;
+	uint32_t now = ticksGetMillis();
+
+	if (ptKeyed)
+	{
+		// Let go and pressed again while what had come was still playing:
+		// it goes on as if never let go. Once falling it is too late.
+		if (ptStopping && (ptCut == false) && ((ptPlay == PT_RISE) || (ptPlay == PT_PRIME) || (ptPlay == PT_PLAY)))
+		{
+			ptDrain = false;
+			ptStopping = false;
+			ptEndWhy = NULL;
+			ptLastFrameAt = now;
+			ptAccepting = true;
+		}
+		return (ptStopping ? "radio busy" : NULL);
+	}
+
+	if (sending)
+	{
+		return "sending"; // a packet from the PC is waiting for the channel, or going out
+	}
+
+	why = aprsSendCheck(); // transmitting already, FM only, scanning, RX only, out of band
+	if (why != NULL)
+	{
+		return why;
+	}
+
+	// Keyed as an APRS packet keys the radio (aprsKeyAndStart()): the receive
+	// capture lets go of the codec first.
+	fmAudioTapRelease();
+	rxPowerSavingSetState(ECOPHASE_POWERSAVE_INACTIVE);
+	LedWrite(LED_GREEN, 0);
+	LedWrite(LED_RED, 1);
+	HRC6000ClearIsWakingState();
+	trxSetTX(); // HRC6000SetFMTx() turns the microphone on: 0xE0 is written after it
+
+	ptPlayerReset(false);
+	ptCodecSet = ptSetCodec();
+	pcTxPwmStart();
+
+	ptReportReady = false;
+	ptKeyed = true;
+	ptStopping = false;
+	ptEndWhy = NULL;
+	ptEndPending = NULL;
+	ptKeyedAt = now;
+	ptLastFrameAt = now;
+	ptFramesSeen = ptFramesIn;
+	ptAccepting = true;
+	return NULL;
+}
+
+void pcTxOff(void)
+{
+	ptStop(false, NULL);
+}
+
+bool pcTxIsOn(void)
+{
+	return ptKeyed;
+}
+
+void pcTxTick(uint32_t now, bool sessionOn)
+{
+	if (ptKeyed == false)
+	{
+		return;
+	}
+
+	if (ptCodecSet == false)
+	{
+		ptCodecSet = ptSetCodec();
+	}
+
+	if (ptFramesIn != ptFramesSeen)
+	{
+		ptFramesSeen = ptFramesIn;
+		ptLastFrameAt = now;
+	}
+
+	if (sessionOn == false)
+	{
+		ptStop(true, NULL); // nobody to tell
+	}
+	else if (ptStopping == false)
+	{
+		uint32_t longest = ((currentChannelData->tot != 0U) ? (currentChannelData->tot * 15000U) : PT_LONGEST_MS);
+
+		if ((now - ptKeyedAt) >= longest)
+		{
+			ptStop(true, "time out");
+		}
+		else if ((now - ptLastFrameAt) >= PT_SILENT_MS)
+		{
+			ptStop(false, "no sound");
+		}
+	}
+
+	if ((ptStopping && (ptPlay == PT_DONE)) || (ptStopping && ((now - ptStopAt) >= PT_STOP_MS)))
+	{
+		ptUnkey();
+	}
+}
+
+const char *pcTxTakeEnded(void)
+{
+	const char *why = ptEndPending;
+
+	ptEndPending = NULL;
+	return why;
+}
+
+bool pcTxRadioTouched(bool touched, bool held)
+{
+	if ((ptKeyed == false) && (ptTouchHeld == false))
+	{
+		return false;
+	}
+
+	if (ptKeyed && touched)
+	{
+		ptStop(true, "radio");
+	}
+	ptTouchHeld = held;
+	return true;
+}
+
+void pcTxTestTone(uint8_t tone, uint8_t carrier)
+{
+	if (tone != PC_TX_TONE_OFF)
+	{
+		ptCarrierSet = ((carrier < PC_TX_CARRIERS) ? (uint8_t)(carrier + 1U) : 0U);
+		ptPlayerReset(true);
+		ptToneKind = tone;
+		pcTxPwmStart();
+	}
+	else
+	{
+		pcTxPwmStop();
+		ptPlay = PT_OFF;
+		ptTone = false;
+		ptCarrierSet = 0;
+	}
+}

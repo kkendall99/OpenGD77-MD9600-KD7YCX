@@ -54,6 +54,7 @@
 #include "functions/aprsKiss.h"
 #include "functions/aprsKissRadio.h"
 #include "functions/usbAudio.h"
+#include "functions/pcTx.h"
 #include "usb/usb_com.h"
 
 static int failures = 0;
@@ -67,6 +68,10 @@ uint16_t i2s_Rx_Buffer[NUM_I2S_BUFFERS][2][WAV_BUFFER_SIZE];
 volatile bool isSending = false;
 volatile bool isReceiving = false;
 void (*i2sRxTapCallback)(uint32_t bufNum) = NULL;
+
+// The FM transmit test page that Logs opens (menuFmTxTest.c) is not under test.
+void fmTxTestOpen(void) { }
+bool fmTxTestHandle(uiEvent_t *ev) { (void) ev; return false; }
 
 const int16_t MELODY_ACK_BEEP[] = { 0 };
 const int16_t MELODY_NACK_BEEP[] = { 0 };
@@ -1147,6 +1152,33 @@ static void simTransmitTick(void) // one millisecond
 	}
 }
 
+// The beep pin's PWM and the DMA that feeds it (pcTxPwm.c). While it runs,
+// simPcTxTick() takes eight widths a millisecond, as the DMA would, and keeps
+// them as distances from the pin's middle: what the transmitter was fed.
+static bool    simPwmOn = false;
+static int     simPwmStarts = 0;
+static int16_t simPwmLog[48000]; // six seconds
+static int     simPwmLogLen = 0;
+void pcTxPwmStart(void) { simPwmOn = true; simPwmStarts++; }
+void pcTxPwmStop(void) { simPwmOn = false; }
+
+static void simPcTxTick(void) // one millisecond
+{
+	volatile uint16_t w[8];
+
+	if (simPwmOn == false)
+	{
+		return;
+	}
+
+	pcTxFill(w, 8);
+	for (int i = 0; i < 8; i++)
+	{
+		// In the first build's counts (a period of 1125), whatever the carrier, so that one scale measures them all.
+		if (simPwmLogLen < (int)(sizeof(simPwmLog) / sizeof(simPwmLog[0]))) { simPwmLog[simPwmLogLen++] = (int16_t)((((int) w[i] * 2) - (int) pcTxPwmTop()) * 1125 / (2 * (int) pcTxPwmTop())); }
+	}
+}
+
 static int kbPending; // the simulated keypad, further down
 
 // A block of samples on each route that is running, as the two audio
@@ -1233,6 +1265,7 @@ static void simPass(bool hasSignal)
 	aprsKissTick();
 
 	simTransmitTick();
+	simPcTxTick();
 
 	// While a packet goes out on a channel that has an APRS configuration, the
 	// main loop does not read the keys: it calls keyboardReset() every pass
@@ -1793,6 +1826,8 @@ static const char *pcTransmit(const char *from, const char *to, const char *digi
 // Returns how many came, the last included.
 #define PC_LINES 40
 static char pcLines[PC_LINES][300];
+static char pcLastPttDone[96];
+
 static int pcCollect(const char *until, uint32_t ms)
 {
 	uint32_t end = (simMillis + ms);
@@ -1804,6 +1839,7 @@ static int pcCollect(const char *until, uint32_t ms)
 
 		if (t[0] == 0) { break; }
 		if (strncmp(t, "INFO ", 5) == 0) { snprintf(pcLastInfo, sizeof(pcLastInfo), "%s", t); continue; }
+		if (strncmp(t, "PTT done ", 9) == 0) { snprintf(pcLastPttDone, sizeof(pcLastPttDone), "%s", t); continue; } // the report after a transmission: checked where wanted
 		if (count < PC_LINES) { snprintf(pcLines[count], sizeof(pcLines[count]), "%s", t); }
 		count++;
 		if (strncmp(t, until, strlen(until)) == 0) { break; }
@@ -1977,6 +2013,57 @@ static uint8_t muLawReference(int16_t pcm)
 	sample += 0x84;
 	range = ranges[(sample >> 7) & 0xFF];
 	return (uint8_t) ~(sign | (range << 4) | ((sample >> (range + 3)) & 0x0F));
+}
+
+// ---------------------------------------------------------------------------
+// The PC's sound on the air (section 18, and radiosim)
+// ---------------------------------------------------------------------------
+
+// One frame of the PC's sound, KISS command 8: a number, the kind, 160
+// samples of a tone, mu-law, as the companion sends it.
+static uint8_t pttSeq = 0;
+static double  pttPhase = 0.0;
+static void pcSendSoundFrame(double hz, double amp)
+{
+	uint8_t f[PC_TX_FRAME_SIZE];
+
+	f[0] = pttSeq++;
+	f[1] = PC_TX_KIND_MULAW;
+	for (int i = 0; i < (int) PC_TX_FRAME_SAMPLES; i++)
+	{
+		f[PC_TX_HEADER_SIZE + i] = muLawReference((int16_t)(amp * sin(pttPhase)));
+		pttPhase += ((2.0 * M_PI * hz) / 8000.0);
+	}
+	pcSendKiss(0x08, f, (int) PC_TX_FRAME_SIZE);
+}
+
+// frames frames of a tone, one every 20ms, as a PC streams them.
+static void pcStreamTone(int frames, double hz, double amp)
+{
+	for (int n = 0; n < frames; n++)
+	{
+		pcSendSoundFrame(hz, amp);
+		for (int i = 0; i < 20; i++) { simPass(false); }
+	}
+}
+
+// The tone the beep pin played, from simPwmLog: whole cycles (each a swing
+// from under -100 to over +100, so that the pin's slow rise and fall at the
+// ends count for nothing), and the largest swing above the middle.
+static void pwmTone(int *cycles, int *peak)
+{
+	bool low = true;
+
+	*cycles = 0;
+	*peak = 0;
+	for (int i = 0; i < simPwmLogLen; i++)
+	{
+		int v = simPwmLog[i];
+
+		if (v > *peak) { *peak = v; }
+		if (low && (v > 100)) { (*cycles)++; low = false; }
+		else if (v < -100) { low = true; }
+	}
 }
 
 #define SOUND_MAX (8000 * 12)
@@ -3505,7 +3592,7 @@ int main(void)
 		// --- INFO says where the radio is, and its name goes last
 		pcSay("HELLO v=2");
 		txt = pcAwaitInfo(100);
-		CHECK(strstr(txt, " v=6 ") != NULL, "INFO is not version 6: '%s'", txt);
+		CHECK(strstr(txt, " v=7 ") != NULL, "INFO is not version 7: '%s'", txt);
 		CHECK(strstr(txt, " zone=0 ch=1 sq=10 au=0 name=APRS") != NULL, "INFO does not end zone=0 ch=1 sq=10 au=0 name=APRS: '%s'", txt);
 		CHECK(strstr(txt, " lat=") == NULL, "INFO has a location the radio does not have: '%s'", txt);
 		printf("  HELLO > %s\n", txt);
@@ -3688,7 +3775,7 @@ int main(void)
 		pcStatWanted = true;
 		txt = pcAwaitText(100);
 		pcStatWanted = false;
-		CHECK(strncmp(txt, "INFO v=6 ", 9) == 0, "the first thing after HELLO was '%s', expected INFO v=6", txt);
+		CHECK(strncmp(txt, "INFO v=7 ", 9) == 0, "the first thing after HELLO was '%s', expected INFO v=7", txt);
 		txt = pcAwaitStat(250);
 		CHECK(strcmp(txt, "STAT rx=0 tx=0 s=-121 pw=25000 scan=0") == 0, "the first STAT: '%s'", txt);
 		printf("  HELLO > INFO > %s, %ums after HELLO\n", txt, (unsigned)(simMillis - at));
@@ -4246,7 +4333,7 @@ int main(void)
 		// --- INFO says the link's version and the squelch of an FM channel
 		pcSay("HELLO v=1");
 		txt = pcAwaitInfo(100);
-		CHECK(strncmp(txt, "INFO v=6 ", 9) == 0, "the link's version in INFO: '%s'", txt);
+		CHECK(strncmp(txt, "INFO v=7 ", 9) == 0, "the link's version in INFO: '%s'", txt);
 		CHECK(strstr(txt, " zone=0 ch=1 sq=10 au=0 name=APRS") != NULL, "the squelch in INFO, before the sound and the name: '%s'", txt);
 		pcWatch(300);
 
@@ -4908,6 +4995,163 @@ int main(void)
 		fmAudioTapSetSource(FM_TAP_SOURCE_AUTO);
 		for (int i = 0; i < 50; i++) { simPass(false); }
 		audioLen = 0;
+		pcForget();
+		printf("  %s\n", ((failures > failuresBefore) ? "FAILED" : "ok"));
+	}
+
+	printf("18. The PC's sound on the air: PTT, the frames of sound, and what ends a transmission\n");
+	{
+		int failuresBefore = failures;
+		const char *txt;
+		int cycles;
+		int peak;
+		int n;
+
+		pcForget();
+		pcSay("HELLO v=1");
+		txt = pcAwaitInfo(100);
+		CHECK(strstr(txt, " v=7 ") != NULL, "INFO does not say link version 7: '%s'", txt);
+		simMode = RADIO_MODE_ANALOG;
+		simChannelBusy = false;
+
+		// --- Refused on DMR, and while a packet from the PC waits for the channel
+		simMode = RADIO_MODE_DIGITAL;
+		txt = pcAsk("PTT on", "PTT");
+		CHECK((strcmp(txt, "PTT no FM only") == 0) && (trxTransmissionEnabled == false), "PTT on on DMR: '%s'", txt);
+		simMode = RADIO_MODE_ANALOG;
+		simChannelBusy = true;
+		pcSendFrame("KD7YCX-9", "APRS", NULL, ">waiting");
+		for (int i = 0; i < 20; i++) { simPass(false); }
+		txt = pcAsk("PTT on", "PTT");
+		CHECK((strcmp(txt, "PTT no sending") == 0) && (trxTransmissionEnabled == false), "PTT on with a packet waiting: '%s'", txt);
+		simChannelBusy = false;
+		txt = pcAwaitTx(5000);
+		CHECK(strcmp(txt, "TX ok") == 0, "the packet that waited: '%s'", txt);
+		for (int i = 0; i < 300; i++) { simPass(false); }
+		txt = pcAsk("PTT bogus", "PTT");
+		CHECK(strcmp(txt, "PTT no bad request") == 0, "PTT bogus: '%s'", txt);
+
+		// --- PTT on keys the radio, with the microphone off and the beep pin's input on
+		simPwmLogLen = 0;
+		pttPhase = 0.0;
+		txt = pcAsk("PTT on", "PTT");
+		CHECK(strcmp(txt, "PTT ok") == 0, "PTT on: '%s'", txt);
+		CHECK(trxTransmissionEnabled && (simLedRed == 1) && simPwmOn, "PTT on did not key the radio and start the pin (keyed %d, red %d, pin %d)", trxTransmissionEnabled, simLedRed, simPwmOn);
+		CHECK(simRegE0 == 0x8B, "the codec register while the PC transmits is %02X, not 8B", simRegE0);
+		txt = pcAsk("PTT on", "PTT");
+		CHECK((strcmp(txt, "PTT ok") == 0) && pcTxIsOn(), "PTT on, asked again: '%s'", txt);
+
+		// --- A second of a 1kHz tone, then PTT off: all of it is played, then the radio unkeys
+		pcStreamTone(50, 1000.0, 16000.0);
+		CHECK(trxTransmissionEnabled, "the radio unkeyed while the PC was still sending");
+		txt = pcAsk("PTT off", "PTT");
+		CHECK(strcmp(txt, "PTT ok") == 0, "PTT off: '%s'", txt);
+		for (n = 0; (n < 1000) && trxTransmissionEnabled; n++) { simPass(false); }
+		CHECK((trxTransmissionEnabled == false) && (trxIsTransmitting == false) && (simLedRed == 0) && (simPwmOn == false), "the radio was still keyed %d ms after PTT off", n);
+		CHECK(n < 400, "the radio took %d ms to unkey after PTT off, with 150ms of sound waiting", n);
+		CHECK(simRegE0 == 0x09, "the codec register after the PC's transmission is %02X, not as receive leaves it", simRegE0);
+		pwmTone(&cycles, &peak);
+		CHECK((cycles >= 999) && (cycles <= 1001), "a second of 1kHz played as %d cycles", cycles);
+		CHECK((peak >= 255) && (peak <= 285), "a tone at half of full scale swung the pin by %d, not about 273", peak);
+		CHECK(pcTxPwmTop() == 1125U, "PTT's carrier is a period of %u counts, not 1125 (64kHz)", (unsigned) pcTxPwmTop());
+		pcLastPttDone[0] = 0;
+		CHECK(pcCollect("PTT end", 300) == 0, "the radio said why it ended a transmission the PC's PTT off ended: '%s'", pcLines[0]);
+		CHECK(strcmp(pcLastPttDone, "PTT done frames=50 lost=0 missed=0 gaps=0 skips=0 khz=64") == 0, "the report after the transmission: '%s'", pcLastPttDone);
+
+		// --- Sound sent while the radio is not keyed for the PC is not kept for later
+		pcStreamTone(5, 1000.0, 16000.0);
+		simPwmLogLen = 0;
+		pcAsk("PTT on", "PTT");
+		for (int i = 0; i < 400; i++) { simPass(false); }
+		pwmTone(&cycles, &peak);
+		CHECK(cycles == 0, "sound sent before PTT on was played: %d cycles", cycles);
+
+		// --- Let go and pressed again while the sound is still playing: it carries on
+		pcStreamTone(20, 1000.0, 16000.0);
+		pcAsk("PTT off", "PTT");
+		txt = pcAsk("PTT on", "PTT");
+		CHECK((strcmp(txt, "PTT ok") == 0) && trxTransmissionEnabled, "PTT on again straight after PTT off: '%s'", txt);
+		pcStreamTone(10, 1000.0, 16000.0);
+		pcAsk("PTT off", "PTT");
+		for (n = 0; (n < 1000) && trxTransmissionEnabled; n++) { simPass(false); }
+		pwmTone(&cycles, &peak);
+		CHECK((trxTransmissionEnabled == false) && (cycles >= 599) && (cycles <= 601), "pressed again: %d cycles of 600, keyed %d", cycles, trxTransmissionEnabled);
+
+		// --- The PC stops sending without letting go: the radio unkeys by itself, and says why
+		pcAsk("PTT on", "PTT");
+		pcStreamTone(10, 1000.0, 16000.0);
+		n = pcCollect("PTT end", 3000);
+		CHECK((n >= 1) && (strcmp(pcLines[n - 1], "PTT end no sound") == 0), "the PC went quiet: '%s'", ((n >= 1) ? pcLines[n - 1] : ""));
+		CHECK(trxTransmissionEnabled == false, "the radio stayed keyed after the PC went quiet");
+
+		// --- The channel's time-out timer
+		simChannel.tot = 1; // 15 seconds
+		pcAsk("PTT on", "PTT");
+		pcStreamTone(740, 1000.0, 16000.0);
+		CHECK(trxTransmissionEnabled, "the radio unkeyed before the time-out timer's 15 seconds");
+		pcStreamTone(20, 1000.0, 16000.0);
+		for (n = 0; (n < 200) && trxTransmissionEnabled; n++) { simPass(false); }
+		CHECK(trxTransmissionEnabled == false, "the radio was still keyed after the time-out timer's 15 seconds");
+		n = pcCollect("PTT end", 300);
+		CHECK((n >= 1) && (strcmp(pcLines[n - 1], "PTT end time out") == 0), "the time-out timer: '%s'", ((n >= 1) ? pcLines[n - 1] : ""));
+		simChannel.tot = 0;
+
+		// --- A touch of the radio itself ends it, and does nothing else until let go
+		pcAsk("PTT on", "PTT");
+		pcStreamTone(10, 1000.0, 16000.0);
+		CHECK(pcTxRadioTouched(true, true), "the radio's PTT, pressed while the PC transmits, was not taken from the screen");
+		for (n = 0; (n < 300) && trxTransmissionEnabled; n++) { simPass(false); CHECK(pcTxRadioTouched(false, true), "a key held after ending the PC's transmission reached the screen"); }
+		CHECK(trxTransmissionEnabled == false, "the radio was still keyed for the PC after its own PTT was pressed");
+		CHECK(pcTxRadioTouched(false, true) && pcTxRadioTouched(false, false), "the key's release reached the screen");
+		CHECK(pcTxRadioTouched(true, true) == false, "a press after everything was let go did not reach the screen");
+		n = pcCollect("PTT end", 300);
+		CHECK((n >= 1) && (strcmp(pcLines[n - 1], "PTT end radio") == 0), "the radio's own key: '%s'", ((n >= 1) ? pcLines[n - 1] : ""));
+
+		// --- Frames lost on the way are counted, by the steps in their numbers
+		pcAsk("PTT on", "PTT");
+		pcStreamTone(10, 1000.0, 16000.0);
+		pttSeq += 3; // three frames the PC sent never arrived
+		pcStreamTone(10, 1000.0, 16000.0);
+		pcLastPttDone[0] = 0;
+		pcAsk("PTT off", "PTT");
+		for (n = 0; (n < 1000) && trxTransmissionEnabled; n++) { simPass(false); }
+		pcCollect("PTT end", 300);
+		CHECK(strcmp(pcLastPttDone, "PTT done frames=20 lost=0 missed=3 gaps=0 skips=0 khz=64") == 0, "three frames lost on the way: '%s'", pcLastPttDone);
+
+		// --- The test page's tones on each carrier: a second of 1kHz on each,
+		// and PTT keeps to its own
+		{
+			static const uint16_t tops[PC_TX_CARRIERS] = { 2250U, 1125U, 500U, 250U };
+
+			for (uint8_t c = 0; c < PC_TX_CARRIERS; c++)
+			{
+				simPwmLogLen = 0;
+				pcTxTestTone(PC_TX_TONE_SINE, c);
+				for (int i = 0; i < 1100; i++) { simPass(false); }
+				CHECK((pcTxPwmTop() == tops[c]) && ((pcTxPwmTop() * pcTxPwmPeriods()) == 9000U), "carrier %u: a period of %u counts and %u to a sample", (unsigned) c, (unsigned) pcTxPwmTop(), (unsigned) pcTxPwmPeriods());
+				pcTxTestTone(PC_TX_TONE_OFF, 0);
+				pwmTone(&cycles, &peak);
+				CHECK((cycles >= 1000) && (cycles <= 1030) && (peak >= 420) && (peak <= 470), "carrier %u: the tone played as %d cycles, peak %d", (unsigned) c, cycles, peak);
+			}
+			simPwmLogLen = 0;
+			pcTxTestTone(PC_TX_TONE_SQUARE, PC_TX_CARRIER_288K);
+			for (int i = 0; i < 1100; i++) { simPass(false); }
+			pcTxTestTone(PC_TX_TONE_OFF, 0);
+			pwmTone(&cycles, &peak);
+			CHECK((cycles >= 1000) && (cycles <= 1030) && (peak >= 540), "the square wave: %d cycles, peak %d", cycles, peak);
+			CHECK(pcTxCarrierKhz() == 64U, "PTT's carrier after the test page: %u kHz", (unsigned) pcTxCarrierKhz());
+		}
+
+		// --- The session ends: BYE, and the radio unkeys at once with nobody to tell
+		pcAsk("PTT on", "PTT");
+		pcStreamTone(5, 1000.0, 16000.0);
+		pcSay("BYE");
+		for (n = 0; (n < 300) && trxTransmissionEnabled; n++) { simPass(false); }
+		CHECK(trxTransmissionEnabled == false, "the radio stayed keyed for the PC after BYE");
+		txt = pcAsk("PTT on", "PTT");
+		CHECK((txt[0] == 0) && (trxTransmissionEnabled == false), "without a session, PTT on was answered ('%s') or obeyed", txt);
+
+		for (int i = 0; i < 300; i++) { simPass(false); }
 		pcForget();
 		printf("  %s\n", ((failures > failuresBefore) ? "FAILED" : "ok"));
 	}
