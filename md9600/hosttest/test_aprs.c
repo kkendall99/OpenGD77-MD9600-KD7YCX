@@ -69,10 +69,6 @@ volatile bool isSending = false;
 volatile bool isReceiving = false;
 void (*i2sRxTapCallback)(uint32_t bufNum) = NULL;
 
-// The FM transmit test page that Logs opens (menuFmTxTest.c) is not under test.
-void fmTxTestOpen(void) { }
-bool fmTxTestHandle(uiEvent_t *ev) { (void) ev; return false; }
-
 const int16_t MELODY_ACK_BEEP[] = { 0 };
 const int16_t MELODY_NACK_BEEP[] = { 0 };
 const int16_t MELODY_ERROR_BEEP[] = { 0 };

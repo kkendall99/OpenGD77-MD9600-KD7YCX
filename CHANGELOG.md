@@ -2,6 +2,17 @@
 
 Each version says what it is built on, so that a version number alone identifies the whole lineage.
 
+## v1.4 (December 2026)
+
+Built on OpenGD77 release 20240908, with features from TA8BMO Special Edition v1.2.
+
+Tested on one MD-9600, hardware revision V5 (7 December 2026): a sound file sent from the OpenGD77 Companion went out on FM, clean. The microphone went out broken in that test; the fault was in the Companion, which is fixed in its version 1.11, and the microphone has not been tried on the air since. Images for V1, V2 and V4 are built from the same source and not yet flashed by anyone.
+
+**Added**
+
+- **Talk on the radio from the computer.** Hold the PTT key in the OpenGD77 Companion (version 1.11 or later) and the radio transmits what the computer sends: its microphone, or a sound file. FM channels only. The radio checks the channel as it does before sending an APRS packet
+- It stops when the key is let go, when the sound stops coming, at the channel's time-out timer (5 minutes on a channel that has none), when the program closes or the cable comes out, and as soon as any key, button or the knob on the radio itself is touched: the radio's own controls always win
+
 ## v1.3 (December 2026)
 
 Built on OpenGD77 release 20240908, with features from TA8BMO Special Edition v1.2.

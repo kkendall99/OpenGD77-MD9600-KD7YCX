@@ -66,7 +66,6 @@
 #include "user_interface/menuSystem.h"
 #include "user_interface/uiUtilities.h"
 #include "user_interface/uiLocalisation.h"
-#include "user_interface/menuFmTxTest.h" // test image: Logs > FM TX Test
 
 #define LOG_ROW_CHARS   16 // the 8x16 font across 128 pixels
 #define LOG_LINE_CHARS  21 // the 6x8 font
@@ -81,8 +80,7 @@ typedef enum
 	LOG_MODE_CALL_DETAIL,
 	LOG_MODE_MORSE,
 	LOG_MODE_CONFIRM_CALLS,
-	LOG_MODE_CONFIRM_MORSE,
-	LOG_MODE_FMTEST
+	LOG_MODE_CONFIRM_MORSE
 } logMode_t;
 
 enum
@@ -90,7 +88,6 @@ enum
 	LOG_ITEM_APRS = 0,
 	LOG_ITEM_CALLS,
 	LOG_ITEM_MORSE,
-	LOG_ITEM_FMTEST,
 	LOG_ITEM_COUNT
 };
 
@@ -154,14 +151,13 @@ static void logFormatTime(uint32_t utc, char *out, size_t len, bool withDate)
 // ---------------------------------------------------------------------------
 static void logDrawHub(void)
 {
-	static const char * const labels[LOG_ITEM_COUNT] = { "APRS Log", "Call Log", "Morse Log", "FM TX Test" };
+	static const char * const labels[LOG_ITEM_COUNT] = { "APRS Log", "Call Log", "Morse Log" };
 	int counts[LOG_ITEM_COUNT];
 	char row[32];
 
 	counts[LOG_ITEM_APRS] = aprsDecodeGetCount();
 	counts[LOG_ITEM_CALLS] = callLogCount();
 	counts[LOG_ITEM_MORSE] = morseDecodeGetStoredCount();
-	counts[LOG_ITEM_FMTEST] = 0;
 
 	displayClearBuf();
 	menuDisplayTitle("Logs");
@@ -180,14 +176,7 @@ static void logDrawHub(void)
 		}
 
 		// The name, and how many entries it holds at the right-hand edge.
-		if (mNum == LOG_ITEM_FMTEST)
-		{
-			snprintf(row, sizeof(row), "%s", labels[mNum]); // a test page, nothing to count
-		}
-		else
-		{
-			snprintf(row, sizeof(row), "%-12s%4d", labels[mNum], counts[mNum]);
-		}
+		snprintf(row, sizeof(row), "%-12s%4d", labels[mNum], counts[mNum]);
 		logEntry(i, mNum, row, 12);
 	}
 
@@ -446,10 +435,6 @@ static void logHandleKeys(uiEvent_t *ev)
 						logMode = LOG_MODE_APRS;
 						aprsLogPageOpen(ev);
 						break;
-					case LOG_ITEM_FMTEST:
-						logMode = LOG_MODE_FMTEST;
-						fmTxTestOpen();
-						break;
 					case LOG_ITEM_CALLS:
 						logMode = LOG_MODE_CALLS;
 						menuDataGlobal.currentItemIndex = 0; // the newest call
@@ -609,16 +594,6 @@ menuStatus_t menuAPRSLog(uiEvent_t *ev, bool isFirstRun)
 		if (aprsLogPageHandle(ev) == false)
 		{
 			logBackToHub(LOG_ITEM_APRS);
-		}
-		return MENU_STATUS_SUCCESS;
-	}
-
-	// So does the FM transmit test page (menuFmTxTest.c).
-	if (logMode == LOG_MODE_FMTEST)
-	{
-		if (fmTxTestHandle(ev) == false)
-		{
-			logBackToHub(LOG_ITEM_FMTEST);
 		}
 		return MENU_STATUS_SUCCESS;
 	}

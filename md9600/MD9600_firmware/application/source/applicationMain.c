@@ -56,7 +56,6 @@
 #include "functions/aprsDecode.h"
 #include "functions/aprsKiss.h"
 #include "functions/hangRecorder.h"
-#include "user_interface/menuFmTxTest.h"
 #include "functions/pcTx.h"
 
 #if defined(USING_EXTERNAL_DEBUGGER)
@@ -1361,7 +1360,6 @@ void applicationMainTask(void)
 		voxTick();
 		gpsTick();
 		aprsBeaconingTick(&ev);
-		fmTxTestTick(&ev); // test image: ends an FM TX test on time, on PTT, or when its screen is left
 		settingsSaveIfNeeded(false);
 
 		if (((trxTransmissionEnabled || trxIsTransmitting) == false))
