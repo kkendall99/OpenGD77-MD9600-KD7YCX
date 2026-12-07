@@ -2714,6 +2714,37 @@ bool uiChannelModeScanMoveOn(bool nuisance)
 	return true;
 }
 
+// A channel's skip flags have been set or cleared for the PC (KD7YCX). The
+// scan reads them at each step, but counted the channels it could stop on when
+// it started, and does so again here: with fewer than two left it ends where it
+// is, as it would not have started (with none left, the search for the next
+// channel would never end). Stopped on the channel now skipped, it goes on.
+void uiChannelModeScanSkipChanged(int channel, bool skip)
+{
+	if ((uiDataGlobal.Scan.active == false) || (menuSystemGetRootMenuNumber() != UI_CHANNEL_MODE))
+	{
+		return;
+	}
+
+	if (canCurrentZoneBeScanned(&uiDataGlobal.Scan.availableChannelsCount) == false)
+	{
+		if (menuSystemGetCurrentMenuNumber() == UI_CHANNEL_MODE)
+		{
+			uiChannelModeScanStop();
+		}
+		else
+		{
+			uiChannelModeStopScanning(); // another screen is in front: the scan ends, nothing is drawn
+		}
+		return;
+	}
+
+	if (skip && (channel == uiDataGlobal.currentSelectedChannelNumber))
+	{
+		(void) uiChannelModeScanMoveOn(false);
+	}
+}
+
 void uiChannelModeColdStart(void)
 {
 	currentChannelData->rxFreq = 0x00;	// Force to re-read codeplug data (needed due to "All Channels" translation)

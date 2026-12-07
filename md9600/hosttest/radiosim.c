@@ -53,7 +53,11 @@
 //                  sound (PTT on): "samples=n cycles=c peak=p", what the beep
 //                  pin was fed: n samples (six seconds are kept), c whole
 //                  cycles of a tone in them, its largest swing p in timer
-//                  counts (full scale is 560)
+//                  counts (full scale is 560). On DMR (mode=DMR), what the
+//                  AMBE encoder was fed in its place, on the same scale:
+//                  halved on the way, so full scale there is 280. With
+//                  menu=1 (Radio Setup open, which keeps the PTT for itself)
+//                  the transmit screen does not come up for it on DMR
 //     E text       something went wrong inside the simulated radio
 //     K ms         (4 bytes) the command is done; the clock now
 //
@@ -222,7 +226,7 @@ static void rsPass(void)
 {
 	simPass(false);
 
-	if (simPwmOn)
+	if (simPwmOn || simTxOn) // the beep pin on FM, the transmit screen up (simTxScreenTick())
 	{
 		rsWasPlaying = true;
 	}

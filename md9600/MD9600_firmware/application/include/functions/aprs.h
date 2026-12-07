@@ -171,6 +171,9 @@ const char *aprsSendInfoFieldRefusal(void);
 // looking at the channel, or NULL.
 bool aprsSendRawFrame(const uint8_t *part1, int len1, const uint8_t *part2, int len2);
 const char *aprsSendCheck(void);
+// The same checks on the channel alone, whatever its mode: scanning, receive
+// only, out of band. For the PC's PTT on DMR (pcTx.c).
+const char *aprsSendCheckChannel(void);
 bool aprsRadioIsBusy(void);
 bool aprsChannelIsBusy(void);
 void aprsGetSender(char *call, int callSize, uint8_t *ssid, char *path, int pathSize);

@@ -190,6 +190,7 @@ bool uiChannelModeIsEnteringNumber(void);   // a channel number half typed, for 
 bool uiChannelModeScanStart(void);          // the scan as the keys work it, for the USB link (KD7YCX)
 void uiChannelModeScanStop(void);
 bool uiChannelModeScanMoveOn(bool nuisance);
+void uiChannelModeScanSkipChanged(int channel, bool skip); // a channel's skip flags set from the USB link (KD7YCX)
 void uiChannelInitializeCurrentZone(void);
 
 

@@ -6,12 +6,14 @@ Each version says what it is built on, so that a version number alone identifies
 
 Built on OpenGD77 release 20240908, with features from TA8BMO Special Edition v1.2.
 
-Tested on one MD-9600, hardware revision V5 (7 December 2026): a sound file sent from the OpenGD77 Companion went out on FM, clean. The microphone went out broken in that test; the fault was in the Companion, which is fixed in its version 1.11, and the microphone has not been tried on the air since. Images for V1, V2 and V4 are built from the same source and not yet flashed by anyone.
+Tested on one MD-9600, hardware revision V5 (7 December 2026): a sound file sent from the OpenGD77 Companion went out on FM, clean, and the build this release is made from puts the radio on the air on FM from the Companion's PTT. PTT on DMR, Scan-skip and the time slot pass the PC test and are not yet reported from a radio. Images for V1, V2 and V4 are built from the same source and not yet flashed by anyone.
 
 **Added**
 
-- **Talk on the radio from the computer.** Hold the PTT key in the OpenGD77 Companion (version 1.11 or later) and the radio transmits what the computer sends: its microphone, or a sound file. FM channels only. The radio checks the channel as it does before sending an APRS packet
+- **Talk on the radio from the computer.** Hold the PTT key in the OpenGD77 Companion (version 1.11 or later) and the radio transmits what the computer sends: its microphone, or a sound file. On FM and on DMR. The radio keys as if its own PTT were held: on FM with the channel's CTCSS or DCS tone, on DMR with its contact, time slot and colour code, and with its talk timer and time-out. On DMR the computer's sound goes to the voice encoder in place of the microphone's
 - It stops when the key is let go, when the sound stops coming, at the channel's time-out timer (5 minutes on a channel that has none), when the program closes or the cable comes out, and as soon as any key, button or the knob on the radio itself is touched: the radio's own controls always win
+- **Scan-skip from the Companion** (its Channel page): leaves a channel out of the radio's scan, or puts it back. This writes the channel's Zone skip and All skip settings in the codeplug, as the channel's details screen on the radio does. A scan under way takes it into account at once
+- **For the Companion:** the DMR time slot can be set from the program, as the star key sets it, and the radio tells the program the channel's number as its screen shows it (USB link version 8)
 
 ## v1.3 (December 2026)
 

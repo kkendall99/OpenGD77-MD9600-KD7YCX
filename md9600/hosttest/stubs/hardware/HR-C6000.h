@@ -8,4 +8,7 @@
 // What aprs.c asks of the C6000 around a transmission.
 void HRC6000SetMic(bool isOn);
 void HRC6000ClearIsWakingState(void);
+// What pcTx.c asks after a DMR over the transmit screen ended by itself.
+enum WakingMode { WAKING_MODE_NONE, WAKING_MODE_WAITING, WAKING_MODE_AWAKEN, WAKING_MODE_FAILED };
+int HRC6000GetIsWakingState(void);
 #endif

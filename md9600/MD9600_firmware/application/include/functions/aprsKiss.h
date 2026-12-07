@@ -48,8 +48,9 @@
 // frames of their own while the companion asks for it), and INFO says whether
 // it is on (au). 7: also PTT (the radio keyed for the PC's sound, which the PC
 // sends as frames of their own, pcTx.c), and PTT end when the radio ended such
-// a transmission by itself.
-#define APRS_KISS_LINK_VERSION 7
+// a transmission by itself. 8: also SKIP (a channel's Scan-skip, written to the
+// codeplug), and CHANNEL says whether the channel is skipped (skip).
+#define APRS_KISS_LINK_VERSION 8
 
 // Interrupt context, from CDC_Receive_FS(), for every USB packet that is not for
 // the hotspot and does not continue a CPS request. Returns true when the packet

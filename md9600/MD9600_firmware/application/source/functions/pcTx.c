@@ -38,8 +38,16 @@
 // which a WAV file from the companion went out perfectly (user, 7 December
 // 2026). The test page can try others (pcTx.h).
 //
-// The companion says "PTT on" (aprsKiss.c), the radio keys as an APRS packet
-// keys it, and the PC sends its sound as KISS frames of command 8: a number,
+// The companion says "PTT on" (aprsKiss.c), and the PC's PTT is held as the
+// radio's PTT button would be (pcTxPttHeld(), merged with the buttons in
+// applicationMain.c as VOX is): the radio's own transmit screen keys it, with
+// the channel's CTCSS or DCS tone, the talk timer and the time-out, and once
+// it has keyed the pin's sound takes the microphone's place. Until 7 December
+// 2026 FM was keyed here directly, as an APRS packet keys the radio, and that
+// put out no power on a channel the radio had not first been keyed on by its
+// own PTT since the channel was chosen (the fan ran, nothing went out, no
+// talk timer: user, 7 December 2026). The transmit screen's keying is the one
+// that always works. The PC sends its sound as KISS frames of command 8: a number,
 // a kind, 160 samples of 20ms a byte each, mu-law, as the radio's own sound
 // goes the other way. The USB interrupt puts the samples in a ring of 512ms;
 // the DMA interrupt takes them out at 8000 a second. Nothing plays until
@@ -57,6 +65,17 @@
 // of the companion's session, or the first touch of the radio's own keys,
 // PTT or knob: the person at the radio always wins.
 //
+// On a DMR channel (7 December 2026) the same ring feeds the AMBE encoder in place
+// of the microphone: the C6000 sends the microphone to the processor over I2S,
+// and the I2S interrupt (soundReceiveRefillData(), sound.c) takes the PC's
+// samples instead, at the same 8000 a second, paced by the C6000's clock as the
+// PWM is paced by the radio's own timer. The transmit screen makes the call as
+// it does for the radio's own PTT: contact, timeslot, colour code, time-out,
+// the end of the over. Its mic level meter shows the PC's
+// level. Samples are halved on the way: the companion's level at 50% then fills
+// that meter as loud speech into the radio's microphone does (sqrt(peak) x 1.5
+// across the header: full at about 7300).
+//
 // One writer each: the USB interrupt moves ptHead, the DMA interrupt ptTail,
 // and both are 32-bit counts read whole. The main loop sets them only while
 // neither interrupt can touch them (before the PWM starts and frames are
@@ -72,6 +91,7 @@
 #include "functions/trx.h"
 #include "hardware/HR-C6000.h"
 #include "interfaces/hr-c6000_spi.h"
+#include "user_interface/menuSystem.h"
 
 #define PT_RING_SIZE      4096U  // samples, a power of two: 512ms
 #define PT_RING_MASK      (PT_RING_SIZE - 1U)
@@ -83,6 +103,8 @@
 #define PT_LONGEST_MS   300000U  // five minutes, on a channel without a time-out timer
 #define PT_STOP_MS        1000U  // the longest a stop may take before the radio unkeys regardless
 #define PT_CODEC_E0       0x8BU  // microphone off (bit 6), the C6000's second input on (bit 1)
+#define PT_START_MS       1000U  // the transmit screen not up and keyed by then: the PTT was not taken
+#define PT_DMR_SHIFT         1   // DMR: the PC's samples halved, to the microphone's level (header comment)
 
 typedef enum
 {
@@ -138,6 +160,11 @@ static uint32_t          ptLastFrameAt;
 static uint32_t          ptFramesSeen;
 static const char       *ptEndWhy;      // why the radio is ending it, for the companion
 static const char       *ptEndPending;
+
+static bool              ptDmr;         // this transmission is on DMR: the encoder, not the pin, takes the sound
+static bool              ptPttHeld;     // the PC's PTT, held for the main loop to merge with the buttons (FM and DMR)
+static bool              ptTxKeyed;     // the transmit screen has been seen keyed for it
+static volatile bool     ptDmrFeed;     // the encoder takes the PC's sound: until the radio stops transmitting
 
 // 1kHz at 8000 samples a second, at 80% of the largest sample.
 static const int16_t ptToneWave[8] = { 0, 18536, 26214, 18536, 0, -18536, -26214, -18536 };
@@ -230,112 +257,122 @@ static int32_t ptMuLaw(uint8_t u)
 	return ((u & 0x80U) ? (0x84 - t) : (t - 0x84));
 }
 
+// The next sample of what is to go out, -32768 to 32767, and the pin's average
+// (ptRamp) moved one step: for the PWM's interrupt on FM, the I2S receive
+// interrupt on DMR (never both).
+static int32_t ptNextSample(void)
+{
+	int32_t s = 0;
+
+	switch (ptPlay)
+	{
+		case PT_RISE:
+			if (ptCut)
+			{
+				ptPlay = PT_FALL;
+			}
+			else if (ptRamp < PT_RAMP)
+			{
+				ptRamp++;
+			}
+			else
+			{
+				ptPlay = (ptTone ? PT_TONE : PT_PRIME);
+			}
+			break;
+
+		case PT_PRIME:
+			{
+				uint32_t have = (ptHead - ptTail);
+
+				if (ptCut)
+				{
+					ptTail = ptHead;
+					ptPlay = PT_FALL;
+				}
+				else if ((have >= ptPrimeAt) || (ptDrain && (have > 0U)))
+				{
+					ptPlay = PT_PLAY;
+				}
+				else if (ptDrain)
+				{
+					ptPlay = PT_FALL;
+				}
+			}
+			break;
+
+		case PT_PLAY:
+			{
+				uint32_t head = ptHead;
+				uint32_t tail = ptTail;
+
+				if (ptCut)
+				{
+					ptTail = head;
+					ptPlay = PT_FALL;
+				}
+				else if (head == tail)
+				{
+					if (ptDrain)
+					{
+						ptPlay = PT_FALL;
+					}
+					else
+					{
+						ptGaps++;
+						ptPrimeAt = PT_PRIME_AGAIN;
+						ptPlay = PT_PRIME;
+					}
+				}
+				else
+				{
+					if ((head - tail) > PT_HIGH)
+					{
+						tail = (head - PT_PRIME_FIRST);
+						ptSkips++;
+					}
+					s = ptMuLaw(ptRing[tail & PT_RING_MASK]);
+					ptTail = (tail + 1U);
+				}
+			}
+			break;
+
+		case PT_TONE:
+			if (ptToneKind == PC_TX_TONE_SQUARE)
+			{
+				s = ((ptToneStep & 4U) ? -32768 : 32767);
+			}
+			else
+			{
+				s = ptToneWave[ptToneStep & 7U];
+			}
+			ptToneStep++;
+			break;
+
+		case PT_FALL:
+			if (ptRamp > 0U)
+			{
+				ptRamp--;
+			}
+			else
+			{
+				ptPlay = PT_DONE;
+			}
+			break;
+
+		default:
+			break;
+	}
+
+	return s;
+}
+
 void pcTxFill(volatile uint16_t *widths, int count)
 {
 	for (int i = 0; i < count; i++)
 	{
-		int32_t s = 0;
+		int32_t s = ptNextSample();
 		int32_t w;
-
-		switch (ptPlay)
-		{
-			case PT_RISE:
-				if (ptCut)
-				{
-					ptPlay = PT_FALL;
-				}
-				else if (ptRamp < PT_RAMP)
-				{
-					ptRamp++;
-				}
-				else
-				{
-					ptPlay = (ptTone ? PT_TONE : PT_PRIME);
-				}
-				break;
-
-			case PT_PRIME:
-				{
-					uint32_t have = (ptHead - ptTail);
-
-					if (ptCut)
-					{
-						ptTail = ptHead;
-						ptPlay = PT_FALL;
-					}
-					else if ((have >= ptPrimeAt) || (ptDrain && (have > 0U)))
-					{
-						ptPlay = PT_PLAY;
-					}
-					else if (ptDrain)
-					{
-						ptPlay = PT_FALL;
-					}
-				}
-				break;
-
-			case PT_PLAY:
-				{
-					uint32_t head = ptHead;
-					uint32_t tail = ptTail;
-
-					if (ptCut)
-					{
-						ptTail = head;
-						ptPlay = PT_FALL;
-					}
-					else if (head == tail)
-					{
-						if (ptDrain)
-						{
-							ptPlay = PT_FALL;
-						}
-						else
-						{
-							ptGaps++;
-							ptPrimeAt = PT_PRIME_AGAIN;
-							ptPlay = PT_PRIME;
-						}
-					}
-					else
-					{
-						if ((head - tail) > PT_HIGH)
-						{
-							tail = (head - PT_PRIME_FIRST);
-							ptSkips++;
-						}
-						s = ptMuLaw(ptRing[tail & PT_RING_MASK]);
-						ptTail = (tail + 1U);
-					}
-				}
-				break;
-
-			case PT_TONE:
-				if (ptToneKind == PC_TX_TONE_SQUARE)
-				{
-					s = ((ptToneStep & 4U) ? -32768 : 32767);
-				}
-				else
-				{
-					s = ptToneWave[ptToneStep & 7U];
-				}
-				ptToneStep++;
-				break;
-
-			case PT_FALL:
-				if (ptRamp > 0U)
-				{
-					ptRamp--;
-				}
-				else
-				{
-					ptPlay = PT_DONE;
-				}
-				break;
-
-			default:
-				break;
-		}
 
 		w = ((((int32_t) ptMid * (int32_t) ptRamp) / (int32_t) PT_RAMP) + ((s * (int32_t) ptSwing) / 32768));
 		if (w < 0)
@@ -348,6 +385,20 @@ void pcTxFill(volatile uint16_t *widths, int count)
 		}
 		widths[i] = (uint16_t) w;
 	}
+}
+
+// ---------------------------------------------------------------------------
+// To the AMBE encoder on DMR, in the I2S receive interrupt
+// ---------------------------------------------------------------------------
+
+bool pcTxDmrFeeding(void)
+{
+	return ptDmrFeed;
+}
+
+int16_t pcTxDmrSample(void)
+{
+	return (int16_t)(ptNextSample() >> PT_DMR_SHIFT); // silence once the player is off: the over's last frames
 }
 
 // ---------------------------------------------------------------------------
@@ -389,6 +440,8 @@ static void ptPlayerReset(bool tone)
 	ptPlay = PT_RISE;
 }
 
+static void ptUnkey(void);
+
 static void ptStop(bool cut, const char *why)
 {
 	if (ptKeyed == false)
@@ -416,20 +469,29 @@ static void ptStop(bool cut, const char *why)
 	{
 		ptEndWhy = why;
 	}
+
+	// The PTT let go now: on DMR, and on FM before the transmit screen has keyed
+	// (nothing has gone out). Keyed on FM, the pin's average falls first.
+	if (cut && (ptDmr || (ptTxKeyed == false)))
+	{
+		ptUnkey();
+	}
 }
 
-// As the APRS sender unkeys (aprs.c, APRS_TX_TERMINATE).
+// The PTT let go, and the transmit screen ends the over as for the radio's own
+// PTT: on FM it unkeys at once and hands the codec back to the receiver; on DMR
+// the encoder is fed silence until it has (pcTxTick()).
 static void ptUnkey(void)
 {
 	ptAccepting = false;
-	pcTxPwmStop();
 	ptPlay = PT_OFF;
 
-	trxTransmissionEnabled = false;
-	LedWrite(LED_RED, 0);
-	trxSetRxCSS(RADIO_DEVICE_PRIMARY, currentChannelData->rxTone);
-	trxActivateRx(true); // the codec register goes back to its receive value with the rest
-	trxIsTransmitting = false;
+	if ((ptDmr == false) && ptTxKeyed)
+	{
+		pcTxPwmStop();
+	}
+	ptPttHeld = false;
+	ptTxKeyed = false;
 
 	ptKeyed = false;
 	ptStopping = false;
@@ -441,7 +503,7 @@ static void ptUnkey(void)
 	ptReport.missed = ptMissed;
 	ptReport.gaps = ptGaps;
 	ptReport.skips = ptSkips;
-	ptReport.khz = pcTxCarrierKhz();
+	ptReport.khz = (ptDmr ? 0U : pcTxCarrierKhz());
 	ptReportReady = true;
 }
 
@@ -481,24 +543,36 @@ const char *pcTxOn(bool sending)
 		return "sending"; // a packet from the PC is waiting for the channel, or going out
 	}
 
-	why = aprsSendCheck(); // transmitting already, FM only, scanning, RX only, out of band
+	// Transmitting (a packet, the radio's own PTT), the transmit screen still up,
+	// or the encoder still fed: the last over is still ending.
+	if (aprsRadioIsBusy() || ptDmrFeed || (menuSystemGetCurrentMenuNumber() == UI_TX_SCREEN))
+	{
+		return "radio busy";
+	}
+
+	why = aprsSendCheckChannel(); // scanning, RX only, out of band
 	if (why != NULL)
 	{
 		return why;
 	}
 
-	// Keyed as an APRS packet keys the radio (aprsKeyAndStart()): the receive
-	// capture lets go of the codec first.
-	fmAudioTapRelease();
-	rxPowerSavingSetState(ECOPHASE_POWERSAVE_INACTIVE);
-	LedWrite(LED_GREEN, 0);
-	LedWrite(LED_RED, 1);
-	HRC6000ClearIsWakingState();
-	trxSetTX(); // HRC6000SetFMTx() turns the microphone on: 0xE0 is written after it
-
+	// The PTT held for the main loop; the transmit screen keys the radio as for
+	// its own PTT, and pcTxTick() sees it keyed.
 	ptPlayerReset(false);
-	ptCodecSet = ptSetCodec();
-	pcTxPwmStart();
+	ptDmr = (trxGetMode() == RADIO_MODE_DIGITAL);
+	ptTxKeyed = false;
+	ptPttHeld = true;
+	if (ptDmr)
+	{
+		ptRamp = PT_RAMP; // no pin's average to raise: straight to the sound
+		ptDmrFeed = true;
+		ptCodecSet = true;
+	}
+	else
+	{
+		fmAudioTapRelease(); // the receive capture lets go of the codec before the radio keys
+		ptCodecSet = false;  // written once keyed: HRC6000SetFMTx() turns the microphone on
+	}
 
 	ptReportReady = false;
 	ptKeyed = true;
@@ -522,16 +596,63 @@ bool pcTxIsOn(void)
 	return ptKeyed;
 }
 
+bool pcTxPttHeld(void)
+{
+	return ptPttHeld;
+}
+
 void pcTxTick(uint32_t now, bool sessionOn)
 {
+	// DMR: the microphone is the encoder's again once the over has ended.
+	if (ptDmrFeed && (ptKeyed == false) && (trxTransmissionEnabled == false) && (trxIsTransmitting == false) &&
+			(menuSystemGetCurrentMenuNumber() != UI_TX_SCREEN))
+	{
+		ptDmrFeed = false;
+	}
+
 	if (ptKeyed == false)
 	{
 		return;
 	}
 
-	if (ptCodecSet == false)
+	// The transmit screen has to take the PTT, and may end the over itself (its
+	// time-out timer, a repeater that never answered).
+	if (ptTxKeyed == false)
 	{
-		ptCodecSet = ptSetCodec();
+		if (trxTransmissionEnabled && (menuSystemGetCurrentMenuNumber() == UI_TX_SCREEN))
+		{
+			ptTxKeyed = true;
+			if (ptDmr == false)
+			{
+				// Keyed, with the microphone on (HRC6000SetFMTx()): the pin's sound in its place.
+				ptCodecSet = ptSetCodec();
+				pcTxPwmStart();
+			}
+		}
+		else if (ptStopping)
+		{
+			ptUnkey(); // let go before the transmit screen took it: nothing went out
+			return;
+		}
+		else if ((now - ptKeyedAt) >= PT_START_MS)
+		{
+			ptStop(true, "not keyed"); // a screen that keeps PTT for itself (Radio Setup, a message), or the keypad locked
+			return;
+		}
+	}
+	else if (trxTransmissionEnabled == false)
+	{
+		ptStop(true, (ptStopping ? NULL : ((HRC6000GetIsWakingState() == WAKING_MODE_FAILED) ? "no repeater" : "time out")));
+		if (ptKeyed)
+		{
+			ptUnkey(); // FM: the transmitter is off already, so the pin stops now
+		}
+		return;
+	}
+
+	if (ptTxKeyed && (ptCodecSet == false))
+	{
+		ptCodecSet = ptSetCodec(); // tried again: the SPI link was busy
 	}
 
 	if (ptFramesIn != ptFramesSeen)

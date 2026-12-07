@@ -33,6 +33,7 @@
 #include "functions/sound.h"
 #include "functions/voicePrompts.h"
 #include "functions/usbAudio.h"
+#include "functions/pcTx.h"
 #include "functions/ticks.h"
 #include "interfaces/i2s.h"
 #include "functions/rxPowerSaving.h"
@@ -455,11 +456,15 @@ void soundReceiveRefillData(uint32_t bufNum)
 {
 	if (wavbuffer_count <= (WAV_BUFFER_COUNT - 2))
 	{
+		// (MD-9600 port) While the OpenGD77 Companion's PTT has the radio keyed
+		// on DMR, its sound goes to the encoder in place of the microphone's (pcTx.c).
+		bool fromPc = pcTxDmrFeeding();
+
 		for(int j = 0; j < 2; j++)
 		{
 			for (int i = 0; i < (WAV_BUFFER_SIZE / 2); i++)
 			{
-				swapper.byte16 = i2s_Rx_Buffer[bufNum][j][i * 2];             // only use the Left Channel of the Mic Audio. Right Channel contains a duplicate.
+				swapper.byte16 = (fromPc ? pcTxDmrSample() : i2s_Rx_Buffer[bufNum][j][i * 2]); // only use the Left Channel of the Mic Audio. Right Channel contains a duplicate.
 				audioAndHotspotDataBuffer.wavbuffer[wavbuffer_write_idx][(2 * i) + 1] = swapper.bytes8[1];
 				audioAndHotspotDataBuffer.wavbuffer[wavbuffer_write_idx][2 * i] = swapper.bytes8[0];
 				if (abs(swapper.byte16) > runningMaxValue)

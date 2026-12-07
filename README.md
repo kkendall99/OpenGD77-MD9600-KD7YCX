@@ -4,13 +4,13 @@ Custom [OpenGD77](https://www.opengd77.com) firmware for the **TYT MD-9600** mob
 
 Together with the position beacon that OpenGD77 already sends, that makes the MD-9600 a two-way APRS radio: it beacons out, and now it also listens.
 
-**New in v1.4:** talk on the radio from the computer, with the [OpenGD77 Companion](#the-opengd77-companion)'s PTT key: your PC's microphone or a sound file goes out on FM. v1.3 fixed a freeze on DMR calls that is in every earlier version: if you use DMR, please update. See the [changelog](CHANGELOG.md).
+**New in v1.4:** talk on the radio from the computer, with the [OpenGD77 Companion](#the-opengd77-companion)'s PTT key: your PC's microphone or a sound file goes out on FM or DMR. The Companion can also leave channels out of the scan, and set the DMR time slot. v1.3 fixed a freeze on DMR calls that is in every earlier version: if you use DMR, please update. See the [changelog](CHANGELOG.md).
 
 v1.2 made the radio work with the [OpenGD77 Companion](https://github.com/kkendall99/OpenGD77-Companion), a free Windows program, over the radio's USB cable: the stations it hears on the computer's screen, APRS messages as conversations, and the radio's channels and scan worked from the computer. See [The OpenGD77 Companion](#the-opengd77-companion). v1.1 added [sending messages](#sending-messages) typed on the microphone keypad.
 
 The decoders and menus come from the [TA8BMO Special Edition](https://github.com/TA8BMO/OpenGD77-TA8BMO), which TA8BMO wrote for the MD-UV380 family of handhelds. This project ports them to the MD-9600, a different radio with a different display, front panel and audio hardware. To our knowledge it is the first time these features have run on an MD-9600.
 
-> **Status: v1.4, early.** Flashed and used on one radio, hardware revision **V5**, where APRS reception is confirmed on the air, v1.1's message sending was tested before release, v1.2's USB link was used with the OpenGD77 Companion while it was being made, v1.3's fix for DMR calls was tested before release, and v1.4's PTT from the Companion sent a sound file on the air before release. Images for revisions V1, V2 and V4 are built from the same source and have not yet been flashed by anyone. See [What is proven](#what-is-proven-and-what-is-not). Reports from other radios are very welcome.
+> **Status: v1.4, early.** Flashed and used on one radio, hardware revision **V5**, where APRS reception is confirmed on the air, v1.1's message sending was tested before release, v1.2's USB link was used with the OpenGD77 Companion while it was being made, v1.3's fix for DMR calls was tested before release, and v1.4's PTT from the Companion put the radio on the air on FM before release. Images for revisions V1, V2 and V4 are built from the same source and have not yet been flashed by anyone. See [What is proven](#what-is-proven-and-what-is-not). Reports from other radios are very welcome.
 
 **Download:** the [latest release](https://github.com/kkendall99/OpenGD77-MD9600-KD7YCX/releases/latest) has a ready-built zip for each hardware revision. You do not need a compiler, and you do not unpack the zip: the firmware loader opens it as it is. [Installing](#installing) has the steps.
 
@@ -83,7 +83,8 @@ The [OpenGD77 Companion](https://github.com/kkendall99/OpenGD77-Companion) is a 
 - APRS messages as conversations, typed on the computer and sent by the radio; the program shows when each has arrived
 - The radio's display drawn in the window: the channel and frequency, a green light while receiving, a red one while transmitting, and the signal meter
 - The radio's zones and channels: a click puts the radio on one. The scan, the mode, the power, the squelch and a frequency can be set from the computer too
-- What the radio hears, played on the computer (v1.3), and a PTT key to talk on FM with the computer's microphone or a sound file (v1.4)
+- What the radio hears, played on the computer (v1.3), and a PTT key to talk on FM or DMR with the computer's microphone or a sound file (v1.4)
+- Scan-skip: leave channels out of the radio's scan, from the computer (v1.4). This writes the channel's skip setting in the radio's codeplug, as its channel details screen does
 
 The radio keeps doing everything it did: it decodes, logs and beacons as before, with or without the program. Close the OpenGD77 CPS before starting the program; only one program at a time can use the cable. The download and its instructions are on the [Companion's page](https://github.com/kkendall99/OpenGD77-Companion).
 
@@ -102,9 +103,9 @@ These parts of TA8BMO's handheld edition are **not** in this build: the RX recor
 | 5-Tone, DTMF and Morse decoding on real signals | Passes the PC test with generated audio. Not yet reported from a radio |
 | Sending APRS messages, WhatsApp and e-mail, V5 | **Tested** on the radio before v1.1 was released. WhatsApp and e-mail also need an iGate to hear you, and services run by other people |
 | Receiving DMR calls, V5 | **Tested** before v1.3 was released. Every earlier version froze on a DMR call |
-| PTT from the Companion, V5 | **Tested** before v1.4 was released: a sound file went out on FM, clean. The computer's microphone not yet tried on the air with Companion 1.11 |
+| PTT from the Companion, V5 | **Tested** before v1.4 was released: a sound file went out on FM, clean, and the build this release is made from puts the radio on the air on FM from the Companion. PTT on DMR passes the PC test and is not yet reported from a radio |
 | The USB link with the OpenGD77 Companion, V5 | **Used** with the program while v1.2 was made: it connects, and the stations, messages, channel and signal meter arrive |
-| Changing channel, the scan, and setting the mode, power, squelch and a frequency from the Companion | Pass the PC test, which runs the radio's own code. Not yet reported from a radio |
+| Changing channel, the scan, Scan-skip, the time slot, and setting the mode, power, squelch and a frequency from the Companion | Pass the PC test, which runs the radio's own code. Not yet reported from a radio |
 | USB KISS with other APRS programs | Passes the PC test. Not yet reported with a program |
 | Radio Setup, 5T Contacts, Delete Channel | Compiled and reviewed. They write the codeplug with the same routines as OpenGD77's own channel editing. Not yet reported from a radio |
 | Hardware revisions V1, V2, V4 | Built, never flashed. The receive audio route this build depends on has only been seen working on V5 |

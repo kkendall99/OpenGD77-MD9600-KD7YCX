@@ -74,10 +74,11 @@ void pcTxFrameBegin(void);
 void pcTxFrameByte(uint16_t index, uint8_t b);
 void pcTxFrameEnd(uint16_t count);
 
-// Main loop, the companion's PTT on: NULL when the radio has been keyed (or
-// already was, by the PC), otherwise why not. PTT off: the sound that has come
-// is played to its end, then the radio unkeys. sending is true while a packet
-// from the PC waits or goes out.
+// Main loop, the companion's PTT on: NULL when the PTT is taken (the radio's
+// transmit screen keys it on the next pass) or already was, otherwise why not.
+// PTT off: the sound that has come is played to its end, then the PTT is let
+// go and the radio unkeys. sending is true while a packet from the PC waits or
+// goes out.
 const char *pcTxOn(bool sending);
 void pcTxOff(void);
 
@@ -91,7 +92,8 @@ bool pcTxIsOn(void);
 void pcTxTick(uint32_t now, bool sessionOn);
 
 // Main loop: why the radio ended a transmission of the PC's by itself, once,
-// for the companion to be told ("time out", "no sound", "radio"); NULL when
+// for the companion to be told ("time out", "no sound", "radio", "not keyed",
+// and on DMR "no repeater"); NULL when
 // there is nothing to tell. Not set when the PC's own PTT off ended it.
 const char *pcTxTakeEnded(void);
 
@@ -126,5 +128,24 @@ void pcTxFill(volatile uint16_t *widths, int count);
 // Main loop: the report on the transmission that has just ended, once; false
 // when there is none to give.
 bool pcTxTakeReport(pcTxReport_t *report);
+
+// On FM and on DMR the radio is keyed by its own transmit screen, as the PTT
+// button keys it (on FM the channel's CTCSS or DCS tone, on DMR the call and
+// the timeslot; the talk timer, the time-out, the end of the over).
+//
+// Main loop, after the PTT button has been read: true while the PC holds PTT,
+// for the main loop to add to the buttons as VOX does.
+bool pcTxPttHeld(void);
+
+// On a DMR channel the PC's sound goes where the microphone's would: the C6000
+// hands the processor the microphone over I2S and the AMBE encoder takes it
+// from there, so the PC's samples are put in its place.
+
+// Interrupt context, the I2S receive interrupt (soundReceiveRefillData() in
+// sound.c): true while the encoder is to be fed the PC's sound rather than the
+// microphone's, from the PC's PTT on until the radio has stopped transmitting;
+// then one sample at a time, at 8000 a second, in the microphone's units.
+bool pcTxDmrFeeding(void);
+int16_t pcTxDmrSample(void);
 
 #endif // _OPENGD77_PC_TX_H_

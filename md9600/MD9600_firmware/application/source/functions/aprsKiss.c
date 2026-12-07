@@ -213,9 +213,11 @@ static int               kissInfoChannel;
 static char              kissInfoName[KISS_RADIO_NAME_SIZE];
 static bool              kissInfoWide;               // 25kHz: FM on the radio's screen, not FMN
 static uint8_t           kissInfoSquelch;            // 1 to 21 as the radio counts it; 0 on DMR
+static uint8_t           kissInfoSlot;               // the DMR time slot, 1 or 2; 0 on FM
+static int16_t           kissInfoShown;              // the channel's number as the radio's screen gives it; 0 in the VFO
 static uint8_t           kissScanSeen;               // the scan as the last look for a new INFO found it
 static const char       *kissAnswer;                 // "ok" or a refusal, waiting to go to the companion,
-static const char       *kissAnswerTo;               // and the request it answers: SELECT, SCAN, MODE, POWER, SQUELCH, TUNE, AUDIO or PTT
+static const char       *kissAnswerTo;               // and the request it answers: SELECT, SCAN, MODE, POWER, SQUELCH, SLOT, TUNE, SKIP, AUDIO or PTT
 static const char       *kissPttEnded;               // why the radio ended a transmission of the PC's by itself, to be told
 static bool               kissPttDonePending;         // kissPttDone is to be told
 static pcTxReport_t       kissPttDone;                // what became of the PC's last transmission
@@ -605,6 +607,8 @@ static void kissInfoSnapshot(void)
 	kissInfoConfig = currentChannelData->aprsConfigIndex;
 	kissInfoWide = kissRadioWide();
 	kissInfoSquelch = (uint8_t) kissRadioSquelch();
+	kissInfoSlot = (uint8_t) kissRadioSlot();
+	kissInfoShown = (int16_t) kissRadioChannelShown();
 	kissRadioWhere(&kissInfoZone, &kissInfoChannel, kissInfoName);
 	kissInfoPending = true;
 }
@@ -846,6 +850,21 @@ static void kissHandleCompanionMessage(uint32_t now)
 			kissAnswerWith(kissRadioSetSquelch(squelch));
 		}
 	}
+	else if (kissIsWord(text, "SLOT"))
+	{
+		int slot;
+
+		// The DMR time slot: SLOT ts=2. INFO follows, and says it.
+		kissAnswerTo = "SLOT";
+		if (kissField(text, "ts", &slot) == false)
+		{
+			kissAnswer = "bad request";
+		}
+		else
+		{
+			kissAnswerWith(kissRadioSetSlot(slot));
+		}
+	}
 	else if (kissIsWord(text, "TUNE"))
 	{
 		int hz;
@@ -865,6 +884,34 @@ static void kissHandleCompanionMessage(uint32_t now)
 		else
 		{
 			kissAnswerWith(kissRadioTune(hz, mode, squelch));
+		}
+	}
+	else if (kissIsWord(text, "SKIP"))
+	{
+		const char *what = &text[4];
+		int channel;
+
+		while (*what == ' ')
+		{
+			what++;
+		}
+
+		// The Scan-skip box of a channel: SKIP on ch=12, SKIP off ch=12. The
+		// codeplug is written; INFO says nothing of it, so none follows.
+		kissAnswerTo = "SKIP";
+		if ((kissIsWord(what, "on") == false) && (kissIsWord(what, "off") == false))
+		{
+			kissAnswer = "bad request";
+		}
+		else if (kissField(text, "ch", &channel) == false)
+		{
+			kissAnswer = "bad request";
+		}
+		else
+		{
+			const char *why = kissRadioSetSkip(channel, (what[1] == 'n'));
+
+			kissAnswer = ((why != NULL) ? why : "ok");
 		}
 	}
 	else if (kissIsWord(text, "AUDIO"))
@@ -1207,6 +1254,17 @@ static int kissInfoText(char *text, int size)
 			(unsigned long) aprsDecodeGetHeard(), (unsigned long) good, (unsigned long) kissLost,
 			kissInfoZone, kissInfoChannel);
 
+	// The time slot, on DMR; and the channel's number as the radio's screen
+	// says it (Ch:), its place in the zone where ch is its codeplug number.
+	if ((kissInfoSlot != 0) && (n < (size - 8)))
+	{
+		n += snprintf(&text[n], (size_t)(size - n), " ts=%u", (unsigned) kissInfoSlot);
+	}
+	if ((kissInfoShown > 0) && (n < (size - 12)))
+	{
+		n += snprintf(&text[n], (size_t)(size - n), " num=%d", (int) kissInfoShown);
+	}
+
 	// The squelch, on FM: 1 to 21 as the radio counts it, 0% to 100%.
 	if ((kissInfoSquelch != 0) && (n < (size - 8)))
 	{
@@ -1259,9 +1317,9 @@ static void kissListText(char *text, int size, int *cursor, bool *ended)
 
 		if (number != 0)
 		{
-			snprintf(text, size, "CHANNEL zone=%d n=%d ch=%d rx=%lu tx=%lu mode=%s aprs=%d rxonly=%d name=%s",
+			snprintf(text, size, "CHANNEL zone=%d n=%d ch=%d rx=%lu tx=%lu mode=%s aprs=%d rxonly=%d skip=%d name=%s",
 					kissListZone, (kissListCount + 1), number, (unsigned long)(ch.rxFreq * 10U), (unsigned long)(ch.txFreq * 10U),
-					((ch.fm == false) ? "DMR" : (ch.wide ? "FM bw=25" : "FM bw=12.5")), (ch.aprs ? 1 : 0), (ch.rxOnly ? 1 : 0), ch.name);
+					((ch.fm == false) ? "DMR" : (ch.wide ? "FM bw=25" : "FM bw=12.5")), (ch.aprs ? 1 : 0), (ch.rxOnly ? 1 : 0), (ch.skip ? 1 : 0), ch.name);
 			return;
 		}
 		snprintf(text, size, "CHANNELS done zone=%d n=%d", kissListZone, kissListCount);
@@ -1604,6 +1662,7 @@ void aprsKissTick(void)
 			kissRadioWhere(&zone, &channel, name);
 			if ((currentChannelData->rxFreq != kissInfoFreq) || (trxGetMode() != kissInfoMode) || (currentChannelData->aprsConfigIndex != kissInfoConfig) ||
 					(kissRadioWide() != kissInfoWide) || (kissRadioSquelch() != kissInfoSquelch) ||
+					(kissRadioSlot() != kissInfoSlot) || (kissRadioChannelShown() != kissInfoShown) ||
 					(zone != kissInfoZone) || (channel != kissInfoChannel) || (strcmp(name, kissInfoName) != 0))
 			{
 				kissInfoSnapshot();

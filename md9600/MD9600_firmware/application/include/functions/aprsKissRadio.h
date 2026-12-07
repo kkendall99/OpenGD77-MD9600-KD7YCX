@@ -46,6 +46,7 @@ typedef struct
 	bool     wide;    // an FM channel 25kHz wide (FM on the radio's screen); false: 12.5kHz (FMN)
 	bool     aprs;    // the channel has an APRS configuration
 	bool     rxOnly;
+	bool     skip;    // left out of the scan of the zone it was listed for: the codeplug's All skip in All Channels, Zone skip in any other
 } kissRadioChannel_t;
 
 // How many zones the radio has, the virtual All Channels zone included: it is
@@ -108,6 +109,15 @@ const char *kissRadioSelect(int zone, int channel);
 // it: 1 (0%, open) to 21 (100%), 5% a step. 0 on DMR, which has none.
 int kissRadioSquelch(void);
 
+// The time slot of what the radio is on, 1 or 2, as its screen says TS1 or
+// TS2. 0 on FM, which has none.
+int kissRadioSlot(void);
+
+// The channel's number as the radio's own screen gives it ("Ch:" after the
+// zone's name): its place in the zone, from 1, or in All Channels its number
+// in the codeplug. 0 in the VFO.
+int kissRadioChannelShown(void);
+
 // What the PC changes on the channel the radio is on, each as the radio's own
 // keys change it: in the copy of the channel the radio works from, or in the
 // VFO. The channel in the codeplug is not written. NULL when done; otherwise
@@ -128,9 +138,22 @@ const char *kissRadioSetPower(int milliwatts);
 // The squelch, 1 to 21 as kissRadioSquelch() gives it. FM only.
 const char *kissRadioSetSquelch(int squelch);
 
+// The time slot, 1 or 2, of the DMR channel or VFO the radio is on, as the
+// radio's star key changes it: held until the channel changes. "FM" on FM;
+// otherwise refused as the requests above.
+const char *kissRadioSetSlot(int slot);
+
 // Tunes the VFO the radio last used to a frequency in Hz, to receive and to
 // transmit on, in a mode (KISS_MODE_) and with a squelch (0: as the VFO has
 // it), and shows the VFO screen. The rest of the VFO stays as it is.
 const char *kissRadioTune(int hz, int mode, int squelch);
+
+// The PC's Scan-skip box: channel number channel (as kissRadioChannelAt() gives
+// it) left out of the radio's scan, or put back. Unlike the requests above this
+// writes the codeplug: the channel's Zone skip and All skip flags together, the
+// two the channel's details show on the radio. A scan under way takes it at its
+// next step. NULL when done; otherwise "transmitting", "menu open", "no such
+// channel" or "write failed".
+const char *kissRadioSetSkip(int channel, bool skip);
 
 #endif // _OPENGD77_APRS_KISS_RADIO_H_

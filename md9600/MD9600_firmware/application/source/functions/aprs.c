@@ -904,6 +904,11 @@ static const char *aprsTxChecks(void)
 		return "FM only";
 	}
 
+	return aprsSendCheckChannel();
+}
+
+const char *aprsSendCheckChannel(void)
+{
 	if (uiDataGlobal.Scan.active)
 	{
 		return "scanning";

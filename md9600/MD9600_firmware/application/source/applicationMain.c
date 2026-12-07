@@ -922,6 +922,26 @@ void applicationMainTask(void)
 			}
 		}
 
+		// (MD-9600 port) The OpenGD77 Companion's PTT, on FM and DMR (pcTx.c):
+		// held as the PTT button would be, as VOX holds it, so that the transmit
+		// screen keys the radio as for its own PTT. After the PTT latch, which it
+		// must not toggle.
+		{
+			static bool pcPttWasHeld = false;
+			bool pcPttHeld = pcTxPttHeld();
+
+			if (pcPttHeld)
+			{
+				buttons |= BUTTON_PTT;
+			}
+
+			if (pcPttHeld != pcPttWasHeld)
+			{
+				button_event = EVENT_BUTTON_CHANGE;
+				pcPttWasHeld = pcPttHeld;
+			}
+		}
+
 		bool fmHasSignal = false;
 
 		if(trxGetMode() == RADIO_MODE_ANALOG)

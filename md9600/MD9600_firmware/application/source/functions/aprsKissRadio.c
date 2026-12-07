@@ -2,8 +2,8 @@
  * Copyright (C) 2026 KD7YCX (MD-9600 port)
  *
  * The USB link's view of the rest of the radio: its zones and channels, where
- * it is, its location, changing channel for the PC, and the mode, power and
- * squelch of the channel it is on. Modelled on the zone list (menuZoneList.c)
+ * it is, its location, changing channel for the PC, the mode, power and
+ * squelch of the channel it is on, and a channel's scan skip. Modelled on the zone list (menuZoneList.c)
  * and the keys of the channel and VFO screens (uiChannelMode.c, uiVFOMode.c).
  * Not under the PC test, which has a stand-in codeplug instead: see
  * aprsKissRadio.h.
@@ -108,6 +108,7 @@ int kissRadioChannelAt(int zone, int *cursor, kissRadioChannel_t *ch)
 	ch->wide = (codeplugChannelGetFlag(&data, CHANNEL_FLAG_BW_25K) != 0);
 	ch->aprs = (data.aprsConfigIndex != 0);
 	ch->rxOnly = (codeplugChannelGetFlag(&data, CHANNEL_FLAG_RX_ONLY) != 0);
+	ch->skip = (codeplugChannelGetFlag(&data, (CODEPLUG_ZONE_IS_ALLCHANNELS(z) ? CHANNEL_FLAG_ALL_SKIP : CHANNEL_FLAG_ZONE_SKIP)) != 0); // the flag the scan of this zone reads
 	return number;
 }
 
@@ -168,6 +169,22 @@ int kissRadioSquelch(void)
 	}
 
 	return ((currentChannelData->sql != 0) ? currentChannelData->sql : nonVolatileSettings.squelchDefaults[currentRadioDevice->trxCurrentBand[TRX_RX_FREQ_BAND]]);
+}
+
+int kissRadioSlot(void)
+{
+	return ((trxGetMode() == RADIO_MODE_DIGITAL) ? (trxGetDMRTimeSlot() + 1) : 0);
+}
+
+// As uiChannelMode.c writes it on the zone's line.
+int kissRadioChannelShown(void)
+{
+	if (menuSystemGetRootMenuNumber() == UI_VFO_MODE)
+	{
+		return 0;
+	}
+
+	return (codeplugGetLastUsedChannelInCurrentZone() + (CODEPLUG_ZONE_IS_ALLCHANNELS(currentZone) ? 0 : 1));
 }
 
 // The channel scan and the VFO's scans share one flag; the VFO has a scan for
@@ -645,6 +662,60 @@ const char *kissRadioSetSquelch(int squelch)
 	return NULL;
 }
 
+// Star on a DMR channel or VFO, which goes from one time slot to the other
+// (uiChannelMode.c, uiVFOMode.c): this goes to the one asked for, and holds
+// it as star does, until the channel changes or star is held down.
+const char *kissRadioSetSlot(int slot)
+{
+	const char *why = kissRadioChangeRefused(true);
+	int root = menuSystemGetRootMenuNumber();
+	Channel_t which = ((root == UI_VFO_MODE) ? (Channel_t)(CHANNEL_VFO_A + nonVolatileSettings.currentVFONumber) : CHANNEL_CHANNEL);
+
+	if ((slot < 1) || (slot > 2))
+	{
+		return "bad request";
+	}
+
+	if (why != NULL)
+	{
+		return why;
+	}
+
+	if (trxGetMode() != RADIO_MODE_DIGITAL)
+	{
+		return "FM";
+	}
+
+	if (menuSystemGetCurrentMenuNumber() != root)
+	{
+		kissRadioShow(root);
+	}
+
+	if ((slot - 1) != trxGetDMRTimeSlot())
+	{
+		trxSetDMRTimeSlot((slot - 1), true);
+		tsSetManualOverride(which, (int8_t) slot);
+		if ((nonVolatileSettings.overrideTG == 0) && ((currentContactData.reserve1 & CODEPLUG_CONTACT_FLAG_NO_TS_OVERRIDE) == 0x00))
+		{
+			tsSetContactHasBeenOverriden(which, true);
+		}
+		disableAudioAmp(AUDIO_AMP_MODE_RF);
+		lastHeardClearLastID();
+	}
+
+	announceItem(PROMPT_SEQUENCE_TS, PROMPT_THRESHOLD_3);
+	uiDataGlobal.displayQSOState = QSO_DISPLAY_DEFAULT_SCREEN;
+	if (root == UI_VFO_MODE)
+	{
+		uiVFOModeUpdateScreen(0);
+	}
+	else
+	{
+		uiChannelModeUpdateScreen(0);
+	}
+	return NULL;
+}
+
 // A frequency typed in by hand, as on the VFO screen's keypad, with the mode
 // and the squelch that go with it. The radio receives and transmits on it:
 // the PC shows one frequency, and a shift left in the VFO from an earlier
@@ -695,5 +766,54 @@ const char *kissRadioTune(int hz, int mode, int squelch)
 	menuSystemPopAllAndDisplaySpecificRootMenu(UI_VFO_MODE, true);
 	HRC6000ClearColorCodeSynchronisation(); // as after a frequency typed on the keypad: a colour code held from the last frequency is let go
 	uiDataGlobal.displayQSOState = QSO_DISPLAY_DEFAULT_SCREEN;
+	return NULL;
+}
+
+// The PC's Scan-skip box. The radio's scan leaves out a channel whose Zone skip
+// flag is set when it scans a zone, and one whose All skip flag is set when it
+// scans All Channels (uiChannelMode.c); the PC has one box, which sets or
+// clears both. The channel is read from the codeplug and written back with
+// only those two bits changed, as its details screen does
+// (menuChannelDetails.c), and not written when they are as asked already. A
+// screen holding unfinished work is not left, and refuses: a channel's details
+// open on the radio would write its own copy over this one.
+const char *kissRadioSetSkip(int channel, bool skip)
+{
+	const uint8_t both = (CODEPLUG_CHANNEL_FLAG4_ZONE_SKIP | CODEPLUG_CHANNEL_FLAG4_ALL_SKIP);
+	struct_codeplugChannel_t data;
+
+	if (trxTransmissionEnabled || (aprsTxProgress != APRS_TX_IDLE))
+	{
+		return "transmitting";
+	}
+
+	if (kissRadioScreenCanBeLeft(menuSystemGetCurrentMenuNumber()) == false)
+	{
+		return "menu open";
+	}
+
+	if ((channel < CODEPLUG_CHANNELS_MIN) || (channel > CODEPLUG_CHANNELS_MAX) || (codeplugAllChannelsIndexIsInUse(channel) == false))
+	{
+		return "no such channel";
+	}
+
+	codeplugChannelGetDataForIndex(channel, &data);
+	if ((data.flag4 & both) != (skip ? both : 0))
+	{
+		data.flag4 = (uint8_t)(skip ? (data.flag4 | both) : (data.flag4 & ~both));
+		if (codeplugChannelSaveDataForIndex(channel, &data) == false)
+		{
+			return "write failed";
+		}
+	}
+
+	// The channel screen's copy of the channel it is on: its quick menu
+	// writes that copy back to the codeplug, which would undo this.
+	if ((menuSystemGetRootMenuNumber() == UI_CHANNEL_MODE) && (channel == uiDataGlobal.currentSelectedChannelNumber))
+	{
+		channelScreenChannelData.flag4 = (uint8_t)(skip ? (channelScreenChannelData.flag4 | both) : (channelScreenChannelData.flag4 & ~both));
+	}
+
+	uiChannelModeScanSkipChanged(channel, skip);
 	return NULL;
 }

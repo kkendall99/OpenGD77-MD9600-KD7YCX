@@ -203,13 +203,16 @@ const stringsTable_t *currentLanguage = &simLanguage;
 satelliteData_t satelliteDataNative[NUM_SATELLITES];
 satelliteData_t *currentActiveSatellite = &satelliteDataNative[0];
 
-int  menuSystemGetCurrentMenuNumber(void) { return UI_APRS_LOG; }
+static int simMenuNumber = UI_APRS_LOG; // UI_TX_SCREEN while the DMR transmit screen is up (simPcTxTick())
+int  menuSystemGetCurrentMenuNumber(void) { return simMenuNumber; }
 void uiNotificationShow(int type, int id, uint32_t durationInMs, const char *message, bool immediateRender) { (void) type; (void) id; (void) durationInMs; (void) message; (void) immediateRender; }
 void displayThemeApply(themeItem_t fgItem, themeItem_t bgItem) { (void) fgItem; (void) bgItem; }
 void displayThemeResetToDefault(void) { }
 uint32_t buttonsRead(uint16_t *frontPanelButtons, bool sk2IsLatched) { (void) frontPanelButtons; (void) sk2IsLatched; return 0; }
 void rxPowerSavingSetState(ecoPhase_t newState) { (void) newState; }
 void HRC6000ClearIsWakingState(void) { }
+static int simWaking = WAKING_MODE_NONE;
+int HRC6000GetIsWakingState(void) { return simWaking; }
 
 void ticksTimerStart(ticksTimer_t *timer, uint32_t timeout) { timer->start = ticksGetMillis(); timer->timeout = timeout; } // as ticks.c
 bool ticksTimerHasExpired(ticksTimer_t *timer) { return ((ticksGetMillis() - timer->start) >= timer->timeout); }
@@ -277,6 +280,8 @@ static bool simTyping = false;    // digits half typed on the radio: a channel n
 static bool simNoDmr = false;     // a radio flashed for FM only
 static int  simChanges = 0;       // changes of mode, power and squelch made for the PC
 static int  simTunes = 0;         // and frequencies tuned for it
+static bool simSkip[1025];        // Scan-skip of each channel number, as the codeplug's skip flags hold it
+static int  simSkipWrites = 0;    // codeplug writes made for it
 
 static const simCodeplugChannel_t *simCodeplugFind(int number)
 {
@@ -320,6 +325,7 @@ int kissRadioChannelAt(int zone, int *cursor, kissRadioChannel_t *ch) // the cur
 	ch->wide = c->wide;
 	ch->aprs = c->aprs;
 	ch->rxOnly = c->rxOnly;
+	ch->skip = simSkip[c->number];
 	return c->number;
 }
 
@@ -558,6 +564,45 @@ const char *kissRadioSetSquelch(int squelch)
 	if (simMode != RADIO_MODE_ANALOG) { return "DMR"; }
 	simSquelch = squelch;
 	simChanges++;
+	return NULL;
+}
+
+// The DMR time slot, and the channel's number as the radio's screen gives it.
+static int simSlot = 1;
+
+int kissRadioSlot(void) { return ((simMode == RADIO_MODE_DIGITAL) ? simSlot : 0); }
+
+int kissRadioChannelShown(void)
+{
+	if (simInVfo) { return 0; }
+	if (simZone == SIM_ZONES) { return simChannelNumber; } // All Channels: the codeplug's number
+	for (int i = 0; i < simZones[simZone].count; i++)
+	{
+		if (simZones[simZone].channels[i] == simChannelNumber) { return (i + 1); }
+	}
+	return 0;
+}
+
+const char *kissRadioSetSlot(int slot)
+{
+	const char *why = simChangeRefused(true);
+
+	if ((slot < 1) || (slot > 2)) { return "bad request"; }
+	if (why != NULL) { return why; }
+	if (simMode != RADIO_MODE_DIGITAL) { return "FM"; }
+	simSlot = slot;
+	simChanges++;
+	return NULL;
+}
+
+// A channel's Scan-skip, as aprsKissRadio.c sets it on the radio: its refusals,
+// in its order, and no write when the flags are as asked already.
+const char *kissRadioSetSkip(int channel, bool skip)
+{
+	if (trxTransmissionEnabled || (aprsTxProgress != APRS_TX_IDLE)) { return "transmitting"; }
+	if (simMenuOpen) { return "menu open"; }
+	if ((channel < 1) || (channel > 1024) || (simCodeplugFind(channel) == NULL)) { return "no such channel"; }
+	if (simSkip[channel] != skip) { simSkip[channel] = skip; simSkipWrites++; }
 	return NULL;
 }
 
@@ -1158,9 +1203,98 @@ static int     simPwmLogLen = 0;
 void pcTxPwmStart(void) { simPwmOn = true; simPwmStarts++; }
 void pcTxPwmStop(void) { simPwmOn = false; }
 
+// The transmit screen, as the PC's PTT held brings it up (applicationMain.c,
+// uiTxScreen.c). On FM it keys as for the radio's own PTT (the red light,
+// trxSetTX()) and unkeys at once when the PTT is let go or it has ended the
+// transmission itself (trxActivateRx()). On DMR it is keyed at once, the
+// microphone's samples are taken by the I2S interrupt from 120ms on
+// (DMR_STATE_TX_START_4), and the over ends 60ms after the PTT is let go. What
+// the encoder was given goes in the same log as the PWM's, in the same units,
+// so one scale measures both. With simMenuOpen (Radio Setup, which keeps the
+// PTT for itself) the transmit screen does not come up.
+static bool     simTxOn = false;      // the transmit screen is up
+static uint32_t simDmrAt;
+static uint32_t simDmrEndAt;
+static int      simDmrMicSamples;      // samples the encoder took from the microphone during the PC's over
+static int      simTxScreenKeyUps = 0;
+
+static void simTxScreenTick(void)
+{
+	bool held = pcTxPttHeld();
+
+	if ((simTxOn == false) && held && (simMenuOpen == false) && (trxTransmissionEnabled == false))
+	{
+		simTxOn = true;
+		simDmrAt = simMillis;
+		simMenuNumber = UI_TX_SCREEN;
+		simTxScreenKeyUps++;
+		if (simMode == RADIO_MODE_DIGITAL)
+		{
+			trxTransmissionEnabled = true;
+			trxIsTransmitting = true;
+		}
+		else
+		{
+			LedWrite(LED_RED, 1);
+			trxSetTX(); // after trxSetTxCSS(): the channel's tone
+		}
+	}
+
+	if (simTxOn == false)
+	{
+		return;
+	}
+
+	if (simMode != RADIO_MODE_DIGITAL)
+	{
+		if ((held == false) || (trxTransmissionEnabled == false))
+		{
+			trxTransmissionEnabled = false;
+			LedWrite(LED_RED, 0);
+			trxActivateRx(true);
+			trxIsTransmitting = false;
+			simMenuNumber = UI_APRS_LOG;
+			simTxOn = false;
+		}
+		return;
+	}
+
+	if ((held == false) && trxTransmissionEnabled)
+	{
+		trxTransmissionEnabled = false;
+		simDmrEndAt = simMillis;
+	}
+
+	if ((simMillis - simDmrAt) >= 120U)
+	{
+		for (int i = 0; i < 8; i++)
+		{
+			if (pcTxDmrFeeding())
+			{
+				int16_t s = pcTxDmrSample();
+
+				if (simPwmLogLen < (int)(sizeof(simPwmLog) / sizeof(simPwmLog[0]))) { simPwmLog[simPwmLogLen++] = (int16_t)(((int) s * 561) / 32768); }
+			}
+			else
+			{
+				simDmrMicSamples++;
+			}
+		}
+	}
+
+	if ((trxTransmissionEnabled == false) && ((simMillis - simDmrEndAt) >= 60U))
+	{
+		trxIsTransmitting = false;
+		simMenuNumber = UI_APRS_LOG;
+		simTxOn = false;
+	}
+}
+
 static void simPcTxTick(void) // one millisecond
 {
 	volatile uint16_t w[8];
+
+	simTxScreenTick();
 
 	if (simPwmOn == false)
 	{
@@ -3552,11 +3686,11 @@ int main(void)
 	{
 		static const char *localZone[] =
 		{
-			"CHANNEL zone=0 n=1 ch=1 rx=144390000 tx=144390000 mode=FM bw=25 aprs=1 rxonly=0 name=APRS",
-			"CHANNEL zone=0 n=2 ch=2 rx=146520000 tx=146520000 mode=FM bw=25 aprs=0 rxonly=0 name=Simplex 52",
-			"CHANNEL zone=0 n=3 ch=3 rx=147180000 tx=147780000 mode=FM bw=12.5 aprs=0 rxonly=0 name=W7MOT Rptr",
-			"CHANNEL zone=0 n=4 ch=4 rx=447500000 tx=442500000 mode=DMR aprs=0 rxonly=0 name=BM Phoenix",
-			"CHANNEL zone=0 n=5 ch=40 rx=144520000 tx=144520000 mode=FM bw=25 aprs=0 rxonly=0 name=Name of sixteen!",
+			"CHANNEL zone=0 n=1 ch=1 rx=144390000 tx=144390000 mode=FM bw=25 aprs=1 rxonly=0 skip=0 name=APRS",
+			"CHANNEL zone=0 n=2 ch=2 rx=146520000 tx=146520000 mode=FM bw=25 aprs=0 rxonly=0 skip=0 name=Simplex 52",
+			"CHANNEL zone=0 n=3 ch=3 rx=147180000 tx=147780000 mode=FM bw=12.5 aprs=0 rxonly=0 skip=0 name=W7MOT Rptr",
+			"CHANNEL zone=0 n=4 ch=4 rx=447500000 tx=442500000 mode=DMR aprs=0 rxonly=0 skip=0 name=BM Phoenix",
+			"CHANNEL zone=0 n=5 ch=40 rx=144520000 tx=144520000 mode=FM bw=25 aprs=0 rxonly=0 skip=0 name=Name of sixteen!",
 			"CHANNELS done zone=0 n=5"
 		};
 		static const int allNumbers[] = { 1, 2, 3, 4, 7, 12, 40 };
@@ -3588,8 +3722,8 @@ int main(void)
 		// --- INFO says where the radio is, and its name goes last
 		pcSay("HELLO v=2");
 		txt = pcAwaitInfo(100);
-		CHECK(strstr(txt, " v=7 ") != NULL, "INFO is not version 7: '%s'", txt);
-		CHECK(strstr(txt, " zone=0 ch=1 sq=10 au=0 name=APRS") != NULL, "INFO does not end zone=0 ch=1 sq=10 au=0 name=APRS: '%s'", txt);
+		CHECK(strstr(txt, " v=8 ") != NULL, "INFO is not version 8: '%s'", txt);
+		CHECK(strstr(txt, " zone=0 ch=1 num=1 sq=10 au=0 name=APRS") != NULL, "INFO does not end zone=0 ch=1 num=1 sq=10 au=0 name=APRS: '%s'", txt);
 		CHECK(strstr(txt, " lat=") == NULL, "INFO has a location the radio does not have: '%s'", txt);
 		printf("  HELLO > %s\n", txt);
 		nonVolatileSettings.locationLat = doubleToFixed32(33.4484);
@@ -3672,6 +3806,18 @@ int main(void)
 		txt = pcAwaitInfo(100);
 		CHECK((n == 1) && (strcmp(pcLines[0], "SELECT ok") == 0) && strstr(txt, " mode=DMR ") && strstr(txt, " zone=3 ch=4 ") && strstr(txt, " name=BM Phoenix"),
 				"SELECT of a DMR channel in All Channels: '%s', then '%s'", pcLines[0], txt);
+		CHECK(strstr(txt, " ts=1 num=4 ") != NULL, "INFO on a DMR channel in All Channels gives the time slot and the codeplug's number: '%s'", txt);
+
+		// --- SLOT: the DMR time slot, which INFO then says
+		pcSay("SLOT ts=2");
+		n = pcCollect("SLOT", 1000);
+		txt = pcAwaitInfo(100);
+		CHECK((n == 1) && (strcmp(pcLines[0], "SLOT ok") == 0) && strstr(txt, " ts=2 "), "SLOT ts=2: '%s', then '%s'", pcLines[0], txt);
+		pcSay("SLOT ts=3");
+		CHECK((pcCollect("SLOT", 1000) == 1) && (strcmp(pcLines[0], "SLOT no bad request") == 0), "SLOT ts=3: '%s'", pcLines[0]);
+		pcSay("SLOT ts=1");
+		CHECK((pcCollect("SLOT", 1000) == 1) && (strcmp(pcLines[0], "SLOT ok") == 0) && (simSlot == 1), "SLOT ts=1: '%s'", pcLines[0]);
+		pcAwaitInfo(100);
 
 		// --- Refusals
 		pcSay("SELECT zone=0 ch=7");
@@ -3687,6 +3833,28 @@ int main(void)
 		CHECK((pcCollect("SELECT", 1000) == 1) && (strcmp(pcLines[0], "SELECT no menu open") == 0), "with Radio Setup open: '%s'", pcLines[0]);
 		simMenuOpen = false;
 		CHECK((simSelects == 2) && (simZone == 3) && (simChannelNumber == 4), "a refused SELECT changed the channel");
+
+		// --- SKIP: a channel's Scan-skip, which CHANNEL then says, in every zone it is in
+		pcSay("SKIP on ch=3");
+		CHECK((pcCollect("SKIP", 1000) == 1) && (strcmp(pcLines[0], "SKIP ok") == 0) && simSkip[3] && (simSkipWrites == 1), "SKIP on ch=3: '%s'", pcLines[0]);
+		pcSay("CHANNELS zone=0");
+		n = pcCollect("CHANNELS done", 2000);
+		CHECK((n == 6) && (strstr(pcLines[2], " ch=3 ") != NULL) && (strstr(pcLines[2], " rxonly=0 skip=1 name=W7MOT Rptr") != NULL) && (strstr(pcLines[1], " skip=0 ") != NULL),
+				"CHANNELS after SKIP on ch=3: '%s'", pcLines[(n > 2) ? 2 : 0]);
+		pcSay("SKIP on ch=3");
+		CHECK((pcCollect("SKIP", 1000) == 1) && (strcmp(pcLines[0], "SKIP ok") == 0) && (simSkipWrites == 1), "SKIP on a channel skipped already wrote again: '%s'", pcLines[0]);
+		pcSay("SKIP off ch=3");
+		CHECK((pcCollect("SKIP", 1000) == 1) && (strcmp(pcLines[0], "SKIP ok") == 0) && !simSkip[3], "SKIP off ch=3: '%s'", pcLines[0]);
+		pcSay("SKIP on ch=5");
+		CHECK((pcCollect("SKIP", 1000) == 1) && (strcmp(pcLines[0], "SKIP no no such channel") == 0), "SKIP of a channel there is not: '%s'", pcLines[0]);
+		pcSay("SKIP ch=3");
+		CHECK((pcCollect("SKIP", 1000) == 1) && (strcmp(pcLines[0], "SKIP no bad request") == 0), "SKIP without on or off: '%s'", pcLines[0]);
+		pcSay("SKIP on");
+		CHECK((pcCollect("SKIP", 1000) == 1) && (strcmp(pcLines[0], "SKIP no bad request") == 0), "SKIP without ch: '%s'", pcLines[0]);
+		simMenuOpen = true;
+		pcSay("SKIP on ch=3");
+		CHECK((pcCollect("SKIP", 1000) == 1) && (strcmp(pcLines[0], "SKIP no menu open") == 0) && !simSkip[3], "SKIP with a channel's details open: '%s'", pcLines[0]);
+		simMenuOpen = false;
 
 		// A frame from the PC waiting for the channel would go out on the new one.
 		pcSay("SELECT zone=0 ch=1");
@@ -3771,7 +3939,7 @@ int main(void)
 		pcStatWanted = true;
 		txt = pcAwaitText(100);
 		pcStatWanted = false;
-		CHECK(strncmp(txt, "INFO v=7 ", 9) == 0, "the first thing after HELLO was '%s', expected INFO v=7", txt);
+		CHECK(strncmp(txt, "INFO v=8 ", 9) == 0, "the first thing after HELLO was '%s', expected INFO v=8", txt);
 		txt = pcAwaitStat(250);
 		CHECK(strcmp(txt, "STAT rx=0 tx=0 s=-121 pw=25000 scan=0") == 0, "the first STAT: '%s'", txt);
 		printf("  HELLO > INFO > %s, %ums after HELLO\n", txt, (unsigned)(simMillis - at));
@@ -4329,21 +4497,21 @@ int main(void)
 		// --- INFO says the link's version and the squelch of an FM channel
 		pcSay("HELLO v=1");
 		txt = pcAwaitInfo(100);
-		CHECK(strncmp(txt, "INFO v=7 ", 9) == 0, "the link's version in INFO: '%s'", txt);
-		CHECK(strstr(txt, " zone=0 ch=1 sq=10 au=0 name=APRS") != NULL, "the squelch in INFO, before the sound and the name: '%s'", txt);
+		CHECK(strncmp(txt, "INFO v=8 ", 9) == 0, "the link's version in INFO: '%s'", txt);
+		CHECK(strstr(txt, " zone=0 ch=1 num=1 sq=10 au=0 name=APRS") != NULL, "the squelch in INFO, before the sound and the name: '%s'", txt);
 		pcWatch(300);
 
 		// --- MODE: FM, FMN and DMR, each as it is asked for, whatever went before
 		txt = pcAsk("MODE FMN", "MODE");
 		CHECK((strcmp(txt, "MODE ok") == 0) && (simMode == RADIO_MODE_ANALOG) && (simWide == false), "MODE FMN: '%s'", txt);
 		txt = pcAwaitInfo(100);
-		CHECK((strstr(txt, " mode=FM bw=12.5 ") != NULL) && (strstr(txt, " ch=1 sq=10 ") != NULL), "INFO straight after MODE FMN: '%s'", txt);
+		CHECK((strstr(txt, " mode=FM bw=12.5 ") != NULL) && (strstr(txt, " ch=1 num=1 sq=10 ") != NULL), "INFO straight after MODE FMN: '%s'", txt);
 		txt = pcAsk("MODE FMN", "MODE");
 		CHECK((strcmp(txt, "MODE ok") == 0) && (simWide == false) && (simMode == RADIO_MODE_ANALOG), "MODE FMN asked again: '%s'", txt);
 		txt = pcAsk("MODE DMR", "MODE");
 		CHECK((strcmp(txt, "MODE ok") == 0) && (simMode == RADIO_MODE_DIGITAL), "MODE DMR: '%s'", txt);
 		txt = pcAwaitInfo(100);
-		CHECK((strstr(txt, " mode=DMR ") != NULL) && (strstr(txt, " bw=") == NULL) && (strstr(txt, " sq=") == NULL) && (strstr(txt, " ch=1 au=0 name=APRS") != NULL),
+		CHECK((strstr(txt, " mode=DMR ") != NULL) && (strstr(txt, " bw=") == NULL) && (strstr(txt, " sq=") == NULL) && (strstr(txt, " ch=1 ts=1 num=1 au=0 name=APRS") != NULL),
 				"INFO on DMR has no width and no squelch: '%s'", txt);
 		txt = pcAsk("MODE FM", "MODE");
 		CHECK((strcmp(txt, "MODE ok") == 0) && (simMode == RADIO_MODE_ANALOG) && simWide, "MODE FM: '%s'", txt);
@@ -4397,7 +4565,7 @@ int main(void)
 		txt = pcAsk("SQUELCH sq=15", "SQUELCH");
 		CHECK((strcmp(txt, "SQUELCH ok") == 0) && (simSquelch == 15), "SQUELCH sq=15: '%s', squelch %d", txt, simSquelch);
 		txt = pcAwaitInfo(100);
-		CHECK(strstr(txt, " ch=1 sq=15 au=0 name=APRS") != NULL, "INFO straight after SQUELCH: '%s'", txt);
+		CHECK(strstr(txt, " ch=1 num=1 sq=15 au=0 name=APRS") != NULL, "INFO straight after SQUELCH: '%s'", txt);
 		txt = pcAsk("SQUELCH sq=1", "SQUELCH");
 		CHECK((strcmp(txt, "SQUELCH ok") == 0) && (simSquelch == 1), "SQUELCH sq=1, open: '%s'", txt);
 		txt = pcAsk("SQUELCH sq=21", "SQUELCH");
@@ -4421,7 +4589,7 @@ int main(void)
 
 		// The knob: the channel is read from the codeplug again, with its own squelch
 		simTuneTo(simCodeplugFind(2));
-		CHECK((pcWatch(1100) == 1) && (strstr(pcLastInfo, " ch=2 sq=10 au=0 name=Simplex 52") != NULL), "INFO after the knob: '%s'", pcLastInfo);
+		CHECK((pcWatch(1100) == 1) && (strstr(pcLastInfo, " ch=2 num=2 sq=10 au=0 name=Simplex 52") != NULL), "INFO after the knob: '%s'", pcLastInfo);
 
 		// --- TUNE: the VFO, on the frequency, in the mode and with the squelch asked for
 		txt = pcAsk("TUNE freq=449545000 mode=FMN sq=12", "TUNE");
@@ -5006,15 +5174,11 @@ int main(void)
 		pcForget();
 		pcSay("HELLO v=1");
 		txt = pcAwaitInfo(100);
-		CHECK(strstr(txt, " v=7 ") != NULL, "INFO does not say link version 7: '%s'", txt);
+		CHECK(strstr(txt, " v=8 ") != NULL, "INFO does not say link version 8: '%s'", txt);
 		simMode = RADIO_MODE_ANALOG;
 		simChannelBusy = false;
 
-		// --- Refused on DMR, and while a packet from the PC waits for the channel
-		simMode = RADIO_MODE_DIGITAL;
-		txt = pcAsk("PTT on", "PTT");
-		CHECK((strcmp(txt, "PTT no FM only") == 0) && (trxTransmissionEnabled == false), "PTT on on DMR: '%s'", txt);
-		simMode = RADIO_MODE_ANALOG;
+		// --- Refused while a packet from the PC waits for the channel (DMR: further down)
 		simChannelBusy = true;
 		pcSendFrame("KD7YCX-9", "APRS", NULL, ">waiting");
 		for (int i = 0; i < 20; i++) { simPass(false); }
@@ -5027,11 +5191,18 @@ int main(void)
 		txt = pcAsk("PTT bogus", "PTT");
 		CHECK(strcmp(txt, "PTT no bad request") == 0, "PTT bogus: '%s'", txt);
 
-		// --- PTT on keys the radio, with the microphone off and the beep pin's input on
+		// --- PTT on keys the radio through its own transmit screen, as its PTT
+		//     button does (on the air, keying it directly put out no power on a
+		//     channel the radio's own PTT had not keyed first: user, 7 December
+		//     2026), then the microphone is off and the beep pin's input on
 		simPwmLogLen = 0;
 		pttPhase = 0.0;
+		n = simTxScreenKeyUps;
 		txt = pcAsk("PTT on", "PTT");
 		CHECK(strcmp(txt, "PTT ok") == 0, "PTT on: '%s'", txt);
+		for (int i = 0; (i < 20) && (simPwmOn == false); i++) { simPass(false); }
+		CHECK((simTxScreenKeyUps == (n + 1)) && (simMenuNumber == UI_TX_SCREEN) && pcTxPttHeld(), "on FM the PC's PTT did not key the radio through its transmit screen (screen keyed %d times, menu %d, held %d)",
+				simTxScreenKeyUps - n, simMenuNumber, pcTxPttHeld());
 		CHECK(trxTransmissionEnabled && (simLedRed == 1) && simPwmOn, "PTT on did not key the radio and start the pin (keyed %d, red %d, pin %d)", trxTransmissionEnabled, simLedRed, simPwmOn);
 		CHECK(simRegE0 == 0x8B, "the codec register while the PC transmits is %02X, not 8B", simRegE0);
 		txt = pcAsk("PTT on", "PTT");
@@ -5137,6 +5308,91 @@ int main(void)
 			CHECK((cycles >= 1000) && (cycles <= 1030) && (peak >= 540), "the square wave: %d cycles, peak %d", cycles, peak);
 			CHECK(pcTxCarrierKhz() == 64U, "PTT's carrier after the test page: %u kHz", (unsigned) pcTxCarrierKhz());
 		}
+
+		// --- DMR: the PC's PTT is held for the transmit screen, which keys the
+		//     radio; the encoder takes the PC's sound in place of the
+		//     microphone's, halved, and the beep pin is left alone
+		simMode = RADIO_MODE_DIGITAL;
+		simPwmLogLen = 0;
+		simDmrMicSamples = 0;
+		pttPhase = 0.0;
+		simRegE0 = 0x09;
+		txt = pcAsk("PTT on", "PTT");
+		CHECK((strcmp(txt, "PTT ok") == 0) && pcTxPttHeld() && pcTxDmrFeeding(), "PTT on on DMR: '%s' (held %d, feeding %d)", txt, pcTxPttHeld(), pcTxDmrFeeding());
+		CHECK(simTxOn && trxTransmissionEnabled && (simPwmOn == false) && (simRegE0 == 0x09), "on DMR: transmit screen %d, keyed %d, pin %d, codec register %02X", simTxOn, trxTransmissionEnabled, simPwmOn, simRegE0);
+		pcStreamTone(50, 1000.0, 16000.0);
+		CHECK(trxTransmissionEnabled && pcTxPttHeld(), "on DMR the radio unkeyed while the PC was still sending");
+		txt = pcAsk("PTT off", "PTT");
+		CHECK(strcmp(txt, "PTT ok") == 0, "PTT off on DMR: '%s'", txt);
+		for (n = 0; (n < 1500) && (simTxOn || pcTxDmrFeeding()); n++) { simPass(false); }
+		CHECK((simTxOn == false) && (pcTxDmrFeeding() == false) && (pcTxPttHeld() == false) && (trxIsTransmitting == false), "on DMR the over was still going %d ms after PTT off", n);
+		CHECK(n < 600, "on DMR the over took %d ms to end after PTT off", n);
+		CHECK(simDmrMicSamples == 0, "the encoder took %d samples from the microphone during the PC's over", simDmrMicSamples);
+		pwmTone(&cycles, &peak);
+		CHECK((cycles >= 999) && (cycles <= 1001), "on DMR a second of 1kHz reached the encoder as %d cycles", cycles);
+		CHECK((peak >= 127) && (peak <= 143), "on DMR a tone at half of full scale reached the encoder at %d, not about 137 (halved)", peak);
+		pcLastPttDone[0] = 0;
+		CHECK(pcCollect("PTT end", 300) == 0, "on DMR the radio said why it ended a transmission the PC's PTT off ended: '%s'", pcLines[0]);
+		CHECK(strcmp(pcLastPttDone, "PTT done frames=50 lost=0 missed=0 gaps=0 skips=0 khz=0") == 0, "the report after the DMR over: '%s'", pcLastPttDone);
+		for (int i = 0; i < 100; i++) { simPass(false); }
+		CHECK(simDmrMicSamples == 0, "with the over ended, the microphone's samples were still replaced or counted (%d)", simDmrMicSamples);
+
+		// --- Pressed again while the last over is still ending: busy, not keyed twice
+		pcAsk("PTT on", "PTT");
+		pcStreamTone(10, 1000.0, 16000.0);
+		pcAsk("PTT off", "PTT");
+		for (n = 0; (n < 1000) && pcTxIsOn(); n++) { simPass(false); }
+		CHECK(simTxOn, "the transmit screen's end of the over is not there to test (%d ms)", n);
+		txt = pcAsk("PTT on", "PTT");
+		CHECK((strcmp(txt, "PTT no radio busy") == 0) && (pcTxPttHeld() == false), "PTT on while the DMR over was ending: '%s'", txt);
+		for (int i = 0; i < 200; i++) { simPass(false); }
+
+		// --- A touch of the radio itself lets go of the PTT at once
+		pcAsk("PTT on", "PTT");
+		pcStreamTone(10, 1000.0, 16000.0);
+		CHECK(pcTxRadioTouched(true, true) && (pcTxPttHeld() == false), "on DMR the radio's own key did not let go of the PC's PTT at once");
+		for (n = 0; (n < 300) && simTxOn; n++) { simPass(false); (void) pcTxRadioTouched(false, true); }
+		(void) pcTxRadioTouched(false, false);
+		CHECK(simTxOn == false, "on DMR the over went on after the radio's own key");
+		n = pcCollect("PTT end", 300);
+		CHECK((n >= 1) && (strcmp(pcLines[n - 1], "PTT end radio") == 0), "the radio's own key on DMR: '%s'", ((n >= 1) ? pcLines[n - 1] : ""));
+
+		// --- The transmit screen ends the over itself: its time-out timer, a
+		//     repeater that never woke. The PTT is let go and the PC told why.
+		for (int k = 0; k < 2; k++)
+		{
+			for (int i = 0; i < 200; i++) { simPass(false); }
+			pcAsk("PTT on", "PTT");
+			pcStreamTone(10, 1000.0, 16000.0);
+			simWaking = ((k == 0) ? WAKING_MODE_NONE : WAKING_MODE_FAILED);
+			trxTransmissionEnabled = false; // as uiTxScreen.c does
+			simDmrEndAt = simMillis;
+			n = pcCollect("PTT end", 300);
+			CHECK((n >= 1) && (strcmp(pcLines[n - 1], ((k == 0) ? "PTT end time out" : "PTT end no repeater")) == 0) && (pcTxPttHeld() == false),
+					"the transmit screen ended the over (%s): '%s'", ((k == 0) ? "time-out" : "no repeater"), ((n >= 1) ? pcLines[n - 1] : ""));
+			simWaking = WAKING_MODE_NONE;
+		}
+
+		// --- A screen that keeps the PTT for itself: not keyed, and said so
+		for (int i = 0; i < 200; i++) { simPass(false); }
+		simMenuOpen = true;
+		txt = pcAsk("PTT on", "PTT");
+		CHECK(strcmp(txt, "PTT ok") == 0, "PTT on on DMR with Radio Setup open: '%s'", txt);
+		pcStreamTone(55, 1000.0, 16000.0);
+		n = pcCollect("PTT end", 300);
+		CHECK((n >= 1) && (strcmp(pcLines[n - 1], "PTT end not keyed") == 0) && (pcTxPttHeld() == false) && (trxTransmissionEnabled == false),
+				"the transmit screen never came up: '%s'", ((n >= 1) ? pcLines[n - 1] : ""));
+		simMenuOpen = false;
+		for (int i = 0; i < 200; i++) { simPass(false); }
+		CHECK(pcTxDmrFeeding() == false, "the encoder was left taking the PC's sound after an over that never started");
+
+		// --- Refused on DMR as on FM: receive only; APRS packets stay FM only
+		simChannelRxOnly = true;
+		txt = pcAsk("PTT on", "PTT");
+		CHECK((strcmp(txt, "PTT no RX only") == 0) && (pcTxPttHeld() == false), "PTT on on a receive-only DMR channel: '%s'", txt);
+		simChannelRxOnly = false;
+		CHECK((aprsSendCheck() != NULL) && (strcmp(aprsSendCheck(), "FM only") == 0), "APRS on DMR: '%s', not FM only", (aprsSendCheck() ? aprsSendCheck() : "(sent)"));
+		simMode = RADIO_MODE_ANALOG;
 
 		// --- The session ends: BYE, and the radio unkeys at once with nobody to tell
 		pcAsk("PTT on", "PTT");
