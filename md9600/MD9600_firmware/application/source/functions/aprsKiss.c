@@ -65,6 +65,14 @@
 //  meter moves, once a second when nothing does. Never while the CPS is asking
 //  for something, and only a change while a packet of the radio's own goes out.
 //
+//  The radio's sound. The companion asks for it (AUDIO on) and is sent what
+//  the radio is playing, FM or DMR, as frames of a command of their own (7): a
+//  number that goes up by one a frame, where the samples came from, and 160
+//  samples, 20ms, a byte each. usbAudio.c collects them in interrupt context;
+//  here they go out one a pass, after an answer, INFO or a packet and before
+//  STAT and the lists, which can wait. Only during a HELLO session, and not
+//  while the CPS is asking for something.
+//
 //  The link is on while a program has said HELLO in the last 35 seconds (the
 //  companion repeats it every ten), or while the USB KISS setting is on. It is
 //  off in hotspot mode, and the setting's link pauses from the CPS's C 0 or
@@ -78,6 +86,7 @@
 #include "functions/settings.h"
 #include "functions/ticks.h"
 #include "functions/trx.h"
+#include "functions/usbAudio.h"
 #include "usb/usb_com.h"
 
 #define KISS_FEND               0xC0
@@ -89,6 +98,7 @@
 #define KISS_CMD_PERSIST        0x02
 #define KISS_CMD_SLOT_TIME      0x03
 #define KISS_CMD_COMPANION      0x06
+#define KISS_CMD_AUDIO          0x07  // to the PC only: what the radio is playing (usbAudio.h)
 #define KISS_CMD_RETURN         0xFF
 
 #define KISS_QUEUE_SIZE         512U  // frames from the PC waiting to go on the air
@@ -108,6 +118,7 @@
 #define KISS_STAT_METER_MS      100U   // the same when only the meter has moved
 #define KISS_STAT_REFRESH_MS    1000U  // and when nothing has: a STAT the PC missed is put right within a second
 #define KISS_STAT_CPS_QUIET_MS  1000U  // no STAT this long after a CPS request, so that its answer does not find the port busy
+#define KISS_AUDIO_AWAY_MS      200U   // the main loop away this long: the sound that waited is too old to send
 
 #define KISS_PERSIST_DEFAULT    63     // the KISS defaults: transmit in a free slot with probability 64/256,
 #define KISS_SLOT_DEFAULT       10     // slots of 100ms
@@ -213,6 +224,7 @@ static uint8_t           kissStatSentScan;
 static int16_t           kissStatSentDbm;
 static uint32_t          kissStatSentAt;
 static bool              kissStatCpsQuiet;           // the CPS asked for something a moment ago: no STAT
+static uint32_t          kissTickAt;                 // when the main loop was last here
 static uint8_t           kissListWhat;               // a list being sent, line by line
 static int               kissListZone;
 static int               kissListCursor;
@@ -824,6 +836,28 @@ static void kissHandleCompanionMessage(uint32_t now)
 			kissAnswerWith(kissRadioTune(hz, mode, squelch));
 		}
 	}
+	else if (kissIsWord(text, "AUDIO"))
+	{
+		const char *what = &text[5];
+
+		while (*what == ' ')
+		{
+			what++;
+		}
+
+		// What the radio is playing, sent to the PC or not. Nothing about the
+		// radio changes: its speaker plays as before.
+		kissAnswerTo = "AUDIO";
+		if (kissIsWord(what, "on") || kissIsWord(what, "off"))
+		{
+			usbAudioSetOn(what[1] == 'n');
+			kissAnswerWith(NULL); // INFO follows, and says how it stands
+		}
+		else
+		{
+			kissAnswer = "bad request";
+		}
+	}
 	else if (kissIsWord(text, "SCAN"))
 	{
 		const char *what = &text[4];
@@ -1120,6 +1154,12 @@ static int kissInfoText(char *text, int size)
 		n += snprintf(&text[n], (size_t)(size - n), " sq=%u", (unsigned) kissInfoSquelch);
 	}
 
+	// Whether the radio's sound is being sent to the PC.
+	if (n < (size - 8))
+	{
+		n += snprintf(&text[n], (size_t)(size - n), " au=%d", (usbAudioIsOn() ? 1 : 0));
+	}
+
 	if (kissRadioLocation(&lat, &lon) && (n < (size - 40)))
 	{
 		n += snprintf(&text[n], (size_t)(size - n), " lat=");
@@ -1215,6 +1255,7 @@ typedef enum
 	OUT_ANSWER,
 	OUT_INFO,
 	OUT_PACKET,
+	OUT_AUDIO,
 	OUT_STAT,
 	OUT_LIST
 } kissOut_t;
@@ -1251,6 +1292,13 @@ static void kissUsbOut(uint32_t now)
 	{
 		what = OUT_PACKET;
 		len = kissFrame(out, KISS_CMD_DATA, kissHeld, kissHeldLen);
+	}
+	else if (kissHello && (kissStatCpsQuiet == false) && (usbAudioPeek((uint8_t *) text) > 0))
+	{
+		// A frame of the radio's sound, the oldest waiting. It stays the
+		// oldest until it has gone.
+		what = OUT_AUDIO;
+		len = kissFrame(out, KISS_CMD_AUDIO, (const uint8_t *) text, (int) USB_AUDIO_FRAME_SIZE);
 	}
 	else if (kissHello && kissStatPending && (kissStatCpsQuiet == false))
 	{
@@ -1328,6 +1376,17 @@ static void kissUsbOut(uint32_t now)
 			}
 			break;
 
+		case OUT_AUDIO:
+			if (result == USBD_OK)
+			{
+				usbAudioTaken();
+			}
+			else
+			{
+				usbAudioFlush(); // the PC is not collecting: what is waiting is old by now
+			}
+			break;
+
 		case OUT_PACKET:
 			kissHeldLen = 0;
 			if (result == USBD_OK)
@@ -1401,6 +1460,24 @@ void aprsKissTick(void)
 	{
 		kissStatCpsQuiet = false;
 	}
+
+	// The radio's sound goes to the program that asked for it and to nobody
+	// else: it ends with the session, however that ended (BYE, no HELLO for 35
+	// seconds, the CPS, hotspot mode). While the CPS is being answered none is
+	// sent, and what would have been is not kept for later. Nor is what
+	// waited while the main loop was somewhere else: the radio's own beacon
+	// waits up to two seconds for a clear channel without coming back here
+	// (aprs.c), a setting saved to flash takes a while too, and the four
+	// frames that were waiting when it left are that old when it returns.
+	if ((kissHello == false) || (settingsUsbMode == USB_MODE_HOTSPOT))
+	{
+		usbAudioSetOn(false);
+	}
+	else if (kissStatCpsQuiet || ((now - kissTickAt) >= KISS_AUDIO_AWAY_MS))
+	{
+		usbAudioFlush();
+	}
+	kissTickAt = now;
 
 	linkOn = aprsKissLinkIsOn();
 	if (linkOn == false)

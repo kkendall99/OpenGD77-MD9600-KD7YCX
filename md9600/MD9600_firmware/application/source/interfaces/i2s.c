@@ -104,14 +104,50 @@ void HAL_I2SEx_TxRxCpltCallback(I2S_HandleTypeDef *hi2s)
 	}
 }
 
-void I2SStartDMA(uint16_t *txbuff, uint16_t *rxbuff, size_t bufferLen)
+// (MD-9600 port) The start waits for the word clock, which the C6000 makes.
+// The stock code waited in three loops with no way out, and one of its callers
+// is the C6000 task with every interrupt that FreeRTOS manages held off
+// (soundTickRXBuffer() in a critical section, HR-C6000.c): a word clock that
+// was not moving then froze the whole radio, display and power key included,
+// until the power was cut. Each wait now gives up after 2 to 3ms; the word
+// clock changes every 62.5us when it runs. The HAL's millisecond counter is
+// kept by TIM14 at a priority above FreeRTOS's mask, so it goes on counting in
+// a critical section; the count of passes is a second limit, for a caller with
+// every interrupt off.
+volatile uint32_t i2sStartFailures;
+
+#define I2S_WS_WAIT_MS      3U
+#define I2S_WS_WAIT_PASSES  400000U
+
+static bool i2sWaitForWordClock(GPIO_PinState level)
+{
+	uint32_t start = HAL_GetTick();
+	uint32_t passes = 0;
+
+	while (HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_15) != level)
+	{
+		if (((HAL_GetTick() - start) >= I2S_WS_WAIT_MS) || (++passes >= I2S_WS_WAIT_PASSES))
+		{
+			return false;
+		}
+	}
+
+	return true;
+}
+
+bool I2SStartDMA(uint16_t *txbuff, uint16_t *rxbuff, size_t bufferLen)
 {
 	// Need to wait for WS line has just toggled from logic low to high
-	while(!HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_15));
-	while(HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_15));
-	while(!HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_15));
+	if ((i2sWaitForWordClock(GPIO_PIN_SET) == false) ||
+			(i2sWaitForWordClock(GPIO_PIN_RESET) == false) ||
+			(i2sWaitForWordClock(GPIO_PIN_SET) == false))
+	{
+		i2sStartFailures++;
+		return false;
+	}
 	stopOnNextI2SDMAInterrupt = false;
 	HAL_I2SEx_TransmitReceive_DMA(&hi2s3, txbuff, rxbuff, bufferLen);
+	return true;
 }
 
 void I2SReset(void)

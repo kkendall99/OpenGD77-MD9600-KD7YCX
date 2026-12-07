@@ -55,6 +55,7 @@
 #include "functions/morseDecode.h"
 #include "functions/aprsDecode.h"
 #include "functions/aprsKiss.h"
+#include "functions/hangRecorder.h"
 
 #if defined(USING_EXTERNAL_DEBUGGER)
 #include "SeggerRTT/RTT/SEGGER_RTT.h"
@@ -513,6 +514,7 @@ void applicationMainTask(void)
 		bool syntheticEvent = false; // used to not trigger the backlight on faked key/button events
 
 		mainIsRunning = true;
+		hangRecorderMainLoopPass(); // (MD-9600 port) a loop that stops coming round is recorded and the radio restarted
 		keyOrButtonChanged = false;
 
 		tick_com_request();

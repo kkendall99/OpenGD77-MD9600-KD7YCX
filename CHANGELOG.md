@@ -2,6 +2,22 @@
 
 Each version says what it is built on, so that a version number alone identifies the whole lineage.
 
+## v1.3 (December 2026)
+
+Built on OpenGD77 release 20240908, with features from TA8BMO Special Edition v1.2.
+
+**Fixes a freeze on DMR calls that is in every earlier version. Anyone using v1.0, v1.1 or v1.2 with DMR should update.** Tested on one MD-9600, hardware revision V5 (6 December 2026): the build this release is made from receives DMR calls without freezing. Images for V1, V2 and V4 are built from the same source and not yet flashed by anyone.
+
+**Fixed**
+
+- **A DMR call froze the radio** in v1.0, v1.1 and v1.2: receiving a DMR voice call, for example when a scan stopped on one, locked the radio until its power was cut. The calls into the DMR voice codec were built wrongly by the newer compiler this project uses, so the codec was handed the wrong memory and crashed. Transmitting on DMR and the voice prompts go through the same calls and have the same fix; only receiving has been tried on a radio
+- If the radio ever crashes or stops responding for 10 seconds, it now restarts by itself instead of freezing until the power is cut, and Menu > Firmware info shows a short code in place of the radio's name saying where it stopped. Green on that page clears it. Please include the code when you report a problem
+
+**Added**
+
+- **The radio's sound for the OpenGD77 Companion.** When the program asks (its Listen key), the radio sends it what the radio hears, FM or a DMR call, and the program plays it on the PC. The radio's own speaker plays as before, and the volume knob does not change what the PC gets. On a channel with a tone squelch the PC gets sound when the speaker does. Beeps and voice prompts are not sent. Receive only: nothing from the PC is transmitted. Nothing is sent unless the program asks, and it stops when the program closes or the CPS is used. For OpenGD77 Companion 1.9 or later, not yet published; earlier versions of the program work as before
+- User Manual: a line for it under USB to a PC
+
 ## v1.2 (December 2026)
 
 Built on OpenGD77 release 20240908, with features from TA8BMO Special Edition v1.2. Made for the [OpenGD77 Companion](https://github.com/kkendall99/OpenGD77-Companion), a Windows program published the same day.

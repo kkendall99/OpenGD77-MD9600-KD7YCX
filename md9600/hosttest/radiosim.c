@@ -22,6 +22,9 @@
 //     A text       another station transmits "FROM>TO,DIGI:info" (one
 //                  digipeater at most) and the radio hears it: about a second
 //                  and a half, during which the channel is busy
+//     N hz,ms,amp  the radio hears a tone on its FM channel for that long, with
+//                  its speaker on: the sound a companion that listens is sent
+//     D hz,ms,amp  the same as the sound of a DMR call (set mode=DMR first)
 //     S key=value  busy=0|1, mode=FM|DMR, call=..., reading=0|1 (the PC
 //                  collects what the radio sends), kiss=0|1 (the USB KISS
 //                  setting), freq=Hz, rxonly=0|1, menu=0|1 (a screen with
@@ -408,6 +411,41 @@ static void rsAir(char *text)
 	audioLen = 0;
 }
 
+// "hz,ms,amp": a tone the radio hears, on FM with its speaker on, or as the
+// sound of a DMR call.
+static void rsTone(const char *text, bool dmr)
+{
+	double hz = 0.0;
+	double amp = 0.0;
+	int ms = 0;
+
+	if ((sscanf(text, "%lf,%d,%lf", &hz, &ms, &amp) != 3) || (ms <= 0) || (ms > 15000))
+	{
+		static const char why[] = "N and D: expected hz,ms,amp, with ms up to 15000";
+
+		rsSend('E', why, (int) strlen(why));
+		return;
+	}
+
+	// A radio that is transmitting hears nothing: let its packet finish first.
+	for (int i = 0; (i < 10000) && (simTim6Running || (aprsTxProgress != APRS_TX_IDLE)); i++)
+	{
+		rsPass();
+	}
+
+	audioLen = 0;
+	genTone(hz, 0.0, ms, amp);
+	if (dmr)
+	{
+		playDmrCall();
+	}
+	else
+	{
+		playHeard(true);
+	}
+	audioLen = 0;
+}
+
 int main(void)
 {
 	// The protocol keeps the real stdout; anything printed goes to stderr.
@@ -465,6 +503,14 @@ int main(void)
 
 			case 'A':
 				rsAir((char *) data);
+				break;
+
+			case 'N':
+				rsTone((const char *) data, false);
+				break;
+
+			case 'D':
+				rsTone((const char *) data, true);
 				break;
 
 			case 'S':

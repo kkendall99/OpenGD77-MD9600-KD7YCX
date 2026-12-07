@@ -30,6 +30,7 @@
 #include "functions/trx.h"
 #include "interfaces/gps.h"
 #include "functions/aprs.h"
+#include "functions/hangRecorder.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -58,6 +59,21 @@
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+
+// (MD-9600 port) The fault handlers and the HAL's 1ms timer hand the stack
+// frame of what they interrupted to hangRecorder.c, which records where the
+// processor was and restarts the radio (in place of looping for ever, which
+// left a radio that only cutting the power would bring back). Bit 2 of the
+// exception return value in lr says which stack the frame is on. These must
+// be naked: a C prologue would move the stack pointer first.
+#define HANG_FRAME_TO_R0 \
+	"tst lr, #4      \n" \
+	"ite eq          \n" \
+	"mrseq r0, msp   \n" \
+	"mrsne r0, psp   \n"
+
+void tim14IrqWithFrame(const uint32_t *frame);
+
 
 /* USER CODE END 0 */
 
@@ -99,61 +115,45 @@ void NMI_Handler(void)
 /**
   * @brief This function handles Hard fault interrupt.
   */
+void HardFault_Handler(void) __attribute__((naked));
 void HardFault_Handler(void)
 {
-  /* USER CODE BEGIN HardFault_IRQn 0 */
-
-  /* USER CODE END HardFault_IRQn 0 */
-  while (1)
-  {
-    /* USER CODE BEGIN W1_HardFault_IRQn 0 */
-    /* USER CODE END W1_HardFault_IRQn 0 */
-  }
+  __asm volatile(HANG_FRAME_TO_R0
+      "mov r1, #2     \n" // HANG_KIND_HARD
+      "b hangRecorderFault \n");
 }
 
 /**
   * @brief This function handles Memory management fault.
   */
+void MemManage_Handler(void) __attribute__((naked));
 void MemManage_Handler(void)
 {
-  /* USER CODE BEGIN MemoryManagement_IRQn 0 */
-
-  /* USER CODE END MemoryManagement_IRQn 0 */
-  while (1)
-  {
-    /* USER CODE BEGIN W1_MemoryManagement_IRQn 0 */
-    /* USER CODE END W1_MemoryManagement_IRQn 0 */
-  }
+  __asm volatile(HANG_FRAME_TO_R0
+      "mov r1, #3     \n" // HANG_KIND_MEM
+      "b hangRecorderFault \n");
 }
 
 /**
   * @brief This function handles Pre-fetch fault, memory access fault.
   */
+void BusFault_Handler(void) __attribute__((naked));
 void BusFault_Handler(void)
 {
-  /* USER CODE BEGIN BusFault_IRQn 0 */
-
-  /* USER CODE END BusFault_IRQn 0 */
-  while (1)
-  {
-    /* USER CODE BEGIN W1_BusFault_IRQn 0 */
-    /* USER CODE END W1_BusFault_IRQn 0 */
-  }
+  __asm volatile(HANG_FRAME_TO_R0
+      "mov r1, #4     \n" // HANG_KIND_BUS
+      "b hangRecorderFault \n");
 }
 
 /**
   * @brief This function handles Undefined instruction or illegal state.
   */
+void UsageFault_Handler(void) __attribute__((naked));
 void UsageFault_Handler(void)
 {
-  /* USER CODE BEGIN UsageFault_IRQn 0 */
-
-  /* USER CODE END UsageFault_IRQn 0 */
-  while (1)
-  {
-    /* USER CODE BEGIN W1_UsageFault_IRQn 0 */
-    /* USER CODE END W1_UsageFault_IRQn 0 */
-  }
+  __asm volatile(HANG_FRAME_TO_R0
+      "mov r1, #5     \n" // HANG_KIND_USAGE
+      "b hangRecorderFault \n");
 }
 
 /**
@@ -292,15 +292,19 @@ void EXTI15_10_IRQHandler(void)
 /**
   * @brief This function handles TIM8 trigger and commutation interrupts and TIM14 global interrupt.
   */
+void TIM8_TRG_COM_TIM14_IRQHandler(void) __attribute__((naked));
 void TIM8_TRG_COM_TIM14_IRQHandler(void)
 {
-  /* USER CODE BEGIN TIM8_TRG_COM_TIM14_IRQn 0 */
+  __asm volatile(HANG_FRAME_TO_R0
+      "b tim14IrqWithFrame \n");
+}
 
-  /* USER CODE END TIM8_TRG_COM_TIM14_IRQn 0 */
+// Returns through lr, which still holds the exception return value: the b
+// above did not change it.
+void tim14IrqWithFrame(const uint32_t *frame)
+{
+  hangRecorderTick(frame);
   HAL_TIM_IRQHandler(&htim14);
-  /* USER CODE BEGIN TIM8_TRG_COM_TIM14_IRQn 1 */
-
-  /* USER CODE END TIM8_TRG_COM_TIM14_IRQn 1 */
 }
 
 /**

@@ -30,85 +30,58 @@
 #include "functions/voicePrompts.h"
 #include <string.h>
 
-static uint16_t bitbuffer_encode[72];
+__attribute__((aligned(8))) static uint16_t bitbuffer_encode[72]; // (MD-9600 port) aligned for the codec, as its buffers (codec.c)
 
-void codecDecode(uint8_t *indata_ptr, int numbBlocks)
+// (MD-9600 port) The codec is TYT's code at fixed addresses, called with its
+// arguments in r0 to r3 and on the stack as below. The stock code put r0 to r2
+// in local register variables that the asm statements did not name as
+// operands. GCC only keeps such a variable in its register for an asm that
+// uses it as an operand; GCC 14, which builds this port, dropped the
+// assignments as dead, and the codec was handed whatever the registers last
+// held as its output, input and work buffers. Every DMR call crashed the
+// radio inside the decoder (HardFault at 0x0808145C, recorded by
+// hangRecorder.c, 6 December 2026), and transmitting would have encoded
+// garbage. Here the arguments are operands, and everything a call may change
+// is declared: r0 to r3, r12, lr, the flags, memory and the FPU registers.
+// R4 to R11 are saved around the call as the stock code did.
+#define CODEC_CALL_CLOBBERS "r12", "lr", "cc", "memory", \
+	"s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "s11", "s12", "s13", "s14", "s15", \
+	"s16", "s17", "s18", "s19", "s20", "s21", "s22", "s23", "s24", "s25", "s26", "s27", "s28", "s29", "s30", "s31"
+
+// One half of a 20ms block: 80 samples into wave from 49 bits.
+static void codecCallDecode(volatile uint8_t *wave, uint16_t *bits, uint32_t half)
 {
-	uint16_t bitbuffer_decode[49];
+	register uint32_t a0 asm ("r0") = (uint32_t) wave;
+	register uint32_t a1 asm ("r1") = (uint32_t) ambebuffer_decode;
+	register uint32_t a2 asm ("r2") = (uint32_t) bits;
+	register uint32_t a3 asm ("r3") = half;
 
-
-	register int r0 asm ("r0") __attribute__((unused));
-	register int r1 asm ("r1") __attribute__((unused));
-	register int r2 asm ("r2") __attribute__((unused));
-
-    for (int idx = 0; idx < numbBlocks; idx++)
-    {
-		initFrame(indata_ptr, bitbuffer_decode);
-		indata_ptr += 9;
-
-		soundSetupBuffer();// this just sets currentWaveBuffer but the compiler seems to optimise out the code if I try to do it in this file
-		r2 = (int)bitbuffer_decode;
-		r0 = (int)currentWaveBuffer;
-		r1 = (int)ambebuffer_decode;
-
-		asm volatile (
-			"PUSH {R4-R11}\n"
-			"SUB SP, SP, #0x10\n"
-			"STR R1, [SP, #0x08]\n"
-			"LDR R1, =0\n"
-			"STR R1, [SP, #0x04]\n"
-			"LDR R1, =0\n"
-			"STR R1, [SP, #0x00]\n"
-			"LDR R3, =0\n"
-			"LDR R1, =80\n"
-			"LDR R12, =" QU(AMBE_DECODE) "\n"
-			"BLX R12\n"
-			"ADD SP, SP, #0x10\n"
-			"POP {R4-R11}"
-		);
-
-		soundStoreBuffer();
-
-		soundSetupBuffer();// this just sets currentWaveBuffer but the compiler seems to optimise out the code if I try to do it in this file
-		r2 = (int)bitbuffer_decode;
-		r0 = (int)currentWaveBuffer;
-		r1 = (int)ambebuffer_decode;
-
-		asm volatile (
-			"PUSH {R4-R11}\n"
-			"SUB SP, SP, #0x10\n"
-			"STR R1, [SP, #0x08]\n"
-			"LDR R1, =1\n"
-			"STR R1, [SP, #0x04]\n"
-			"LDR R1, =0\n"
-			"STR R1, [SP, #0x00]\n"
-			"LDR R3, =0\n"
-			"LDR R1, =80\n"
-			"LDR R12, =" QU(AMBE_DECODE) "\n"
-			"BLX R12\n"
-			"ADD SP, SP, #0x10\n"
-			"POP {R4-R11}"
-		);
-
-		soundStoreBuffer();
-    }
+	asm volatile (
+		"PUSH {R4-R11}\n"
+		"SUB SP, SP, #0x10\n"
+		"STR R1, [SP, #0x08]\n"
+		"STR R3, [SP, #0x04]\n"
+		"LDR R1, =0\n"
+		"STR R1, [SP, #0x00]\n"
+		"LDR R3, =0\n"
+		"LDR R1, =80\n"
+		"LDR R12, =" QU(AMBE_DECODE) "\n"
+		"BLX R12\n"
+		"ADD SP, SP, #0x10\n"
+		"POP {R4-R11}\n"
+		: "+r" (a0), "+r" (a1), "+r" (a2), "+r" (a3)
+		:
+		: CODEC_CALL_CLOBBERS
+	);
 }
 
-void codecEncodeBlock(uint8_t *outdata_ptr)
+// One half of a 20ms block: 80 samples from wave into bits.
+static void codecCallEncode(uint16_t *bits, volatile uint8_t *wave, uint32_t half, uint32_t mode)
 {
-	register int r0 asm ("r0") __attribute__((unused));
-	register int r1 asm ("r1") __attribute__((unused));
-	register int r2 asm ("r2") __attribute__((unused));
-
-	memset((uint8_t *)outdata_ptr, 0, 9);// fills with zeros
-	memset(bitbuffer_encode, 0, sizeof(bitbuffer_encode));// faster to call memset as it will be compiled as optimised code
-
-
-	soundRetrieveBuffer();// gets currentWaveBuffer pointer used as input r2 to the encoder
-
-	r0 = (int)bitbuffer_encode;
-	r2 = (int)currentWaveBuffer;//tmp_wavbuffer;
-	r1 = (int)ambebuffer_encode;// seems to be a hard coded (defined) memory address of 0x1FFF6B60. I'm not sure why it has to be hard coded, since its passed as a paramater (register)
+	register uint32_t a0 asm ("r0") = (uint32_t) bits;
+	register uint32_t a1 asm ("r1") = (uint32_t) ambebuffer_encode;
+	register uint32_t a2 asm ("r2") = (uint32_t) wave;
+	register uint32_t a3 asm ("r3") = half;
 
 	asm volatile (
 		"PUSH {R4-R11}\n"
@@ -116,44 +89,27 @@ void codecEncodeBlock(uint8_t *outdata_ptr)
 		"STR R1, [SP, #0x0C]\n"
 		"LDR R1, =0x00002000\n"
 		"STR R1, [SP, #0x08]\n"
-		"LDR R1, =0\n"
-		"STR R1, [SP, #0x04]\n"
-		"LDR R1, =0x00001840\n"
-		"STR R1, [SP, #0x00]\n"
+		"STR R3, [SP, #0x04]\n"
+		"STR %[mode], [SP, #0x00]\n"
 		"LDR R3, =80\n"
 		"LDR R1, =0\n"
 		"LDR R12, =" QU(AMBE_ENCODE) "\n"
 		"BLX R12\n"
 		"ADD SP, SP, #0x14\n"
-		"POP {R4-R11}"
+		"POP {R4-R11}\n"
+		: "+r" (a0), "+r" (a1), "+r" (a2), "+r" (a3)
+		: [mode] "r" (mode)
+		: CODEC_CALL_CLOBBERS
 	);
+}
 
-	soundRetrieveBuffer();// gets currentWaveBuffer pointer used as input r2 to the encoder
-
-	r0 = (int)bitbuffer_encode;
-	r2 = (int)currentWaveBuffer;//tmp_wavbuffer;
-	r1 = (int)ambebuffer_encode;
-
-	asm volatile (
-		"PUSH {R4-R11}\n"
-		"SUB SP, SP, #0x14\n"
-		"STR R1, [SP, #0x0C]\n"
-		"LDR R1, =0x00002000\n"
-		"STR R1, [SP, #0x08]\n"
-		"LDR R1, =1\n"
-		"STR R1, [SP, #0x04]\n"
-		"LDR R1, =0x00000800\n"
-		"STR R1, [SP, #0x00]\n"
-		"LDR R3, =80\n"
-		"LDR R1, =0\n"
-		"LDR R12, =" QU(AMBE_ENCODE) "\n"
-		"BLX R12\n"
-		"ADD SP, SP, #0x14\n"
-		"POP {R4-R11}"
-	);
-
-	r0 = (int)bitbuffer_encode;
-	r1 = (int)ambebuffer_encode_ecc;
+// The error correction bits of an encoded frame, in place.
+static void codecCallEncodeEcc(uint16_t *bits)
+{
+	register uint32_t a0 asm ("r0") = (uint32_t) bits;
+	register uint32_t a1 asm ("r1") = (uint32_t) ambebuffer_encode_ecc;
+	register uint32_t a2 asm ("r2") = 0;
+	register uint32_t a3 asm ("r3") = 0;
 
 	asm volatile (
 		"PUSH {R4-R11}\n"
@@ -164,8 +120,44 @@ void codecEncodeBlock(uint8_t *outdata_ptr)
 		"LDR R12, =" QU(AMBE_ENCODE_ECC) "\n"
 		"BLX R12\n"
 		"ADD SP, SP, #0x14\n"
-		"POP {R4-R11}"
+		"POP {R4-R11}\n"
+		: "+r" (a0), "+r" (a1), "+r" (a2), "+r" (a3)
+		:
+		: CODEC_CALL_CLOBBERS
 	);
+}
+
+void codecDecode(uint8_t *indata_ptr, int numbBlocks)
+{
+	__attribute__((aligned(8))) uint16_t bitbuffer_decode[49];
+
+	for (int idx = 0; idx < numbBlocks; idx++)
+	{
+		initFrame(indata_ptr, bitbuffer_decode);
+		indata_ptr += 9;
+
+		soundSetupBuffer(); // sets currentWaveBuffer
+		codecCallDecode(currentWaveBuffer, bitbuffer_decode, 0);
+		soundStoreBuffer();
+
+		soundSetupBuffer();
+		codecCallDecode(currentWaveBuffer, bitbuffer_decode, 1);
+		soundStoreBuffer();
+	}
+}
+
+void codecEncodeBlock(uint8_t *outdata_ptr)
+{
+	memset((uint8_t *)outdata_ptr, 0, 9);// fills with zeros
+	memset(bitbuffer_encode, 0, sizeof(bitbuffer_encode));// faster to call memset as it will be compiled as optimised code
+
+	soundRetrieveBuffer(); // sets currentWaveBuffer, the encoder's input
+	codecCallEncode(bitbuffer_encode, currentWaveBuffer, 0, 0x00001840);
+
+	soundRetrieveBuffer();
+	codecCallEncode(bitbuffer_encode, currentWaveBuffer, 1, 0x00000800);
+
+	codecCallEncodeEcc(bitbuffer_encode);
 
 	for (int i = 0; i < 72; i++)
 	{

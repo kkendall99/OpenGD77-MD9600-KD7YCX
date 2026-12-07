@@ -99,7 +99,7 @@ The linker script is `STM32F405VGTX_FLASH.ld`.
 
 | Region | Size | State |
 |---|---|---|
-| Main RAM, 0x20000000 | 128 KB | Nearly full. In the port build about 8 KB separates the end of static data from the top of the stack |
+| Main RAM, 0x20000000 | 128 KB | Nearly full. In the port build about 8 KB separated the end of static data from the top of the stack at v1.0; 6,052 bytes with everything since (dev-instructions 3.3 has the count) |
 | CCM RAM, 0x10000000 | 64 KB | **Completely unused on the MD-9600.** The linker section for it is commented out |
 | Backup RAM (`BKPSRAM_BASE`) | 4 KB | Survives a reset. Holds the "radio is in standby" flag |
 
@@ -304,7 +304,7 @@ Related: register 0xE2 bit 1 enables the DAC to line out (`HRC6000SetLineOut()`)
 - The HR-C6000 generates the clocks; the processor is the slave. 8,000 samples per second, 16-bit samples in 32-bit frames, full duplex.
 - DMA: receive on DMA1 stream 0, transmit on DMA1 stream 5, both circular over `i2s_Rx_Buffer` / `i2s_Tx_Buffer`, each `[2][2][160]` 16-bit words.
 - **Only the left channel is used.** Left samples are at even indices. Each `[160]` half therefore holds 80 samples (10 ms); each buffer of two halves is 20 ms. The DMA half-complete and complete interrupts fire every 20 ms, for buffer 0 and buffer 1 alternately.
-- `soundStartDMA()` → `I2SStartDMA()` **waits for the word clock in three unbounded loops.** If the HR-C6000 is not clocking, the radio hangs. Check PA15 for activity first (see `tapI2SClockIsRunning()` in `application/source/functions/fmAudioTap.c`).
+- `soundStartDMA()` → `I2SStartDMA()` waits for the word clock (PA15) before starting. In the stock code the three waits had no way out, and the C6000 task calls it with FreeRTOS's interrupts held off (`soundTickRXBuffer()` inside a critical section, `HR-C6000.c`) when a DMR call starts to play: with no word clock that froze the whole radio. **Since 6 December 2026 each wait gives up after 2 to 3 ms** (`HAL_GetTick()`, which TIM14 keeps counting inside a critical section, plus a count of passes). `I2SStartDMA()` then returns false and adds one to `i2sStartFailures`; `soundSendData()` tries again 100 ms later. It was first suspected of the user's freeze on a DMR call, but the radio's record showed no missed starts and a fault inside the codec instead (section 6, DMR); the bounded waits stay, as a freeze they could cause is still possible.
 - `I2STerminateTransfers()` only sets a flag; the DMA actually stops at the next 20 ms interrupt. Calling `soundStartDMA()` before then simply cancels the stop.
 - The flags `isSending` and `isReceiving` decide what the interrupt does with the data. With both false, the sound system leaves the buffers alone.
 - `i2sRxTapCallback` (added by the port, `application/source/interfaces/i2s.c`) is a function pointer called from the DMA interrupt with the buffer number. It is the hook for anything that wants received samples.
@@ -323,7 +323,7 @@ Related: register 0xE2 bit 1 enables the DAC to line out (`HRC6000SetLineOut()`)
 - Three interrupt lines (timeslot, system, transmit), handled only while in DMR mode. `interruptsDisableC6000Interrupts()` / `Enable` bracket code that must not be interrupted by them.
 - `hrc6000Task` runs every 1 ms at normal priority and calls `hrc6000Tick()` in DMR mode.
 - AMBE voice frames travel over the second link (hardware SPI1, page 0x03). The processor runs the codec: 27 bytes per 60 ms in, PCM out through I2S to the HR-C6000's DAC, and the reverse on transmit.
-- The codec blob is called at fixed addresses (`application/include/dmr_codec/codec.h`): decode 0x08075955, encode 0x080754AD, encode-with-ECC 0x08075865. `codecIsAvailable()` checks the first word of the codec region; if the codec is missing the radio runs FM-only.
+- The codec blob is called at fixed addresses (`application/include/dmr_codec/codec.h`): decode 0x08075955, encode 0x080754AD, encode-with-ECC 0x08075865. `codecIsAvailable()` checks the first word of the codec region; if the codec is missing the radio runs FM-only. **Its arguments must be asm operands** (r0 to r3, then the stack) and its work buffers 8-byte aligned: until 6 December 2026 neither was so in this port, and every DMR call crashed the radio inside the codec (section 18, trap 24).
 
 ---
 
@@ -495,7 +495,7 @@ The ADC clock is PCLK2 / 8 = 4.5 MHz, so one conversion takes (144 + 12) / 4.5 M
 | TIM4 ch 1 | Speaker mute PWM (period 100) |
 | TIM2 | **Port:** 8 kHz trigger for ADC2 (update event as TRGO, no interrupt) |
 | TIM6 | APRS transmit bit clock, 1200 Hz while a packet goes out: the position beacon and, in the port, messages. Its interrupt writes the HR-C6000 tone registers over SPI |
-| TIM14 | 1 ms system tick. Also decrements the keypad and button timers |
+| TIM14 | 1 ms HAL tick (`uwTick`, `ticksGetMillis()`), priority 3, above FreeRTOS's mask (5), so it runs inside critical sections. Also decrements the keypad and button timers. **Port:** its handler is a naked wrapper in `Core/Src/stm32f4xx_it.c` that hands the interrupted stack frame to `hangRecorderTick()` (section 18, trap 10) |
 | DMA1 stream 0 | I2S receive |
 | DMA1 stream 5 | I2S transmit |
 | DMA2 stream 2 | USART1 receive (GPS) |
@@ -601,6 +601,12 @@ Still unknown, and readable from the diagnostics page: the level and DC bias on 
 
 Capture runs only in FM receive with the squelch open (or with Force on, from the diagnostics page). The codec route also stands aside for voice prompts.
 
+### A third listener: the PC
+
+Since link version 6 the block that the decoders are handed is also handed to `usbAudio.c`, for the OpenGD77 Companion to play, while the speaker is on for the receiver and the radio is not transmitting. It is whatever route the decoders are on at that moment. **Nobody has listened to either route**: the decoders need tones to be there, a listener needs a voice to sound like one. Whether PC3 is before or after de-emphasis, how much hum and hiss it carries, and what the codec route carries at all on V5 decide how it sounds, and the Companion has a de-emphasis it can switch off for that reason. Until one route has been proved by a decode, Auto goes from one to the other at each squelch opening when both showed a level; with the sound on, that would be heard. If it is, the fix belongs here (hold the route the PC is listening to), not in the Companion.
+
+A DMR call's sound for the PC does not come this way: it is taken in `soundRefillData()` (`sound.c`), where the decoded samples go to the C6000's converter.
+
 ### Reading the result on the radio
 
 Menu → Logs → APRS Log, then hold Ent. The page shows the level on both routes, the raw DC level of PC3, whether the HR-C6000 was clocking I2S, and which route is in use. The meaning of each line is in [aprs_port.md](aprs_port.md).
@@ -623,6 +629,20 @@ Menu → Logs → APRS Log, then hold Ent. The page shows the level on both rout
 One pass per millisecond, paced at the end of the loop by waiting for the tick to advance. A pass that takes longer simply delays the next. Each pass: USB commands, timer callbacks, supply check, read keys/buttons/rotary into a `uiEvent_t`, call the current screen, squelch check, voice prompts, melody, VOX, GPS, APRS beaconing, save settings if due.
 
 Anything called from the loop must return quickly. For periodic work, compare `ticksGetMillis()` against a saved time, or use `ticksTimerStart()` / `ticksTimerHasExpired()`, or `addTimerCallback()` (at most 8 pending).
+
+**How long a pass can take**, read from the code by a reviewer on 6 December 2026, not measured. It matters to anything that must be served many times a second, as the sound for the PC must (its queue holds 80 ms):
+
+| What | About | Where |
+|---|---|---|
+| An idle pass | 1 ms, paced | `applicationMain.c`, the end of the loop |
+| A full redraw of the display | 2 ms on the wire, in a critical section | `ST7567_transfer.c` |
+| The same with a remote head on the serial port | 42 ms | `remoteHead.c` |
+| The delay before an APRS packet | 50 ms | `aprs.c` |
+| A settings save, each flash sector | 80 to 560 ms: on leaving an options menu, at power-off, from the CPS. Not from the loop itself on this radio | `SPI_Flash.c`, `settings.c` |
+| A scan resuming on a DMR channel | up to 1.2 s | `uiChannelMode.c` |
+| The beacon's, or a message's, wait for a clear channel | up to 2 s | `aprs.c`, `aprsBeaconingSendBeacon()` and `aprsSendInfoField()` |
+
+The processor runs at 72 MHz.
 
 What the loop does around the call to the current screen, which the screen's own source does not show:
 
@@ -672,6 +692,7 @@ Screen text comes from `currentLanguage->…`, a struct of fixed-length strings 
 - `CDC_Receive_FS()` (`USB_DEVICE/App/usbd_cdc_if.c`) runs in interrupt context, one USB packet of up to 64 bytes at a time. It routes each packet: hotspot mode first, then a CPS request part-way in, then the APRS link (`aprsKissUsbReceive()`, a packet starting with `C0` or continuing a KISS frame), then the CPS. *Checked in the PC test only.*
 - `CDC_Transmit_FS()` copies the bytes and returns at once, or `USBD_BUSY` while the PC has not collected the previous transfer, for ever if no program has the port open. Never wait on it. It now returns `USBD_FAIL` when the class data is not there yet, where it would have dereferenced a null pointer.
 - During a session with the OpenGD77 Companion (it has said `HELLO`) the radio sends without being asked: a `STAT` line with its two lights (`LedRead()`), its signal in dBm (`trxGetRSSIdBm()`) and its power setting, up to ten times a second. Never otherwise, and not for a second after a CPS request. *Checked in the PC test only.*
+- Since link version 6 (after v1.2) the radio also sends, to a Companion that has asked with `AUDIO on`, what it is playing: 50 KISS frames a second of 163 bytes before escaping (`usbAudio.c`, filled in the two audio interrupts, emptied one frame a pass by `aprsKissTick()`). About 8,100 bytes a second, where everything else on the link together is a few hundred. Never without that request, not within a second of a CPS request, and off when the session ends. *Checked in the PC test only.*
 - The driver-dependent device name: the OpenGD77 driver installed by the CPS makes Windows show the port as "OpenGD77 (COMn)", the same for every OpenGD77 radio. The radio's own USB product name is "OpenMD9600 Transceiver". The baud rate, parity and DTR the PC sets are ignored (`CDC_Control_FS()` does nothing with them).
 
 Reading the display buffer and writing the audio buffer over USB are useful hooks for testing without a debugger.
@@ -737,14 +758,14 @@ The bootloader region is never erased, so a bad build is recovered by putting th
 
 1. **Wrong hardware revision build** will not tune. Check the firmware info screen.
 2. **`SPI0…` calls can fail silently** when the HR-C6000 task holds the link. Check return values.
-3. **`soundStartDMA()` hangs the radio** if the HR-C6000 is not clocking I2S.
+3. **`soundStartDMA()` hung the radio** if the HR-C6000 was not clocking I2S. Its waits are bounded since 6 December 2026, and a start with no clock returns false (section 6, Audio link).
 4. **`.ccmram` variables are uninitialised** and live in main RAM on this radio.
 5. **Main RAM is nearly full** (about 8 KB left in the port build). New static data of more than a few KB needs CCM RAM enabled, or something else trimmed. Each entry in the three menu tables also costs main RAM, which is why Logs and Radio Setup are single screens with several pages.
 6. **Code must fit below 0x0807537C.**
 7. **DAC 2 is shared** between VHF receive tuning and transmit power.
 8. **PA9 powers the microphone as well as the GPS.**
 9. **PA13/PA14 are both SWD and receiver power.** No debugger without consequences.
-10. **No watchdog.** A stuck loop needs the supply pulled.
+10. **No watchdog.** Since 6 December 2026 the port has a flight recorder in its place (`functions/hangRecorder.c`): if the main loop does not come round for 10 seconds, the TIM14 interrupt records the address the processor was at and restarts the radio; the fault handlers, which looped for ever, record the faulting instruction and the fault registers and restart. The record is kept in the last 32 bytes of the battery-backed RAM and shown at the top of Menu > Firmware info (kind, count, `I2S` misses; then PC and LR in hex), Green there clears it. Decode an address with `arm-none-eabi-addr2line -f -e <the build's .elf> <address>`, using the `.elf` of the very build that was on the radio. A stuck interrupt of priority 3 or higher, or code with every interrupt off, still needs the supply pulled.
 11. **The power button is a reset into a sleep loop**, not a power cut.
 12. **Language table changes break `.gla` files**, unless the new strings go at the very end.
 13. **The three menu tables must stay in the same order.**
@@ -758,11 +779,13 @@ The bootloader region is never erased, so a bad build is recovered by putting th
 21. **The main loop beeps for a key after the screen has handled it**, replacing the screen's own beep, and **keeps Back held for itself** (section 15, Main loop).
 22. **`keypadAlphaEnable` is cleared by `keyboardReset()`**, which runs at every screen change and throughout an APRS packet. A screen that types sets it on every pass.
 23. **Variables with a non-zero initial value make the `.bin` longer**: `.data` is stored after the codec area. Start them at zero.
+24. **GCC 14 drops local register variables that an asm statement does not name as operands**, and does not know what a call made from inside an asm clobbers unless told. The stock codec calls relied on both and handed TYT's codec garbage pointers; the codec's byte-array work buffers also fell on odd addresses. Any inline asm that calls code must take its arguments as operands and declare r0 to r3, r12, lr, the flags, memory and the FPU registers clobbered (`codec_interface.c`). Disassemble to check: `arm-none-eabi-objdump -d` on the `.elf`.
 
 ---
 
 ## 19. Open questions
 
+- The receiver's audio played on a PC (link version 6, not yet flashed): what do the two routes sound like, is PC3 before or after de-emphasis, and does Auto change route between overs while someone listens? (Section 14.)
 - APRS decodes on the V5 radio with the two-route build. Which route is in use (`Src` line of the diagnostics page), and what are `ADC lvl` and `dc` there? Does PC3 (`RX_2T/5T`) carry audio on V1, V2 and V4? (Section 14.)
 - Why did the I2S route deliver nothing usable on the V5 radio: no clock, a silent codec input, or level?
 - What do bits 5 and 4 of codec register 0xE0 do?

@@ -224,6 +224,7 @@ Other APRS programs can use the radio as a KISS modem. Set Menu > Options > APRS
 - The OpenGD77 Companion can put the radio on another channel. If a menu is open on the radio it is refused: press Back until the channel shows, then try again.
 - The OpenGD77 Companion can start and stop the radio's scan of the zone it is on. When the scan stops on a channel, its Nuisance key leaves that channel out until the scan is started again, and its Continue key goes on with the channel kept in. The radio's own keys work the scan as before. While it scans the radio sends no packets from the computer.
 - The OpenGD77 Companion can set the mode (FM, FMN or DMR), the power and the squelch of what the radio is on, and tune the VFO to a frequency typed on the computer. The channels stored in the radio are not changed. It is refused while a menu is open or a number is being typed on the radio, while the radio scans, and while the monitor button is held.
+- The OpenGD77 Companion can play what the radio hears, FM or DMR, on the computer's speakers: its Listen key. The radio's own speaker plays as before, so turn the radio's volume down if the two are in one room. On a channel with a tone squelch the computer hears what the speaker does.
 - GPS lines are not sent to the computer.
 - With USB KISS On the CPS still works. The link pauses while the CPS reads or writes.
 

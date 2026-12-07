@@ -113,7 +113,12 @@ void init_I2S(void);
 void setup_I2S(void);
 void I2SReset(void);
 void I2STerminateTransfers(void);
-void I2SStartDMA(uint16_t *txbuff, uint16_t *rxbuff, size_t bufferLen);
+// Starts the transfers in step with the C6000's word clock. False, with
+// nothing started, when the clock does not move: see i2s.c. (MD-9600 port)
+bool I2SStartDMA(uint16_t *txbuff, uint16_t *rxbuff, size_t bufferLen);
+
+// Starts that found no word clock, since power-on. (MD-9600 port)
+extern volatile uint32_t i2sStartFailures;
 
 // Set to receive each completed half of the RX buffer as it arrives (interrupt
 // context). NULL to detach.

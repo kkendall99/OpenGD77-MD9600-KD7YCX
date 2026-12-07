@@ -77,6 +77,7 @@
 #include "functions/morseDecode.h"
 #include "functions/trx.h"
 #include "functions/sound.h"
+#include "functions/usbAudio.h"
 #include "functions/ticks.h"
 #include "functions/voicePrompts.h"
 #include "hardware/HR-C6000.h"
@@ -283,6 +284,19 @@ static void tapDeliver(fmAudioTapRoute_t route, const int16_t *samples, uint16_t
 		morseDecodeAudioSamples(samples, FM_TAP_BLOCK_SAMPLES);
 		aprsDecodeAudioSamples(samples, FM_TAP_BLOCK_SAMPLES);
 		fiveToneDecodeAudioSamples(samples, FM_TAP_BLOCK_SAMPLES);
+
+		// And to the PC, when the OpenGD77 Companion is listening: what the
+		// speaker has. The capture runs whenever the squelch is open, but with
+		// a tone squelch the speaker stays off until the tone is right, and so
+		// does this. Not once the radio transmits: the microphone's button
+		// takes effect in the middle of a pass of the main loop, and until the
+		// next pass has stopped the capture and switched the speaker off, a
+		// block that completes here is the microphone's, or the receiver's as
+		// its power goes.
+		if (((getAudioAmpStatus() & AUDIO_AMP_MODE_RF) != 0) && (trxTransmissionEnabled == false) && (trxIsTransmitting == false))
+		{
+			usbAudioPutSamples(USB_AUDIO_SOURCE_FM, samples, FM_TAP_BLOCK_SAMPLES);
+		}
 	}
 }
 

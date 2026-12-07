@@ -29,6 +29,8 @@
 #include "user_interface/menuSystem.h"
 #include "user_interface/uiLocalisation.h"
 #include "user_interface/uiUtilities.h"
+#include "functions/hangRecorder.h"
+#include "interfaces/i2s.h"
 
 
 enum
@@ -145,6 +147,16 @@ static void handleEvent(uiEvent_t *ev)
 				return;
 				break;
 
+#if defined(PLATFORM_MD9600)
+			case KEY_GREEN: // (MD-9600 port) forget the freeze or crash shown at the top
+				if (displayMode == FIRMWARE_INFO_BUILD_DETAILS)
+				{
+					hangRecorderClear();
+					updateScreen(false);
+				}
+				break;
+#endif
+
 			case KEY_UP:
 				if (displayMode > FIRMWARE_INFO_BUILD_DETAILS)
 				{
@@ -190,7 +202,48 @@ static void displayBuildDetails(bool playVP)
 	displayPrintCentered(20, dateTimeBuf , FONT_SIZE_2);
 	displayPrintCentered(30, versionBuf, FONT_SIZE_2);
 #else
+#if defined(PLATFORM_MD9600)
+	// (MD-9600 port) A freeze or crash the radio restarted itself from, and the
+	// audio starts that found no word clock, in place of the title while there
+	// is something to say (hangRecorder.c, i2s.c). Green clears the record.
+	hangRecord_t hang;
+	bool haveHang = hangRecorderGet(&hang);
+
+	if (haveHang || (i2sStartFailures != 0))
+	{
+		static const char *kinds[] = { "?", "STALL", "FAULT", "MEM", "BUS", "USAGE" };
+		char line[SCREEN_LINE_BUFFER_SIZE];
+
+		if (haveHang)
+		{
+			snprintf(line, SCREEN_LINE_BUFFER_SIZE, "%s x%u I2S %u", kinds[(hang.kind <= HANG_KIND_USAGE) ? hang.kind : 0],
+					(unsigned) hang.count, (unsigned) i2sStartFailures);
+			displayPrintCentered(0, line, FONT_SIZE_1);
+			snprintf(line, SCREEN_LINE_BUFFER_SIZE, "%08lX %08lX", (unsigned long) hang.pc, (unsigned long) hang.lr);
+			displayPrintCentered(9, line, FONT_SIZE_1);
+		}
+		else
+		{
+			snprintf(line, SCREEN_LINE_BUFFER_SIZE, "I2S misses %u", (unsigned) i2sStartFailures);
+			displayPrintCentered(5, line, FONT_SIZE_1);
+		}
+	}
+	else
+#endif
 	displayPrintCentered(5, radioModel, FONT_SIZE_3);
+
+#if defined(PLATFORM_MD9600)
+	if (haveHang && (hang.kind != HANG_KIND_STALL))
+	{
+		// A fault's status register in place of the word "Built": which kind of
+		// fault it was (an unaligned access, a bad address, ...).
+		char cfsrBuf[SCREEN_LINE_BUFFER_SIZE];
+
+		snprintf(cfsrBuf, SCREEN_LINE_BUFFER_SIZE, "CFSR %08lX", (unsigned long) hang.cfsr);
+		displayPrintCentered(20, cfsrBuf, FONT_SIZE_2);
+	}
+	else
+#endif
 	displayPrintCentered(20, currentLanguage->built, FONT_SIZE_2);
 	displayPrintCentered(30, dateTimeBuf , FONT_SIZE_2);
 	displayPrintCentered(40, versionBuf, FONT_SIZE_2);

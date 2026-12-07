@@ -53,6 +53,7 @@
 #include "functions/satellite.h"
 #include "functions/aprsKiss.h"
 #include "functions/aprsKissRadio.h"
+#include "functions/usbAudio.h"
 #include "usb/usb_com.h"
 
 static int failures = 0;
@@ -1148,19 +1149,10 @@ static void simTransmitTick(void) // one millisecond
 
 static int kbPending; // the simulated keypad, further down
 
-static void simPass(bool hasSignal)
+// A block of samples on each route that is running, as the two audio
+// interrupts deliver it: every 20ms, whatever the main loop is doing.
+static void simDeliverBlock(bool hasSignal)
 {
-	uiEvent_t loopEv;
-
-	simMillis++;
-	simPolls = 0;
-	uiDataGlobal.dateTimeSecs = (1796480000U + (simMillis / 1000U)); // 5 December 2026, and counting
-
-	simUsbTick();
-	simCpsTick(); // tick_com_request(), at the top of the main loop
-	simScanTick();
-
-	if ((simMillis % 20U) == 0)
 	{
 		int16_t block[WAV_BUFFER_SIZE];
 
@@ -1214,6 +1206,24 @@ static void simPass(bool hasSignal)
 			}
 			simAdcCallback(raw, RX_AUDIO_ADC_BLOCK);
 		}
+	}
+}
+
+static void simPass(bool hasSignal)
+{
+	uiEvent_t loopEv;
+
+	simMillis++;
+	simPolls = 0;
+	uiDataGlobal.dateTimeSecs = (1796480000U + (simMillis / 1000U)); // 5 December 2026, and counting
+
+	simUsbTick();
+	simCpsTick(); // tick_com_request(), at the top of the main loop
+	simScanTick();
+
+	if ((simMillis % 20U) == 0)
+	{
+		simDeliverBlock(hasSignal);
 	}
 
 	fmAudioTapTick(hasSignal);
@@ -1921,6 +1931,182 @@ static bool pcStreamHas(const uint8_t *bytes, int len)
 		if (memcmp(&simPcIn[i], bytes, (size_t) len) == 0) { return true; }
 	}
 	return false;
+}
+
+
+// ---------------------------------------------------------------------------
+// The radio's sound, as the PC receives it (section 17, and radiosim)
+// ---------------------------------------------------------------------------
+
+// One byte back to a sample: G.711's decoder, written from the standard and
+// not from usbAudio.c.
+static int16_t muLawDecode(uint8_t u)
+{
+	int t;
+
+	u = (uint8_t) ~u;
+	t = (((u & 0x0F) << 3) + 0x84);
+	t <<= ((u & 0x70) >> 4);
+	return (int16_t)((u & 0x80) ? (0x84 - t) : (t - 0x84));
+}
+
+// The standard's encoder as it has been printed since the 1980s, with its
+// table of ranges: what usbAudio.c's own is compared with.
+static uint8_t muLawReference(int16_t pcm)
+{
+	static uint8_t ranges[256];
+	static bool made = false;
+	int sample = pcm;
+	int sign = ((sample >> 8) & 0x80);
+	int range;
+
+	if (made == false)
+	{
+		for (int v = 0; v < 256; v++)
+		{
+			int r = 0;
+
+			while ((v >> (r + 1)) != 0) { r++; }
+			ranges[v] = (uint8_t) r;
+		}
+		made = true;
+	}
+
+	if (sign != 0) { sample = -sample; }
+	if (sample > 32635) { sample = 32635; }
+	sample += 0x84;
+	range = ranges[(sample >> 7) & 0xFF];
+	return (uint8_t) ~(sign | (range << 4) | ((sample >> (range + 3)) & 0x0F));
+}
+
+#define SOUND_MAX (8000 * 12)
+static int16_t soundPcm[SOUND_MAX]; // the samples of the frames of sound, in the order they came
+static int     soundLen;
+static int     soundFrames;         // frames of sound among what the PC received
+static int     soundGaps;           // frames missing between them, by the numbers they carry
+static int     soundBad;            // frames of the wrong length
+static int     soundEscapes;        // bytes of sound that were C0 or DB and had to be escaped
+static int     soundSource;         // where the last frame's samples came from; -1 for none
+static int     soundMixed;          // frames whose source was not that of the frame before
+static int     soundFirstSeq;
+static int     soundLastSeq;
+static int     soundSecondSeq; // the number of the second frame, -1 when there was none
+
+// Reads what the PC received from simPcIn[from] up to simPcIn[to], and keeps
+// the sound: command 7, a number, a source and 160 bytes. Nothing but whole
+// KISS frames may lie in between (an answer to the CPS has no framing).
+static void pcSound(int from, int to)
+{
+	int i = from;
+
+	soundLen = soundFrames = soundGaps = soundBad = soundEscapes = soundMixed = 0;
+	soundSource = -1;
+	soundFirstSeq = soundLastSeq = soundSecondSeq = -1;
+
+	for (;;)
+	{
+		uint8_t body[700];
+		int n = 0;
+		int escapes = 0;
+		bool esc = false;
+
+		while ((i < to) && (simPcIn[i] != 0xC0)) { i++; }
+		while ((i < to) && (simPcIn[i] == 0xC0)) { i++; }
+		for (; (i < to) && (simPcIn[i] != 0xC0); i++)
+		{
+			uint8_t b = simPcIn[i];
+
+			if (esc) { b = ((b == 0xDC) ? 0xC0 : ((b == 0xDD) ? 0xDB : b)); esc = false; escapes++; }
+			else if (b == 0xDB) { esc = true; continue; }
+			if (n < (int) sizeof(body)) { body[n++] = b; }
+		}
+		if (i >= to) { break; } // no closing C0: not a whole frame
+
+		if ((n == 0) || (body[0] != 0x07)) { continue; }
+		if (n != (1 + (int) USB_AUDIO_FRAME_SIZE)) { soundBad++; continue; }
+
+		if (soundFrames > 0)
+		{
+			if (soundFrames == 1) { soundSecondSeq = body[1]; }
+			soundGaps += (int)(uint8_t)(body[1] - (uint8_t) soundLastSeq - 1U);
+			if (body[2] != soundSource) { soundMixed++; }
+		}
+		else
+		{
+			soundFirstSeq = body[1];
+		}
+		soundLastSeq = body[1];
+		soundSource = body[2];
+		soundFrames++;
+		soundEscapes += escapes;
+		for (int k = 0; k < (int) USB_AUDIO_FRAME_SAMPLES; k++)
+		{
+			if (soundLen < SOUND_MAX) { soundPcm[soundLen++] = muLawDecode(body[3 + k]); }
+		}
+	}
+}
+
+// How much of a stretch of sound is one tone: 1.0 for nothing but that tone.
+// *amplitude, when asked for, is the tone's.
+static double toneShare(const int16_t *x, int n, double f, double *amplitude)
+{
+	double re = 0.0, im = 0.0, total = 0.0;
+
+	for (int i = 0; i < n; i++)
+	{
+		double w = ((2.0 * M_PI * f * (double) i) / 8000.0);
+
+		re += ((double) x[i] * cos(w));
+		im += ((double) x[i] * sin(w));
+		total += ((double) x[i] * (double) x[i]);
+	}
+	if (amplitude != NULL) { *amplitude = ((n > 0) ? ((2.0 * sqrt((re * re) + (im * im))) / (double) n) : 0.0); }
+	return ((total > 0.0) ? (((2.0 * ((re * re) + (im * im))) / (double) n) / total) : 0.0);
+}
+
+// What is in the audio buffer, as one opening of the squelch. speaker: the
+// radio's speaker is on for it; false is a channel with a tone squelch and a
+// station that does not send the tone, which the decoders hear and the
+// speaker does not.
+static void playHeard(bool speaker)
+{
+	playPos = 0;
+	for (int i = 0; i < 100; i++) { simPass(false); }
+	simChannelBusy = speaker;
+	while (playPos < audioLen) { simPass(true); }
+	simChannelBusy = false;
+	for (int i = 0; i < 100; i++) { simPass(false); }
+}
+
+// What is in the audio buffer, as a DMR call: every 20ms the I2S interrupt
+// takes two buffers of 80 samples, low byte first, on their way to the
+// C6000's converter, and sound.c passes each on as this does. (sound.c is not
+// among the files under test: its two conditions, a DMR channel and no voice
+// prompt, are read, not run.)
+static void playDmrCall(void)
+{
+	playPos = 0;
+	while (playPos < audioLen)
+	{
+		simPass(false);
+		if ((simMillis % 20U) == 0)
+		{
+			for (int h = 0; h < 2; h++)
+			{
+				uint8_t bytes[WAV_BUFFER_SIZE];
+
+				for (int i = 0; i < (WAV_BUFFER_SIZE / 2); i++)
+				{
+					int16_t a = ((playPos < audioLen) ? audio[playPos++] : 0);
+
+					bytes[2 * i] = (uint8_t)(a & 0xFF);
+					bytes[(2 * i) + 1] = (uint8_t)((a >> 8) & 0xFF);
+				}
+				usbAudioPutBytes(USB_AUDIO_SOURCE_DMR, bytes, (WAV_BUFFER_SIZE / 2));
+			}
+		}
+	}
+	for (int i = 0; i < 100; i++) { simPass(false); }
 }
 
 #if defined(RADIOSIM)
@@ -3319,8 +3505,8 @@ int main(void)
 		// --- INFO says where the radio is, and its name goes last
 		pcSay("HELLO v=2");
 		txt = pcAwaitInfo(100);
-		CHECK(strstr(txt, " v=5 ") != NULL, "INFO is not version 5: '%s'", txt);
-		CHECK(strstr(txt, " zone=0 ch=1 sq=10 name=APRS") != NULL, "INFO does not end zone=0 ch=1 sq=10 name=APRS: '%s'", txt);
+		CHECK(strstr(txt, " v=6 ") != NULL, "INFO is not version 6: '%s'", txt);
+		CHECK(strstr(txt, " zone=0 ch=1 sq=10 au=0 name=APRS") != NULL, "INFO does not end zone=0 ch=1 sq=10 au=0 name=APRS: '%s'", txt);
 		CHECK(strstr(txt, " lat=") == NULL, "INFO has a location the radio does not have: '%s'", txt);
 		printf("  HELLO > %s\n", txt);
 		nonVolatileSettings.locationLat = doubleToFixed32(33.4484);
@@ -3502,7 +3688,7 @@ int main(void)
 		pcStatWanted = true;
 		txt = pcAwaitText(100);
 		pcStatWanted = false;
-		CHECK(strncmp(txt, "INFO v=5 ", 9) == 0, "the first thing after HELLO was '%s', expected INFO v=5", txt);
+		CHECK(strncmp(txt, "INFO v=6 ", 9) == 0, "the first thing after HELLO was '%s', expected INFO v=6", txt);
 		txt = pcAwaitStat(250);
 		CHECK(strcmp(txt, "STAT rx=0 tx=0 s=-121 pw=25000 scan=0") == 0, "the first STAT: '%s'", txt);
 		printf("  HELLO > INFO > %s, %ums after HELLO\n", txt, (unsigned)(simMillis - at));
@@ -4060,8 +4246,8 @@ int main(void)
 		// --- INFO says the link's version and the squelch of an FM channel
 		pcSay("HELLO v=1");
 		txt = pcAwaitInfo(100);
-		CHECK(strncmp(txt, "INFO v=5 ", 9) == 0, "the link's version in INFO: '%s'", txt);
-		CHECK(strstr(txt, " zone=0 ch=1 sq=10 name=APRS") != NULL, "the squelch in INFO, before the name: '%s'", txt);
+		CHECK(strncmp(txt, "INFO v=6 ", 9) == 0, "the link's version in INFO: '%s'", txt);
+		CHECK(strstr(txt, " zone=0 ch=1 sq=10 au=0 name=APRS") != NULL, "the squelch in INFO, before the sound and the name: '%s'", txt);
 		pcWatch(300);
 
 		// --- MODE: FM, FMN and DMR, each as it is asked for, whatever went before
@@ -4074,7 +4260,7 @@ int main(void)
 		txt = pcAsk("MODE DMR", "MODE");
 		CHECK((strcmp(txt, "MODE ok") == 0) && (simMode == RADIO_MODE_DIGITAL), "MODE DMR: '%s'", txt);
 		txt = pcAwaitInfo(100);
-		CHECK((strstr(txt, " mode=DMR ") != NULL) && (strstr(txt, " bw=") == NULL) && (strstr(txt, " sq=") == NULL) && (strstr(txt, " ch=1 name=APRS") != NULL),
+		CHECK((strstr(txt, " mode=DMR ") != NULL) && (strstr(txt, " bw=") == NULL) && (strstr(txt, " sq=") == NULL) && (strstr(txt, " ch=1 au=0 name=APRS") != NULL),
 				"INFO on DMR has no width and no squelch: '%s'", txt);
 		txt = pcAsk("MODE FM", "MODE");
 		CHECK((strcmp(txt, "MODE ok") == 0) && (simMode == RADIO_MODE_ANALOG) && simWide, "MODE FM: '%s'", txt);
@@ -4128,7 +4314,7 @@ int main(void)
 		txt = pcAsk("SQUELCH sq=15", "SQUELCH");
 		CHECK((strcmp(txt, "SQUELCH ok") == 0) && (simSquelch == 15), "SQUELCH sq=15: '%s', squelch %d", txt, simSquelch);
 		txt = pcAwaitInfo(100);
-		CHECK(strstr(txt, " ch=1 sq=15 name=APRS") != NULL, "INFO straight after SQUELCH: '%s'", txt);
+		CHECK(strstr(txt, " ch=1 sq=15 au=0 name=APRS") != NULL, "INFO straight after SQUELCH: '%s'", txt);
 		txt = pcAsk("SQUELCH sq=1", "SQUELCH");
 		CHECK((strcmp(txt, "SQUELCH ok") == 0) && (simSquelch == 1), "SQUELCH sq=1, open: '%s'", txt);
 		txt = pcAsk("SQUELCH sq=21", "SQUELCH");
@@ -4152,7 +4338,7 @@ int main(void)
 
 		// The knob: the channel is read from the codeplug again, with its own squelch
 		simTuneTo(simCodeplugFind(2));
-		CHECK((pcWatch(1100) == 1) && (strstr(pcLastInfo, " ch=2 sq=10 name=Simplex 52") != NULL), "INFO after the knob: '%s'", pcLastInfo);
+		CHECK((pcWatch(1100) == 1) && (strstr(pcLastInfo, " ch=2 sq=10 au=0 name=Simplex 52") != NULL), "INFO after the knob: '%s'", pcLastInfo);
 
 		// --- TUNE: the VFO, on the frequency, in the mode and with the squelch asked for
 		txt = pcAsk("TUNE freq=449545000 mode=FMN sq=12", "TUNE");
@@ -4160,7 +4346,7 @@ int main(void)
 		CHECK(simInVfo && (simChannel.rxFreq == 44954500U) && (simChannel.txFreq == 44954500U), "after TUNE: vfo %d rx %lu tx %lu", (int) simInVfo, (unsigned long) simChannel.rxFreq, (unsigned long) simChannel.txFreq);
 		CHECK((simMode == RADIO_MODE_ANALOG) && (simWide == false) && (simSquelch == 12) && (simTunes == 1), "after TUNE: mode %d wide %d squelch %d tunes %d", simMode, (int) simWide, simSquelch, simTunes);
 		txt = pcAwaitInfo(100);
-		CHECK((strstr(txt, " freq=449545000 mode=FM bw=12.5 ") != NULL) && (strstr(txt, " zone=-1 ch=0 sq=12 name=VFO A") != NULL), "INFO straight after TUNE: '%s'", txt);
+		CHECK((strstr(txt, " freq=449545000 mode=FM bw=12.5 ") != NULL) && (strstr(txt, " zone=-1 ch=0 sq=12 au=0 name=VFO A") != NULL), "INFO straight after TUNE: '%s'", txt);
 		txt = pcAsk("TUNE freq=146520000 mode=FM", "TUNE");
 		CHECK((strcmp(txt, "TUNE ok") == 0) && (simChannel.rxFreq == 14652000U) && simWide && (simSquelch == 12), "TUNE with no squelch keeps the VFO's: '%s', squelch %d", txt, simSquelch);
 		txt = pcAsk("TUNE freq=446500000 mode=DMR sq=3", "TUNE");
@@ -4294,6 +4480,434 @@ int main(void)
 		simZone = 0;
 		simTuneTo(simCodeplugFind(1));
 		simPowerMw = 25000;
+		pcForget();
+		printf("  %s\n", ((failures > failuresBefore) ? "FAILED" : "ok"));
+	}
+
+	printf("17. The radio's sound for the companion: AUDIO, the frames of sound, and what ends them\n");
+	{
+		static const uint8_t radioInfoRead[8] = { 'R', 9, 0, 0, 0, 0, 0, 0 };
+		static const uint8_t cpsBegin[8] = { 'C', 254, 0, 0, 0, 0, 0, 0 };
+		const char *txt;
+		const char *answer;
+		const char *got;
+		uint8_t frame[USB_AUDIO_FRAME_SIZE];
+		int16_t block[USB_AUDIO_FRAME_SAMPLES];
+		double amp;
+		double share;
+		uint32_t lost;
+		int start, mid, n, k, wrong, far, seq, failuresBefore = failures;
+
+		for (int i = 0; i < 36000; i++) { simPass(false); } // a session left over from before is allowed to end
+		simChannelBusy = false;
+		simMenuOpen = false;
+		simInVfo = false;
+		simScanSet(KISS_SCAN_OFF);
+		simZone = 0;
+		simTuneTo(simCodeplugFind(1));
+		simOwnCall = "KK7TST";
+		simPcReading = true;
+		nonVolatileSettings.bitfieldOptions &= ~BIT_USB_KISS;
+		simAdcFeed = FEED_AUDIO;
+		simCodecFeed = FEED_SILENT;
+		simAdcBias = 2048;
+		fmAudioTapSetSource(FM_TAP_SOURCE_ADC);
+		for (int i = 0; i < 50; i++) { simPass(false); }
+		pcForget();
+
+		// --- The queue by itself. Every sample there is, against the standard's own encoder
+		usbAudioSetOn(true);
+		wrong = far = 0;
+		for (int v = -32768; v <= 32767; )
+		{
+			for (int i = 0; i < (int) USB_AUDIO_FRAME_SAMPLES; i++) { block[i] = (int16_t)((v <= 32767) ? v++ : 0); }
+			usbAudioPutSamples(USB_AUDIO_SOURCE_FM, block, USB_AUDIO_FRAME_SAMPLES);
+			if (usbAudioPeek(frame) != (int) USB_AUDIO_FRAME_SIZE) { wrong += 1000; break; }
+			usbAudioTaken();
+			for (int i = 0; i < (int) USB_AUDIO_FRAME_SAMPLES; i++)
+			{
+				int was = block[i];
+				int back = muLawDecode(frame[USB_AUDIO_HEADER_SIZE + i]);
+				int size = ((was < 0) ? -was : was);
+
+				if (frame[USB_AUDIO_HEADER_SIZE + i] != muLawReference(block[i])) { wrong++; }
+				// A sample comes back within a sixteenth of its size: the step of the range it fell in
+				if ((size <= 32635) && (abs(back - was) > (((size + 132) / 16) + 1))) { far++; }
+			}
+		}
+		CHECK(wrong == 0, "%d samples were not encoded as G.711 mu-law says", wrong);
+		CHECK(far == 0, "%d samples came back further off than mu-law allows", far);
+		CHECK(usbAudioPeek(frame) == 0, "a frame was left in the queue after every one was taken");
+
+		// Four frames wait, the fifth and sixth are dropped and counted, and their numbers go with them
+		lost = usbAudioGetLost();
+		for (int i = 0; i < (int) USB_AUDIO_FRAME_SAMPLES; i++) { block[i] = 1000; }
+		usbAudioPutSamples(USB_AUDIO_SOURCE_FM, block, USB_AUDIO_FRAME_SAMPLES);
+		usbAudioPeek(frame);
+		seq = frame[0];
+		for (int f = 1; f < 6; f++) { usbAudioPutSamples(USB_AUDIO_SOURCE_FM, block, USB_AUDIO_FRAME_SAMPLES); }
+		CHECK(usbAudioGetLost() == (lost + 2U), "six frames into a queue of four: %lu dropped", (unsigned long)(usbAudioGetLost() - lost));
+		n = 0;
+		while (usbAudioPeek(frame) > 0)
+		{
+			CHECK(frame[0] == (uint8_t)(seq + n), "the frame in place %d has number %d, expected %d", n, frame[0], (uint8_t)(seq + n));
+			usbAudioTaken();
+			n++;
+		}
+		CHECK(n == 4, "%d frames waited, expected 4", n);
+		usbAudioPutSamples(USB_AUDIO_SOURCE_FM, block, USB_AUDIO_FRAME_SAMPLES);
+		CHECK((usbAudioPeek(frame) > 0) && (frame[0] == (uint8_t)(seq + 6)), "the frame after two dropped has number %d, expected %d", frame[0], (uint8_t)(seq + 6));
+		usbAudioTaken();
+
+		// Half a frame is never finished with samples from later, or from somewhere else
+		for (int i = 0; i < (int) USB_AUDIO_FRAME_SAMPLES; i++) { block[i] = 1000; }
+		usbAudioPutSamples(USB_AUDIO_SOURCE_FM, block, 80);
+		usbAudioSetOn(false);
+		usbAudioPutSamples(USB_AUDIO_SOURCE_FM, block, 80); // passed over: off
+		usbAudioSetOn(true);
+		CHECK(usbAudioPeek(frame) == 0, "samples put in while off made a frame");
+		for (int i = 0; i < (int) USB_AUDIO_FRAME_SAMPLES; i++) { block[i] = -3000; }
+		usbAudioPutSamples(USB_AUDIO_SOURCE_FM, block, USB_AUDIO_FRAME_SAMPLES);
+		CHECK((usbAudioPeek(frame) > 0) && (muLawDecode(frame[USB_AUDIO_HEADER_SIZE]) < -2800) && (muLawDecode(frame[USB_AUDIO_FRAME_SIZE - 1]) < -2800),
+				"half a frame from before switching off was finished afterwards");
+		usbAudioTaken();
+		CHECK(usbAudioPeek(frame) == 0, "the half frame made a frame of its own");
+		for (int i = 0; i < (int) USB_AUDIO_FRAME_SAMPLES; i++) { block[i] = 1000; }
+		usbAudioPutSamples(USB_AUDIO_SOURCE_FM, block, 80);
+		{
+			uint8_t bytes[2 * USB_AUDIO_FRAME_SAMPLES];
+
+			for (int i = 0; i < (int) USB_AUDIO_FRAME_SAMPLES; i++) { bytes[2 * i] = 0x18; bytes[(2 * i) + 1] = 0xFC; } // -1000, low byte first
+			usbAudioPutBytes(USB_AUDIO_SOURCE_DMR, bytes, USB_AUDIO_FRAME_SAMPLES);
+		}
+		CHECK((usbAudioPeek(frame) > 0) && (frame[1] == USB_AUDIO_SOURCE_DMR) && (abs(muLawDecode(frame[USB_AUDIO_HEADER_SIZE]) + 1000) < 64) && (abs(muLawDecode(frame[USB_AUDIO_FRAME_SIZE - 1]) + 1000) < 64),
+				"a frame begun on FM was finished with a DMR call's samples, or the bytes were read the wrong way round");
+		usbAudioTaken();
+
+		// Switching off drops what waits
+		usbAudioPutSamples(USB_AUDIO_SOURCE_FM, block, USB_AUDIO_FRAME_SAMPLES);
+		usbAudioSetOn(false);
+		usbAudioSetOn(true);
+		CHECK(usbAudioPeek(frame) == 0, "a frame from before switching off was still waiting after");
+		usbAudioSetOn(false);
+
+		// --- Only the companion, during its session, is answered or sent any sound
+		txt = pcAsk("AUDIO on", "AUDIO");
+		CHECK((txt[0] == 0) && (usbAudioIsOn() == false), "without HELLO, AUDIO was answered ('%s') or obeyed", txt);
+		nonVolatileSettings.bitfieldOptions |= BIT_USB_KISS; // another APRS program has the link by the setting
+		txt = pcAsk("AUDIO on", "AUDIO");
+		CHECK((txt[0] == 0) && (usbAudioIsOn() == false), "with the USB KISS setting alone, AUDIO was answered ('%s') or obeyed", txt);
+		audioLen = 0;
+		genTone(1000.0, 0.0, 500, 8000.0);
+		start = simPcInLen;
+		playHeard(true);
+		pcSound(start, simPcInLen);
+		CHECK(soundFrames == 0, "with the USB KISS setting alone, %d frames of sound went to the PC", soundFrames);
+		nonVolatileSettings.bitfieldOptions &= ~BIT_USB_KISS;
+		pcForget();
+
+		// --- A session that has not asked gets none, and INFO says so
+		pcSay("HELLO v=1");
+		txt = pcAwaitInfo(100);
+		CHECK(strstr(txt, " au=0 ") != NULL, "INFO before the sound is asked for: '%s'", txt);
+		start = simPcInLen;
+		playHeard(true);
+		pcSound(start, simPcInLen);
+		CHECK(soundFrames == 0, "%d frames of sound went to a companion that had not asked", soundFrames);
+
+		// --- AUDIO on: answered, INFO follows, and a tone the radio hears reaches the PC whole
+		txt = pcAsk("AUDIO on", "AUDIO");
+		CHECK((strcmp(txt, "AUDIO ok") == 0) && usbAudioIsOn(), "AUDIO on: '%s'", txt);
+		txt = pcAwaitInfo(100);
+		CHECK(strstr(txt, " au=1 ") != NULL, "INFO straight after AUDIO on: '%s'", txt);
+		txt = pcAsk("AUDIO on", "AUDIO");
+		CHECK((strcmp(txt, "AUDIO ok") == 0) && usbAudioIsOn(), "AUDIO on, asked again: '%s'", txt);
+
+		audioLen = 0;
+		genTone(1000.0, 0.0, 1000, 8000.0);
+		lost = usbAudioGetLost();
+		start = simPcInLen;
+		playHeard(true);
+		pcSound(start, simPcInLen);
+		CHECK((soundFrames >= 49) && (soundFrames <= 50), "a second of sound came as %d frames, expected 50 (49 when the first block came before the capture)", soundFrames);
+		CHECK((soundBad == 0) && (soundGaps == 0) && (soundMixed == 0) && (usbAudioGetLost() == lost), "the sound: %d frames of the wrong length, %d missing, %d dropped by the radio", soundBad, soundGaps, (int)(usbAudioGetLost() - lost));
+		CHECK(soundSource == (int) USB_AUDIO_SOURCE_FM, "the sound says it came from %d, expected FM", soundSource);
+		share = toneShare(&soundPcm[160], (soundLen - 320), 1000.0, &amp);
+		CHECK((share > 0.99) && (amp > 7200.0) && (amp < 8800.0), "the tone as the PC has it: %.1f%% of the sound, amplitude %.0f (sent at 8000)", (share * 100.0), amp);
+		CHECK(soundEscapes > 0, "no byte of the sound was C0 or DB: the escaping was not tried");
+		CHECK(usbAudioPeek(frame) == 0, "sound was still waiting in the radio after the squelch closed");
+		printf("  1kHz for a second: %d frames, %.2f%% of what arrived is the tone, amplitude %.0f, %d bytes escaped\n", soundFrames, (share * 100.0), amp, soundEscapes);
+
+		// --- A tone squelch that does not open: the decoders hear it, the speaker does not, nor the PC
+		fmAudioTapGetStatus(&st);
+		n = (int) st.adcBlocks;
+		start = simPcInLen;
+		playHeard(false);
+		pcSound(start, simPcInLen);
+		fmAudioTapGetStatus(&st);
+		CHECK(((int) st.adcBlocks - n) >= 45, "the capture did not run with the speaker off: %d blocks", ((int) st.adcBlocks - n));
+		CHECK(soundFrames == 0, "%d frames of sound went to the PC while the radio's speaker was off", soundFrames);
+
+		// --- A packet in the sound still reaches the PC as a packet, and STAT still comes
+		audioLen = 0;
+		modPacket("W7ABC-9", "APRS", NULL, ">a packet, and the sound of it");
+		genTone(1200.0, 0.0, 600, 6000.0);
+		pcAwaitPackets(1);
+		pcForget();
+		n = pcPackets;
+		start = simPcInLen;
+		playHeard(true);
+		mid = pcCountStats(1);
+		pcSound(start, simPcInLen);
+		CHECK(mid >= 1, "no STAT in %d ms of sound", (audioLen / 8));
+		CHECK((soundFrames >= ((audioLen / 160) - 1)) && (soundGaps == 0), "a packet and a tone: %d frames of sound of %d, %d missing", soundFrames, (audioLen / 160), soundGaps);
+		pcSay("HELLO v=1");
+		pcAwaitInfo(100);
+		pcRead = start; // the packet came among the sound: look at it all again
+		pcAwaitPackets(1);
+		CHECK(pcPackets == (n + 1), "the packet heard with the sound on reached the PC %d times", (pcPackets - n));
+		pcForget();
+
+		// --- The PC stops collecting for 300ms in the middle: sound is lost, the radio does not wait, and the numbers show the gap
+		audioLen = 0;
+		genTone(700.0, 0.0, 1000, 8000.0);
+		lost = usbAudioGetLost();
+		start = simPcInLen;
+		playPos = 0;
+		simChannelBusy = true;
+		mid = start;
+		for (int ms = 0; playPos < audioLen; ms++)
+		{
+			simPcReading = ((ms < 300) || (ms >= 600));
+			if (ms == 600) { mid = simPcInLen; } // the PC is back: what it is sent from here on
+			simPass(true);
+		}
+		simPcReading = true;
+		simChannelBusy = false;
+		for (int i = 0; i < 100; i++) { simPass(false); }
+		// One frame was already with the USB hardware when the PC went away,
+		// and nothing takes it back: the PC gets that one first. What waited
+		// in the radio behind it would be 300ms old by then, and is not sent:
+		// the next frame is one of the last the radio made.
+		pcSound(start, mid);
+		n = soundLastSeq;
+		pcSound(mid, simPcInLen);
+		CHECK((soundFrames > 1) && ((int)(uint8_t)(soundFirstSeq - n) == 1) && ((int)(uint8_t)(soundSecondSeq - n) >= 10),
+				"the PC came back to sound from before it went: the frames it was sent first are %d and %d after the last it had, of 15 made meanwhile",
+				(int)(uint8_t)(soundFirstSeq - n), (int)(uint8_t)(soundSecondSeq - n));
+		printf("  the frames sent first when the PC came back: %d and %d after the last before it went\n", (int)(uint8_t)(soundFirstSeq - n), (int)(uint8_t)(soundSecondSeq - n));
+		pcSound(start, simPcInLen);
+		CHECK((soundGaps >= 10) && (soundGaps <= 20) && (usbAudioGetLost() > lost), "300ms with the PC not collecting: %d frames missing by their numbers, %d dropped for want of room",
+				soundGaps, (int)(usbAudioGetLost() - lost));
+		CHECK(((soundFrames + soundGaps) >= 49) && ((soundFrames + soundGaps) <= 50) && (soundBad == 0), "after the PC came back: %d frames and %d missing do not make the second that was sent", soundFrames, soundGaps);
+		printf("  the PC away for 300ms: %d frames arrived, %d lost\n", soundFrames, soundGaps);
+
+		// --- The main loop away for two seconds while a station talks, as when the radio's own beacon waits for the channel
+		// to clear: the interrupts go on making sound, four frames wait and the rest are dropped. The four are two
+		// seconds old when the loop comes back, and are not sent then.
+		audioLen = 0;
+		genTone(600.0, 0.0, 3000, 8000.0);
+		lost = usbAudioGetLost();
+		start = simPcInLen;
+		playPos = 0;
+		simChannelBusy = true;
+		for (int i = 0; i < 500; i++) { simPass(true); }
+		pcSound(start, simPcInLen);
+		n = soundLastSeq;
+		mid = simPcInLen;
+		for (int i = 0; i < 100; i++) { simMillis += 20U; simDeliverBlock(true); }
+		CHECK((usbAudioGetLost() - lost) >= 95U, "the main loop away for 2s: %d frames dropped for want of room, expected 96", (int)(usbAudioGetLost() - lost));
+		while (playPos < audioLen) { simPass(true); }
+		simChannelBusy = false;
+		for (int i = 0; i < 100; i++) { simPass(false); }
+		pcSound(mid, simPcInLen);
+		// (The frame made in the loop's last pass was with the USB hardware when it left, and comes first.)
+		k = (((uint8_t)(soundFirstSeq - n) == 1U) ? soundSecondSeq : soundFirstSeq);
+		CHECK((soundFrames > 20) && ((int)(uint8_t)(k - n) >= 97), "the main loop came back to sound from before it left: the first frame made while it was away that was sent is %d after the last, of 100 made meanwhile",
+				(int)(uint8_t)(k - n));
+		printf("  the main loop away for 2s: sound resumes %d frames on from the last before, %d dropped\n", (int)(uint8_t)(k - n), (int)(usbAudioGetLost() - lost));
+
+		// --- The microphone's button between two passes of the main loop: the capture still runs and the speaker's
+		// switch still says on until the next pass, and a block of samples that completes in between is not the receiver's
+		audioLen = 0;
+		genTone(900.0, 0.0, 1000, 8000.0);
+		playPos = 0;
+		simChannelBusy = true;
+		for (int i = 0; i < 300; i++) { simPass(true); }
+		CHECK(usbAudioPeek(frame) == 0, "sound was waiting in the radio although the PC collects");
+		simDeliverBlock(true);
+		CHECK(usbAudioPeek(frame) > 0, "a block of the receiver's sound between two passes was not kept for the PC");
+		simPass(true);
+		trxTransmissionEnabled = true; // uiTxScreen.c: trxSetTX(), in the middle of a pass
+		simDeliverBlock(true);
+		CHECK(usbAudioPeek(frame) == 0, "a block of samples from after the microphone's button was pressed was kept for the PC as the receiver's sound");
+		trxTransmissionEnabled = false;
+		trxIsTransmitting = true;
+		simDeliverBlock(true);
+		CHECK(usbAudioPeek(frame) == 0, "a block of samples from while the radio transmitted was kept for the PC as the receiver's sound");
+		trxIsTransmitting = false;
+		simChannelBusy = false;
+		for (int i = 0; i < 200; i++) { simPass(false); }
+		pcForget();
+
+		// --- A DMR call, as sound.c hands it over
+		pcSay("HELLO v=1");
+		pcAwaitInfo(100);
+		simMode = RADIO_MODE_DIGITAL;
+		audioLen = 0;
+		genTone(500.0, 0.0, 500, 6000.0);
+		start = simPcInLen;
+		playDmrCall();
+		pcSound(start, simPcInLen);
+		share = toneShare(soundPcm, soundLen, 500.0, &amp);
+		CHECK((soundFrames == 25) && (soundGaps == 0) && (soundBad == 0), "half a second of a DMR call: %d frames, %d missing", soundFrames, soundGaps);
+		CHECK((soundSource == (int) USB_AUDIO_SOURCE_DMR) && (soundMixed == 0), "the call's sound says it came from %d, expected DMR", soundSource);
+		CHECK((share > 0.99) && (amp > 5700.0) && (amp < 6300.0), "the call's tone as the PC has it: %.1f%% of the sound, amplitude %.0f (sent at 6000)", (share * 100.0), amp);
+		simMode = RADIO_MODE_ANALOG;
+		for (int i = 0; i < 1200; i++) { simPass(false); } // INFO says FM again
+		pcForget();
+
+		// --- Five and a half seconds without a break: the frames' numbers go round past 255
+		audioLen = 0;
+		genTone(440.0, 0.0, 5500, 5000.0);
+		start = simPcInLen;
+		playHeard(true);
+		pcSound(start, simPcInLen);
+		CHECK((soundFrames >= 274) && (soundGaps == 0) && (soundBad == 0), "five and a half seconds of sound: %d frames, %d missing", soundFrames, soundGaps);
+		CHECK(soundLastSeq != ((soundFirstSeq + soundFrames - 1)), "the numbers did not go round: first %d, last %d", soundFirstSeq, soundLastSeq);
+		CHECK(soundLastSeq == ((soundFirstSeq + soundFrames - 1) & 0xFF), "the frames' numbers: first %d, last %d, %d frames", soundFirstSeq, soundLastSeq, soundFrames);
+		share = toneShare(&soundPcm[160], (soundLen - 320), 440.0, &amp);
+		CHECK((share > 0.99) && (amp > 4500.0) && (amp < 5500.0) && (soundEscapes >= 10), "the long tone as the PC has it: %.1f%% of the sound, amplitude %.0f (sent at 5000), %d bytes escaped", (share * 100.0), amp, soundEscapes);
+		printf("  440Hz for five and a half seconds: %d frames, %.2f%% tone, amplitude %.0f, %d bytes escaped\n", soundFrames, (share * 100.0), amp, soundEscapes);
+
+		// --- The CPS's request for what the radio is, in the middle of the sound: answered whole, and no sound for a second after
+		pcSay("HELLO v=1");
+		pcAwaitInfo(100);
+		audioLen = 0;
+		genTone(1000.0, 0.0, 2000, 8000.0);
+		start = simPcInLen;
+		mid = far = 0;
+		playPos = 0;
+		simChannelBusy = true;
+		for (int ms = 0; playPos < audioLen; ms++)
+		{
+			if (ms == 400) { usbFromPc(radioInfoRead, 8, 64, false); }
+			if (ms == 405) { mid = simPcInLen; }   // the answer has gone, and whatever was on its way before it
+			if (ms == 1390) { far = simPcInLen; }
+			simPass(true);
+		}
+		simChannelBusy = false;
+		for (int i = 0; i < 100; i++) { simPass(false); }
+		n = -1;
+		for (int i = start; (i + 49) <= mid; i++) { if (pcGotRadioInfo(i)) { n = i; break; } }
+		CHECK(n >= 0, "the radio-information read was not answered whole in the middle of the sound");
+		pcSound(mid, far);
+		CHECK(soundFrames == 0, "%d frames of sound in the second after a request from the CPS", soundFrames);
+		pcSound(far, simPcInLen);
+		CHECK(soundFrames >= 25, "the sound did not come back after the CPS's request: %d frames", soundFrames);
+		share = toneShare(soundPcm, soundLen, 1000.0, &amp);
+		CHECK((share > 0.99) && (soundGaps == 0), "the sound after the CPS's request: %.1f%% tone, %d missing", (share * 100.0), soundGaps);
+		pcForget();
+
+		// --- A frame from the PC goes out as before with the sound on, and none of it is sound of the radio's own transmission
+		pcSay("HELLO v=1");
+		pcAwaitInfo(100);
+		start = simPcInLen;
+		got = pcTransmit("KK7TST", "APOG77", NULL, ">sent with the sound on", &answer);
+		CHECK((strcmp(answer, "TX ok") == 0) && (strcmp(got, ">sent with the sound on") == 0), "a frame from the PC with the sound on: '%s', heard '%s'", answer, got);
+		pcSound(start, simPcInLen);
+		CHECK(soundFrames == 0, "%d frames of sound while the radio sent a packet of the PC's", soundFrames);
+		finishTransmission();
+		pcForget();
+
+		// --- The other route, when that is the one the decoders listen to
+		simCodecFeed = FEED_AUDIO;
+		simAdcFeed = FEED_SILENT;
+		fmAudioTapSetSource(FM_TAP_SOURCE_CODEC);
+		for (int i = 0; i < 50; i++) { simPass(false); }
+		audioLen = 0;
+		genTone(1000.0, 0.0, 600, 8000.0);
+		start = simPcInLen;
+		playHeard(true);
+		pcSound(start, simPcInLen);
+		share = toneShare(&soundPcm[160], (soundLen - 320), 1000.0, &amp);
+		CHECK((soundFrames >= 28) && (soundGaps == 0) && (share > 0.99) && (amp > 7200.0) && (amp < 8800.0), "through the codec route: %d frames, %d missing, %.1f%% tone, amplitude %.0f", soundFrames, soundGaps, (share * 100.0), amp);
+		simCodecFeed = FEED_SILENT;
+		simAdcFeed = FEED_AUDIO;
+		fmAudioTapSetSource(FM_TAP_SOURCE_ADC);
+		for (int i = 0; i < 50; i++) { simPass(false); }
+		pcForget();
+
+		// --- Anything but on or off is refused, and changes nothing
+		txt = pcAsk("AUDIO loud", "AUDIO");
+		CHECK((strcmp(txt, "AUDIO no bad request") == 0) && usbAudioIsOn(), "AUDIO loud: '%s'", txt);
+		txt = pcAsk("AUDIO", "AUDIO");
+		CHECK((strcmp(txt, "AUDIO no bad request") == 0) && usbAudioIsOn(), "AUDIO with nothing after it: '%s'", txt);
+
+		// --- AUDIO off
+		txt = pcAsk("AUDIO off", "AUDIO");
+		CHECK((strcmp(txt, "AUDIO ok") == 0) && (usbAudioIsOn() == false), "AUDIO off: '%s'", txt);
+		txt = pcAwaitInfo(100);
+		CHECK(strstr(txt, " au=0 ") != NULL, "INFO straight after AUDIO off: '%s'", txt);
+		audioLen = 0;
+		genTone(1000.0, 0.0, 500, 8000.0);
+		start = simPcInLen;
+		playHeard(true);
+		pcSound(start, simPcInLen);
+		CHECK(soundFrames == 0, "%d frames of sound after AUDIO off", soundFrames);
+
+		// --- The sound ends with the session: BYE, and the next program has to ask for itself
+		pcAsk("AUDIO on", "AUDIO");
+		CHECK(usbAudioIsOn(), "AUDIO on before BYE was not obeyed");
+		pcSay("BYE");
+		for (int i = 0; i < 50; i++) { simPass(false); }
+		CHECK(usbAudioIsOn() == false, "the sound stayed on after BYE");
+		start = simPcInLen;
+		playHeard(true);
+		pcSound(start, simPcInLen);
+		CHECK((soundFrames == 0) && (simPcInLen == start), "after BYE: %d frames of sound, %d bytes in all", soundFrames, (simPcInLen - start));
+		pcForget(); // the INFO that followed AUDIO on is from before
+		pcSay("HELLO v=1");
+		txt = pcAwaitInfo(100);
+		CHECK((strstr(txt, " au=0 ") != NULL) && (usbAudioIsOn() == false), "the sound came back with the next HELLO: '%s'", txt);
+
+		// --- The CPS announcing itself
+		txt = pcAsk("AUDIO on", "AUDIO");
+		CHECK(strcmp(txt, "AUDIO ok") == 0, "AUDIO on in the new session: '%s'", txt);
+		CHECK(usbAudioIsOn(), "AUDIO on before the CPS was not obeyed");
+		usbFromPc(cpsBegin, 8, 64, false);
+		for (int i = 0; i < 50; i++) { simPass(false); }
+		CHECK(usbAudioIsOn() == false, "the sound stayed on when the CPS announced itself");
+		start = simPcInLen;
+		playHeard(true);
+		CHECK(simPcInLen == start, "%d bytes went to the PC while the CPS had the port and the radio heard something", (simPcInLen - start));
+
+		// --- No HELLO for 35 seconds
+		pcForget();
+		pcSay("HELLO v=1");
+		pcAwaitInfo(100);
+		pcAsk("AUDIO on", "AUDIO");
+		CHECK(usbAudioIsOn(), "AUDIO on before the silence was not obeyed");
+		for (int i = 0; i < 34000; i++) { simPass(false); }
+		CHECK(usbAudioIsOn(), "the sound went off before the session's 35 seconds were up");
+		for (int i = 0; i < 2000; i++) { simPass(false); }
+		CHECK(usbAudioIsOn() == false, "the sound stayed on after a session ended for want of a HELLO");
+
+		// --- Hotspot mode
+		pcForget();
+		pcSay("HELLO v=1");
+		pcAwaitInfo(100);
+		pcAsk("AUDIO on", "AUDIO");
+		settingsUsbMode = USB_MODE_HOTSPOT;
+		for (int i = 0; i < 5; i++) { simPass(false); }
+		CHECK(usbAudioIsOn() == false, "the sound stayed on in hotspot mode");
+		settingsUsbMode = USB_MODE_CPS;
+		pcSay("BYE");
+		for (int i = 0; i < 300; i++) { simPass(false); }
+
+		fmAudioTapSetSource(FM_TAP_SOURCE_AUTO);
+		for (int i = 0; i < 50; i++) { simPass(false); }
+		audioLen = 0;
 		pcForget();
 		printf("  %s\n", ((failures > failuresBefore) ? "FAILED" : "ok"));
 	}

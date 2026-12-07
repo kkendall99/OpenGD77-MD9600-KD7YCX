@@ -44,7 +44,10 @@
 // SQUELCH (the mode, the power setting and the squelch of the channel the
 // radio is on, set from the PC as the radio's keys set them) and TUNE (the VFO
 // tuned to a frequency typed on the PC), and INFO says the squelch (sq).
-#define APRS_KISS_LINK_VERSION 5
+// 6: also AUDIO (what the radio is playing, FM or DMR, sent to the PC as
+// frames of their own while the companion asks for it), and INFO says whether
+// it is on (au).
+#define APRS_KISS_LINK_VERSION 6
 
 // Interrupt context, from CDC_Receive_FS(), for every USB packet that is not for
 // the hotspot and does not continue a CPS request. Returns true when the packet

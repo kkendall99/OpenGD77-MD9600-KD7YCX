@@ -32,6 +32,9 @@
 #include "functions/settings.h"
 #include "functions/sound.h"
 #include "functions/voicePrompts.h"
+#include "functions/usbAudio.h"
+#include "functions/ticks.h"
+#include "interfaces/i2s.h"
 #include "functions/rxPowerSaving.h"
 #include "interfaces/interrupts.h"
 
@@ -297,7 +300,14 @@ bool soundFillData(void)
 	}
 	isReceiving = false;
 	isSending = true;
-	soundStartDMA();
+
+	// (MD-9600 port) False when the C6000's word clock is not moving: nothing
+	// is started then, and the caller tries again later (i2s.c).
+	if (I2SStartDMA((uint16_t *)i2s_Tx_Buffer, (uint16_t *)i2s_Rx_Buffer, (NUM_I2S_BUFFERS * 2 * WAV_BUFFER_SIZE)) == false)
+	{
+		isSending = false;
+		return false;
+	}
 	return true;
 }
 
@@ -348,6 +358,15 @@ bool soundRefillData(uint32_t bufNum)
 				}
 			}
 
+			// (MD-9600 port) A DMR call, for the OpenGD77 Companion when it is
+			// listening: the samples that have just gone to the C6000's converter.
+			// Voice prompts come this way too, on FM as well, and are not the
+			// radio's reception.
+			if ((trxGetMode() == RADIO_MODE_DIGITAL) && !voicePromptsIsPlaying())
+			{
+				usbAudioPutBytes(USB_AUDIO_SOURCE_DMR, audioAndHotspotDataBuffer.wavbuffer[wavbuffer_read_idx], (WAV_BUFFER_SIZE / 2));
+			}
+
 			// filter out some but not all kerchunkers
 			if ((dmrRxAGCpeakRx > 200) && !voicePromptsIsPlaying())
 			{
@@ -381,17 +400,41 @@ bool soundRefillData(uint32_t bufNum)
 
 void soundStartDMA(void)
 {
-	I2SStartDMA((uint16_t *)i2s_Tx_Buffer, (uint16_t *)i2s_Rx_Buffer, (NUM_I2S_BUFFERS * 2 * WAV_BUFFER_SIZE));
+	(void) I2SStartDMA((uint16_t *)i2s_Tx_Buffer, (uint16_t *)i2s_Rx_Buffer, (NUM_I2S_BUFFERS * 2 * WAV_BUFFER_SIZE));
 }
+
+// (MD-9600 port) A start that found no word clock is not tried again for this
+// long. Each try can wait up to about 9ms with the C6000 task's interrupts
+// held off, and this is called every millisecond while a call waits to be
+// played.
+#define SOUND_START_RETRY_MS  100U
+
+static bool     soundStartFailed;
+static uint32_t soundStartFailedAt;
 
 // This function is used when receiving
 void soundSendData(void)
 {
 	if (g_TX_SAI_in_use == false)
 	{
+		if (soundStartFailed && ((uint32_t)(ticksGetMillis() - soundStartFailedAt) < SOUND_START_RETRY_MS))
+		{
+			return;
+		}
+
 		g_TX_SAI_in_use = true;
 		radioSetAudioPath(false);
-		soundFillData();
+
+		if (soundFillData())
+		{
+			soundStartFailed = false;
+		}
+		else
+		{
+			g_TX_SAI_in_use = false; // nothing is playing: the next try starts from here
+			soundStartFailed = true;
+			soundStartFailedAt = ticksGetMillis();
+		}
 	}
 }
 
