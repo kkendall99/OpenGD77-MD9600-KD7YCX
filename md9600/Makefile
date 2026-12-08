@@ -46,7 +46,7 @@ endif
 #                    The last character is "+" when files under md9600/ differ
 #                    from that commit. Outside a git checkout (a source zip) it
 #                    is the edition version instead.
-EDITION_VERSION := 1.4
+EDITION_VERSION := 1.5
 GITVERSION      := $(shell h=$$(git rev-parse --short=7 HEAD 2>/dev/null) || { echo v$(EDITION_VERSION); exit 0; }; \
                      if git diff --quiet HEAD -- . 2>/dev/null; then echo $$h; else echo "$${h%?}+"; fi)
 

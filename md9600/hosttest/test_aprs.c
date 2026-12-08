@@ -119,7 +119,7 @@ double latLongFixed32ToDouble(uint32_t fixedVal) // as uiUtilities.c
 		inPart *= -1;
 		decimalPart *= -1;
 	}
-	return inPart + (decimalPart / 8388608.0);
+	return inPart + (decimalPart / 100000.0); // LOCATION_DECIMAL_PART_MULIPLIER_FIXED_32
 }
 
 static uint32_t doubleToFixed32(double v)
@@ -128,7 +128,7 @@ static uint32_t doubleToFixed32(double v)
 	double a = fabs(v);
 	uint32_t ip = (uint32_t) a;
 
-	return (sign | (ip << 23) | (uint32_t)((a - ip) * 8388608.0));
+	return (sign | (ip << 23) | (uint32_t) lround((a - ip) * 100000.0)); // as the radio stores it: hundred-thousandths
 }
 
 // Time. The capture polls the clock while it watches the I2S word clock pin, so
@@ -326,6 +326,12 @@ int kissRadioChannelAt(int zone, int *cursor, kissRadioChannel_t *ch) // the cur
 	ch->aprs = c->aprs;
 	ch->rxOnly = c->rxOnly;
 	ch->skip = simSkip[c->number];
+	ch->rxTone = ((c->number == 3) ? 1000 : CODEPLUG_CSS_TONE_NONE); // the repeater opens on 100.0 Hz
+	ch->txTone = ((c->number == 3) ? 1000 : CODEPLUG_CSS_TONE_NONE);
+	ch->cc = 1;
+	ch->slot = ((c->number == 4) ? 2 : 1);
+	ch->tg = ((c->number == 4) ? 3100 : 0);
+	ch->tgList = ((c->number == 4) ? 2 : 0);
 	return c->number;
 }
 
@@ -583,6 +589,22 @@ int kissRadioChannelShown(void)
 	return 0;
 }
 
+static int simColour = 1;
+
+int kissRadioColourCode(void) { return ((simMode == RADIO_MODE_DIGITAL) ? simColour : -1); }
+
+const char *kissRadioSetColourCode(int cc)
+{
+	const char *why = simChangeRefused(true);
+
+	if ((cc < 0) || (cc > 15)) { return "bad request"; }
+	if (why != NULL) { return why; }
+	if (simMode != RADIO_MODE_DIGITAL) { return "FM"; }
+	simColour = cc;
+	simChanges++;
+	return NULL;
+}
+
 const char *kissRadioSetSlot(int slot)
 {
 	const char *why = simChangeRefused(true);
@@ -606,26 +628,46 @@ const char *kissRadioSetSkip(int channel, bool skip)
 	return NULL;
 }
 
-const char *kissRadioTune(int hz, int mode, int squelch)
+// The radio's tones, as kissRadioHasTone() in aprsKissRadio.c finds them in
+// trx.c's tables: here only the few the tests use, and DCS 023.
+static bool simHasTone(int tone)
+{
+	if (tone == CODEPLUG_CSS_TONE_NONE) { return true; }
+	if ((tone > 0) && ((tone & CSS_TYPE_DCS_MASK) == 0)) { return (tone == 670) || (tone == 1000) || (tone == 1072) || (tone == 2541); }
+	return (tone > 0) && ((tone & CSS_TYPE_DCS) != 0) && ((tone & ~CSS_TYPE_DCS_MASK) == 0x023);
+}
+
+static bool simOutOfBand(uint32_t f) // what the MD-9600 cannot be tuned to (RADIO_HARDWARE_FREQUENCY_BANDS in trx.c)
+{
+	return ((f < 12700000U) || (f > 17800000U)) && ((f < 38000000U) || (f > 56400000U));
+}
+
+const char *kissRadioTune(int hz, int mode, int squelch, int txHz, int txTone, int rxTone, int cc, int slot)
 {
 	const char *why = simChangeRefused(false);
 	uint32_t f = (uint32_t)(hz / 10);
+	uint32_t tf = (txHz != 0) ? (uint32_t)(txHz / 10) : f;
 
-	if ((hz <= 0) || (mode < KISS_MODE_FM) || (mode > KISS_MODE_DMR) || ((squelch != 0) && ((squelch < 1) || (squelch > 21)))) { return "bad request"; }
+	if ((hz <= 0) || (txHz < 0) || (mode < KISS_MODE_FM) || (mode > KISS_MODE_DMR) || ((squelch != 0) && ((squelch < 1) || (squelch > 21))) ||
+			((txTone != KISS_TONE_KEEP) && !simHasTone(txTone)) || ((rxTone != KISS_TONE_KEEP) && !simHasTone(rxTone)) ||
+			(cc < -1) || (cc > 15) || (slot < 0) || (slot > 2)) { return "bad request"; }
 	if (why != NULL) { return why; }
-	// What the MD-9600 can be tuned to (RADIO_HARDWARE_FREQUENCY_BANDS in trx.c).
-	if (((f < 12700000U) || (f > 17800000U)) && ((f < 38000000U) || (f > 56400000U))) { return "out of band"; }
+	if (simOutOfBand(f) || simOutOfBand(tf)) { return "out of band"; }
 	if ((mode == KISS_MODE_DMR) && simNoDmr) { return "no DMR"; }
 
 	simScanSet(KISS_SCAN_OFF); // any key on the radio would stop a scan; so does this
 	simScanIsVfo = false;
 	simInVfo = true;
 	simChannel.rxFreq = f;
-	simChannel.txFreq = f;
+	simChannel.txFreq = tf;
+	if (txTone != KISS_TONE_KEEP) { simChannel.txTone = (uint16_t) txTone; }
+	if (rxTone != KISS_TONE_KEEP) { simChannel.rxTone = (uint16_t) rxTone; }
 	simChannel.aprsConfigIndex = 0;
 	simChannelRxOnly = false;
 	simPutMode(mode);
 	if ((squelch != 0) && (mode != KISS_MODE_DMR)) { simSquelch = squelch; }
+	if ((cc >= 0) && (mode == KISS_MODE_DMR)) { simColour = cc; }
+	if ((slot != 0) && (mode == KISS_MODE_DMR)) { simSlot = slot; }
 	simTunes++;
 	return NULL;
 }
@@ -640,7 +682,96 @@ bool codeplugAPRSGetDataForIndex(int index, codeplugAPRS_Config_t *APRS_Buf) // 
 	memset(APRS_Buf, 0, sizeof(codeplugAPRS_Config_t));
 	return false;
 }
+
+// This station's SSID, as aprsKissRadio.c writes it: its refusals in its order,
+// the first config made when there is none, no write when it is as asked.
+static int simAprsWrites = 0;
+const char *kissRadioSetSsid(int ssid)
+{
+	if ((ssid < 0) || (ssid > 15)) { return "bad request"; }
+	if (trxTransmissionEnabled || (aprsTxProgress != APRS_TX_IDLE)) { return "transmitting"; }
+	if (simMenuOpen) { return "menu open"; }
+	if (simAprsConfigCount == 0)
+	{
+		memset(&simAprsConfig, 0, sizeof(simAprsConfig));
+		memcpy(simAprsConfig.name, "APRS1", 5);
+		memcpy(simAprsConfig.paths[0].name, "WIDE1", 5);
+		simAprsConfig.paths[0].SSID = 1;
+		memcpy(simAprsConfig.paths[1].name, "WIDE2", 5);
+		simAprsConfig.paths[1].SSID = 1;
+		simAprsConfig.senderSSID = 0xFF;
+		simAprsConfigCount = 1;
+	}
+	if (simAprsConfig.senderSSID != ssid) { simAprsConfig.senderSSID = (uint8_t) ssid; simAprsWrites++; }
+	return NULL;
+}
 int codeplugAPRSGetIndexOfName(char *configName) { (void) configName; return 0; }
+
+// The New key: zones and channels added to the codeplug. The stand-in keeps
+// what was asked, and refuses as aprsKissRadio.c does in its order, as far as
+// the stand-in codeplug lets it (its lists are fixed: nothing new shows in them).
+static char simNewZoneName[KISS_RADIO_NAME_SIZE];
+static int  simNewZones = 0;
+static kissRadioNewChannel_t simNewChannel;
+static int  simNewChannels = 0;
+bool kissRadioTgListName(int n, char *name)
+{
+	if ((n != 2) && (n != 5)) { return false; } // two lists, with a gap before each
+	snprintf(name, KISS_RADIO_NAME_SIZE, "%s", ((n == 2) ? "BM Arizona" : "Local TGs"));
+	return true;
+}
+const char *kissRadioNewZone(const char *name)
+{
+	char existing[KISS_RADIO_NAME_SIZE];
+
+	if ((strlen(name) == 0) || (strlen(name) > 16)) { return "bad request"; }
+	if (trxTransmissionEnabled || (aprsTxProgress != APRS_TX_IDLE)) { return "transmitting"; }
+	if (simMenuOpen) { return "menu open"; }
+	for (int n = 0; n < SIM_ZONES; n++) { if (kissRadioZoneName(n, existing) && (strcmp(existing, name) == 0)) { return "name exists"; } }
+	snprintf(simNewZoneName, sizeof(simNewZoneName), "%s", name);
+	simNewZones++;
+	return NULL;
+}
+const char *kissRadioNewChannel(const kissRadioNewChannel_t *ch)
+{
+	bool dmr = (ch->mode == KISS_MODE_DMR);
+
+	if ((strlen(ch->name) == 0) || (ch->rxHz <= 0) || (ch->txHz <= 0) || (ch->mode < KISS_MODE_FM) || (ch->mode > KISS_MODE_DMR) ||
+			(!dmr && (!simHasTone(ch->rxTone) || !simHasTone(ch->txTone))) ||
+			(dmr && ((ch->cc < 0) || (ch->cc > 15) || (ch->slot < 1) || (ch->slot > 2) || (ch->tg < 0) || (ch->tgList < 0) || (ch->tgList > KISS_RADIO_TG_LISTS)))) { return "bad request"; }
+	if (trxTransmissionEnabled || (aprsTxProgress != APRS_TX_IDLE)) { return "transmitting"; }
+	if (simMenuOpen) { return "menu open"; }
+	if (simTyping) { return "typing"; }
+	if (simOutOfBand((uint32_t)(ch->rxHz / 10)) || simOutOfBand((uint32_t)(ch->txHz / 10))) { return "out of band"; }
+	if ((ch->zone < 0) || (ch->zone > SIM_ZONES)) { return "no such zone"; }
+	if ((ch->zone < SIM_ZONES) && (simZones[ch->zone].count >= 80)) { return "zone full"; }
+	if (dmr && (ch->tgList != 0) && (ch->tgList != 2) && (ch->tgList != 5)) { return "no such TG list"; }
+	simNewChannel = *ch;
+	simNewChannels++;
+	return NULL;
+}
+
+static kissRadioNewChannel_t simEditChannel;
+static int  simEditNumber = 0;
+static int  simEditChannels = 0;
+const char *kissRadioEditChannel(int channel, const kissRadioNewChannel_t *ch)
+{
+	bool dmr = (ch->mode == KISS_MODE_DMR);
+
+	if ((strlen(ch->name) == 0) || (ch->rxHz <= 0) || (ch->txHz <= 0) || (ch->mode < KISS_MODE_FM) || (ch->mode > KISS_MODE_DMR) ||
+			(!dmr && (!simHasTone(ch->rxTone) || !simHasTone(ch->txTone))) ||
+			(dmr && ((ch->cc < 0) || (ch->cc > 15) || (ch->slot < 1) || (ch->slot > 2) || (ch->tg < 0) || (ch->tgList < 0) || (ch->tgList > KISS_RADIO_TG_LISTS)))) { return "bad request"; }
+	if (trxTransmissionEnabled || (aprsTxProgress != APRS_TX_IDLE)) { return "transmitting"; }
+	if (simMenuOpen) { return "menu open"; }
+	if (simTyping) { return "typing"; }
+	if (simOutOfBand((uint32_t)(ch->rxHz / 10)) || simOutOfBand((uint32_t)(ch->txHz / 10))) { return "out of band"; }
+	if (simCodeplugFind(channel) == NULL) { return "no such channel"; }
+	if (dmr && (ch->tgList != 0) && (ch->tgList != 2) && (ch->tgList != 5)) { return "no such TG list"; }
+	simEditChannel = *ch;
+	simEditNumber = channel;
+	simEditChannels++;
+	return NULL;
+}
 
 // Somebody else on the frequency: the squelch is open and the green LED is on.
 // simBusyChecks makes it clear after that many looks at the squelch.
@@ -3686,11 +3817,11 @@ int main(void)
 	{
 		static const char *localZone[] =
 		{
-			"CHANNEL zone=0 n=1 ch=1 rx=144390000 tx=144390000 mode=FM bw=25 aprs=1 rxonly=0 skip=0 name=APRS",
-			"CHANNEL zone=0 n=2 ch=2 rx=146520000 tx=146520000 mode=FM bw=25 aprs=0 rxonly=0 skip=0 name=Simplex 52",
-			"CHANNEL zone=0 n=3 ch=3 rx=147180000 tx=147780000 mode=FM bw=12.5 aprs=0 rxonly=0 skip=0 name=W7MOT Rptr",
-			"CHANNEL zone=0 n=4 ch=4 rx=447500000 tx=442500000 mode=DMR aprs=0 rxonly=0 skip=0 name=BM Phoenix",
-			"CHANNEL zone=0 n=5 ch=40 rx=144520000 tx=144520000 mode=FM bw=25 aprs=0 rxonly=0 skip=0 name=Name of sixteen!",
+			"CHANNEL zone=0 n=1 ch=1 rx=144390000 tx=144390000 mode=FM bw=25 aprs=1 rxonly=0 skip=0 rxtone=0 txtone=0 name=APRS",
+			"CHANNEL zone=0 n=2 ch=2 rx=146520000 tx=146520000 mode=FM bw=25 aprs=0 rxonly=0 skip=0 rxtone=0 txtone=0 name=Simplex 52",
+			"CHANNEL zone=0 n=3 ch=3 rx=147180000 tx=147780000 mode=FM bw=12.5 aprs=0 rxonly=0 skip=0 rxtone=1000 txtone=1000 name=W7MOT Rptr",
+			"CHANNEL zone=0 n=4 ch=4 rx=447500000 tx=442500000 mode=DMR aprs=0 rxonly=0 skip=0 cc=1 ts=2 tg=3100 list=2 name=BM Phoenix",
+			"CHANNEL zone=0 n=5 ch=40 rx=144520000 tx=144520000 mode=FM bw=25 aprs=0 rxonly=0 skip=0 rxtone=0 txtone=0 name=Name of sixteen!",
 			"CHANNELS done zone=0 n=5"
 		};
 		static const int allNumbers[] = { 1, 2, 3, 4, 7, 12, 40 };
@@ -3722,7 +3853,7 @@ int main(void)
 		// --- INFO says where the radio is, and its name goes last
 		pcSay("HELLO v=2");
 		txt = pcAwaitInfo(100);
-		CHECK(strstr(txt, " v=8 ") != NULL, "INFO is not version 8: '%s'", txt);
+		CHECK(strstr(txt, " v=10 ") != NULL, "INFO is not version 10: '%s'", txt);
 		CHECK(strstr(txt, " zone=0 ch=1 num=1 sq=10 au=0 name=APRS") != NULL, "INFO does not end zone=0 ch=1 num=1 sq=10 au=0 name=APRS: '%s'", txt);
 		CHECK(strstr(txt, " lat=") == NULL, "INFO has a location the radio does not have: '%s'", txt);
 		printf("  HELLO > %s\n", txt);
@@ -3736,6 +3867,11 @@ int main(void)
 		pcSay("HELLO v=2");
 		txt = pcAwaitInfo(100);
 		CHECK(strstr(txt, " lat=-0.500000 lon=180.000000 ") != NULL, "INFO's location south of the equator, near 180: '%s'", txt);
+		nonVolatileSettings.locationLat = doubleToFixed32(33.6522); // as typed on the radio: north Phoenix, not Maricopa
+		nonVolatileSettings.locationLon = doubleToFixed32(-112.0981);
+		pcSay("HELLO v=2");
+		txt = pcAwaitInfo(100);
+		CHECK(strstr(txt, " lat=33.652200 lon=-112.098100 ") != NULL, "INFO's location, as the radio keeps it: '%s'", txt);
 		nonVolatileSettings.locationLat = doubleToFixed32(33.4484);
 		nonVolatileSettings.locationLon = doubleToFixed32(-112.074);
 
@@ -3839,7 +3975,7 @@ int main(void)
 		CHECK((pcCollect("SKIP", 1000) == 1) && (strcmp(pcLines[0], "SKIP ok") == 0) && simSkip[3] && (simSkipWrites == 1), "SKIP on ch=3: '%s'", pcLines[0]);
 		pcSay("CHANNELS zone=0");
 		n = pcCollect("CHANNELS done", 2000);
-		CHECK((n == 6) && (strstr(pcLines[2], " ch=3 ") != NULL) && (strstr(pcLines[2], " rxonly=0 skip=1 name=W7MOT Rptr") != NULL) && (strstr(pcLines[1], " skip=0 ") != NULL),
+		CHECK((n == 6) && (strstr(pcLines[2], " ch=3 ") != NULL) && (strstr(pcLines[2], " rxonly=0 skip=1 rxtone=1000 txtone=1000 name=W7MOT Rptr") != NULL) && (strstr(pcLines[1], " skip=0 ") != NULL),
 				"CHANNELS after SKIP on ch=3: '%s'", pcLines[(n > 2) ? 2 : 0]);
 		pcSay("SKIP on ch=3");
 		CHECK((pcCollect("SKIP", 1000) == 1) && (strcmp(pcLines[0], "SKIP ok") == 0) && (simSkipWrites == 1), "SKIP on a channel skipped already wrote again: '%s'", pcLines[0]);
@@ -3939,7 +4075,7 @@ int main(void)
 		pcStatWanted = true;
 		txt = pcAwaitText(100);
 		pcStatWanted = false;
-		CHECK(strncmp(txt, "INFO v=8 ", 9) == 0, "the first thing after HELLO was '%s', expected INFO v=8", txt);
+		CHECK(strncmp(txt, "INFO v=10 ", 10) == 0, "the first thing after HELLO was '%s', expected INFO v=10", txt);
 		txt = pcAwaitStat(250);
 		CHECK(strcmp(txt, "STAT rx=0 tx=0 s=-121 pw=25000 scan=0") == 0, "the first STAT: '%s'", txt);
 		printf("  HELLO > INFO > %s, %ums after HELLO\n", txt, (unsigned)(simMillis - at));
@@ -4497,7 +4633,7 @@ int main(void)
 		// --- INFO says the link's version and the squelch of an FM channel
 		pcSay("HELLO v=1");
 		txt = pcAwaitInfo(100);
-		CHECK(strncmp(txt, "INFO v=8 ", 9) == 0, "the link's version in INFO: '%s'", txt);
+		CHECK(strncmp(txt, "INFO v=10 ", 10) == 0, "the link's version in INFO: '%s'", txt);
 		CHECK(strstr(txt, " zone=0 ch=1 num=1 sq=10 au=0 name=APRS") != NULL, "the squelch in INFO, before the sound and the name: '%s'", txt);
 		pcWatch(300);
 
@@ -4511,8 +4647,8 @@ int main(void)
 		txt = pcAsk("MODE DMR", "MODE");
 		CHECK((strcmp(txt, "MODE ok") == 0) && (simMode == RADIO_MODE_DIGITAL), "MODE DMR: '%s'", txt);
 		txt = pcAwaitInfo(100);
-		CHECK((strstr(txt, " mode=DMR ") != NULL) && (strstr(txt, " bw=") == NULL) && (strstr(txt, " sq=") == NULL) && (strstr(txt, " ch=1 ts=1 num=1 au=0 name=APRS") != NULL),
-				"INFO on DMR has no width and no squelch: '%s'", txt);
+		CHECK((strstr(txt, " mode=DMR ") != NULL) && (strstr(txt, " bw=") == NULL) && (strstr(txt, " sq=") == NULL) && (strstr(txt, " ch=1 ts=1 num=1 cc=1 au=0 name=APRS") != NULL),
+				"INFO on DMR has no width and no squelch, and has the colour code: '%s'", txt);
 		txt = pcAsk("MODE FM", "MODE");
 		CHECK((strcmp(txt, "MODE ok") == 0) && (simMode == RADIO_MODE_ANALOG) && simWide, "MODE FM: '%s'", txt);
 		txt = pcAwaitInfo(100);
@@ -4621,6 +4757,134 @@ int main(void)
 		CHECK(strcmp(txt, "TUNE no bad request") == 0, "TUNE with a squelch past 21: '%s'", txt);
 		txt = pcAsk("TUNE freq=-5 mode=FM", "TUNE");
 		CHECK((strcmp(txt, "TUNE no bad request") == 0) && (simTunes == 3), "TUNE below nothing: '%s', tunes %d", txt, simTunes);
+
+		// TUNE with a shift and tones (link version 9): a repeater named in an APRS packet
+		simChannel.txTone = 1000;
+		simChannel.rxTone = 670;
+		txt = pcAsk("TUNE freq=145310000 mode=FM tx=144710000 txtone=1072 rxtone=1072", "TUNE");
+		CHECK((strcmp(txt, "TUNE ok") == 0) && (simChannel.rxFreq == 14531000U) && (simChannel.txFreq == 14471000U) && (simChannel.txTone == 1072) && (simChannel.rxTone == 1072) && simWide,
+				"TUNE to a repeater: '%s', rx %lu tx %lu tones %u/%u", txt, (unsigned long) simChannel.rxFreq, (unsigned long) simChannel.txFreq, simChannel.txTone, simChannel.rxTone);
+		txt = pcAsk("TUNE freq=442440000 mode=FMN tx=447440000 txtone=D023I rxtone=0", "TUNE");
+		CHECK((strcmp(txt, "TUNE ok") == 0) && (simChannel.txFreq == 44744000U) && (simChannel.txTone == (CSS_TYPE_DCS | CSS_TYPE_DCS_INVERTED | 0x023)) && (simChannel.rxTone == CODEPLUG_CSS_TONE_NONE),
+				"TUNE with DCS and no tone to open on: '%s', tx %lu tones %04x/%04x", txt, (unsigned long) simChannel.txFreq, simChannel.txTone, simChannel.rxTone);
+		txt = pcAsk("TUNE freq=146520000 mode=FM", "TUNE");
+		CHECK((strcmp(txt, "TUNE ok") == 0) && (simChannel.txFreq == 14652000U) && (simChannel.rxTone == CODEPLUG_CSS_TONE_NONE) && (simChannel.txTone == (CSS_TYPE_DCS | CSS_TYPE_DCS_INVERTED | 0x023)),
+				"TUNE without tx or tones: simplex, the VFO's tones kept: '%s', tx %lu", txt, (unsigned long) simChannel.txFreq);
+		txt = pcAsk("TUNE freq=145310000 mode=FM txtone=1071", "TUNE");
+		CHECK(strcmp(txt, "TUNE no bad request") == 0, "TUNE with a tone the radio does not have: '%s'", txt);
+		txt = pcAsk("TUNE freq=145310000 mode=FM txtone=D028", "TUNE");
+		CHECK(strcmp(txt, "TUNE no bad request") == 0, "TUNE with a DCS code that is not octal: '%s'", txt);
+		txt = pcAsk("TUNE freq=145310000 mode=FM rxtone=107.2", "TUNE");
+		CHECK(strcmp(txt, "TUNE no bad request") == 0, "TUNE with a tone in hertz: '%s'", txt);
+		txt = pcAsk("TUNE freq=145310000 mode=FM tx=300000000", "TUNE");
+		CHECK((strcmp(txt, "TUNE no out of band") == 0) && (simChannel.rxFreq == 14652000U), "TUNE with a transmit frequency out of band: '%s'", txt);
+		txt = pcAsk("TUNE freq=146520000 mode=FM tx=", "TUNE");
+		CHECK((strcmp(txt, "TUNE no bad request") == 0) && (simTunes == 6), "TUNE with an empty tx: '%s', tunes %d", txt, simTunes);
+		txt = pcAsk("TUNE freq=449545000 mode=FMN sq=21 tx=444545000 txtone=D023I rxtone=D023I", "TUNE"); // the longest request there is: 73 bytes
+		CHECK((strcmp(txt, "TUNE ok") == 0) && (simChannel.rxTone == (CSS_TYPE_DCS | CSS_TYPE_DCS_INVERTED | 0x023)), "the longest TUNE: '%s', rx tone %04x", txt, simChannel.rxTone);
+		// A DMR repeater: its colour code and time slot ride along; without them the VFO's stay
+		simColour = 1;
+		simSlot = 1;
+		txt = pcAsk("TUNE freq=447500000 mode=DMR tx=442500000 cc=7 ts=2", "TUNE");
+		CHECK((strcmp(txt, "TUNE ok") == 0) && (simMode == RADIO_MODE_DIGITAL) && (simChannel.txFreq == 44250000U) && (simColour == 7) && (simSlot == 2),
+				"TUNE to a DMR repeater: '%s', tx %lu cc %d ts %d", txt, (unsigned long) simChannel.txFreq, simColour, simSlot);
+		txt = pcAwaitInfo(100);
+		CHECK(strstr(txt, " mode=DMR ") && strstr(txt, " ts=2 ") && strstr(txt, " cc=7 "), "INFO after a DMR repeater gives its slot and colour code: '%s'", txt);
+		txt = pcAsk("TUNE freq=446500000 mode=DMR", "TUNE"); // back where the tests below expect the VFO
+		CHECK((strcmp(txt, "TUNE ok") == 0) && (simColour == 7) && (simSlot == 2), "TUNE back to DMR, colour code and slot kept: '%s', cc %d ts %d", txt, simColour, simSlot);
+		txt = pcAsk("TUNE freq=446500000 mode=DMR cc=16", "TUNE");
+		CHECK(strcmp(txt, "TUNE no bad request") == 0, "TUNE with colour code 16: '%s'", txt);
+		txt = pcAsk("TUNE freq=446500000 mode=DMR ts=3", "TUNE");
+		CHECK(strcmp(txt, "TUNE no bad request") == 0, "TUNE with time slot 3: '%s'", txt);
+
+		// CC: the colour code of the DMR VFO, which INFO then says
+		txt = pcAsk("CC cc=3", "CC");
+		CHECK((strcmp(txt, "CC ok") == 0) && (simColour == 3), "CC cc=3: '%s'", txt);
+		txt = pcAwaitInfo(100);
+		CHECK(strstr(txt, " cc=3 ") != NULL, "INFO after CC: '%s'", txt);
+		txt = pcAsk("CC cc=16", "CC");
+		CHECK(strcmp(txt, "CC no bad request") == 0, "CC cc=16: '%s'", txt);
+		txt = pcAsk("CC", "CC");
+		CHECK(strcmp(txt, "CC no bad request") == 0, "CC without a number: '%s'", txt);
+		txt = pcAsk("CC cc=1", "CC");
+		CHECK((strcmp(txt, "CC ok") == 0) && (simColour == 1), "CC cc=1: '%s'", txt);
+		simSlot = 1;
+		pcAwaitInfo(100);
+
+		// SSID: this station's SSID, written to the APRS config (made when there
+		// is none), which INFO then says; the path stays the one sent without
+		txt = pcAsk("SSID ssid=7", "SSID");
+		CHECK((strcmp(txt, "SSID ok") == 0) && (simAprsConfigCount == 1) && (simAprsConfig.senderSSID == 7) && (simAprsWrites == 1), "SSID ssid=7: '%s'", txt);
+		txt = pcAwaitInfo(100);
+		CHECK(strstr(txt, " ssid=7 path=WIDE1-1,WIDE2-1 ") != NULL, "INFO after SSID: '%s'", txt);
+		txt = pcAsk("SSID ssid=7", "SSID");
+		CHECK((strcmp(txt, "SSID ok") == 0) && (simAprsWrites == 1), "SSID as it is already, not written again: '%s'", txt);
+		pcAwaitInfo(100);
+		txt = pcAsk("SSID ssid=16", "SSID");
+		CHECK(strcmp(txt, "SSID no bad request") == 0, "SSID ssid=16: '%s'", txt);
+		txt = pcAsk("SSID", "SSID");
+		CHECK(strcmp(txt, "SSID no bad request") == 0, "SSID without a number: '%s'", txt);
+		simMenuOpen = true;
+		txt = pcAsk("SSID ssid=9", "SSID");
+		CHECK((strcmp(txt, "SSID no menu open") == 0) && (simAprsConfig.senderSSID == 7), "SSID with a menu open: '%s'", txt);
+		simMenuOpen = false;
+		simAprsConfigCount = 0; // as the tests below expect
+		simAprsWrites = 0;
+
+		// The New key: a zone, a channel, the TG lists for a DMR one
+		txt = pcAsk("NEWZONE name=Mesa Rptrs", "NEWZONE");
+		CHECK((strcmp(txt, "NEWZONE ok") == 0) && (simNewZones == 1) && (strcmp(simNewZoneName, "Mesa Rptrs") == 0), "NEWZONE: '%s'", txt);
+		pcAwaitInfo(100);
+		txt = pcAsk("NEWZONE name=Local", "NEWZONE");
+		CHECK((strcmp(txt, "NEWZONE no name exists") == 0) && (simNewZones == 1), "NEWZONE with a zone's name: '%s'", txt);
+		txt = pcAsk("NEWZONE name=Seventeen chars!!", "NEWZONE");
+		CHECK(strcmp(txt, "NEWZONE no bad request") == 0, "NEWZONE with a name too long: '%s'", txt);
+		txt = pcAsk("NEWZONE", "NEWZONE");
+		CHECK(strcmp(txt, "NEWZONE no bad request") == 0, "NEWZONE without a name: '%s'", txt);
+		txt = pcAsk("NEWCH zone=1 rx=446150000 tx=441150000 mode=FMN rxtone=1000 txtone=D023I name=TB tx=1 mode=DMR", "NEWCH");
+		CHECK((strcmp(txt, "NEWCH ok") == 0) && (simNewChannels == 1) && (strcmp(simNewChannel.name, "TB tx=1 mode=DMR") == 0) &&
+				(simNewChannel.zone == 1) && (simNewChannel.rxHz == 446150000) && (simNewChannel.txHz == 441150000) && (simNewChannel.mode == KISS_MODE_FMN) &&
+				(simNewChannel.rxTone == 1000) && (simNewChannel.txTone == (0x023 | CSS_TYPE_DCS | CSS_TYPE_DCS_INVERTED)),
+				"NEWCH on FMN, fields in the name not read: '%s' %s %d %d", txt, simNewChannel.name, simNewChannel.txHz, simNewChannel.mode);
+		pcAwaitInfo(100);
+		txt = pcAsk("NEWCH zone=3 rx=146520000 mode=FM name=Calling", "NEWCH");
+		CHECK((strcmp(txt, "NEWCH ok") == 0) && (simNewChannels == 2) && (simNewChannel.txHz == 146520000) &&
+				(simNewChannel.rxTone == CODEPLUG_CSS_TONE_NONE) && (simNewChannel.txTone == CODEPLUG_CSS_TONE_NONE), "NEWCH simplex into All Channels: '%s'", txt);
+		pcAwaitInfo(100);
+		txt = pcAsk("NEWCH zone=0 rx=447500000 tx=442500000 mode=DMR cc=7 ts=2 tg=3100 list=5 name=KM7KK DMR", "NEWCH");
+		CHECK((strcmp(txt, "NEWCH ok") == 0) && (simNewChannels == 3) && (simNewChannel.mode == KISS_MODE_DMR) && (simNewChannel.cc == 7) &&
+				(simNewChannel.slot == 2) && (simNewChannel.tg == 3100) && (simNewChannel.tgList == 5), "NEWCH on DMR: '%s'", txt);
+		pcAwaitInfo(100);
+		txt = pcAsk("NEWCH zone=0 rx=447500000 mode=DMR list=3 name=No list", "NEWCH");
+		CHECK(strcmp(txt, "NEWCH no no such TG list") == 0, "NEWCH with a TG list there is none of: '%s'", txt);
+		txt = pcAsk("NEWCH zone=9 rx=146520000 mode=FM name=Lost", "NEWCH");
+		CHECK(strcmp(txt, "NEWCH no no such zone") == 0, "NEWCH into a zone there is none of: '%s'", txt);
+		txt = pcAsk("NEWCH zone=0 rx=50000000 mode=FM name=Six", "NEWCH");
+		CHECK(strcmp(txt, "NEWCH no out of band") == 0, "NEWCH out of band: '%s'", txt);
+		txt = pcAsk("NEWCH zone=0 rx=146520000 mode=AM name=Air", "NEWCH");
+		CHECK(strcmp(txt, "NEWCH no bad request") == 0, "NEWCH in a mode there is none of: '%s'", txt);
+		txt = pcAsk("EDITCH ch=3 rx=147180000 tx=147780000 mode=FMN rxtone=0 txtone=D023 name=W7MOT ch=9", "EDITCH");
+		CHECK((strcmp(txt, "EDITCH ok") == 0) && (simEditChannels == 1) && (simEditNumber == 3) && (strcmp(simEditChannel.name, "W7MOT ch=9") == 0) &&
+				(simEditChannel.mode == KISS_MODE_FMN) && (simEditChannel.rxTone == CODEPLUG_CSS_TONE_NONE) && (simEditChannel.txTone == (0x023 | CSS_TYPE_DCS)) &&
+				(simNewChannels == 3), "EDITCH on FMN, ch= in the name not read: '%s' %d %s", txt, simEditNumber, simEditChannel.name);
+		txt = pcAsk("EDITCH ch=4 rx=447500000 tx=442500000 mode=DMR cc=3 ts=1 tg=31 list=5 name=BM Phoenix", "EDITCH");
+		CHECK((strcmp(txt, "EDITCH ok") == 0) && (simEditChannels == 2) && (simEditNumber == 4) && (simEditChannel.cc == 3) &&
+				(simEditChannel.slot == 1) && (simEditChannel.tg == 31) && (simEditChannel.tgList == 5), "EDITCH on DMR: '%s'", txt);
+		txt = pcAsk("EDITCH ch=5 rx=146520000 mode=FM name=Gone", "EDITCH");
+		CHECK(strcmp(txt, "EDITCH no no such channel") == 0, "EDITCH of a channel not in use: '%s'", txt);
+		txt = pcAsk("EDITCH rx=146520000 mode=FM name=Which", "EDITCH");
+		CHECK(strcmp(txt, "EDITCH no bad request") == 0, "EDITCH without ch=: '%s'", txt);
+
+		simMenuOpen = true;
+		txt = pcAsk("NEWCH zone=0 rx=146520000 mode=FM name=Menu", "NEWCH");
+		CHECK((strcmp(txt, "NEWCH no menu open") == 0) && (simNewChannels == 3), "NEWCH with a menu open: '%s'", txt);
+		simMenuOpen = false;
+		pcSay("TGLISTS");
+		{
+			int n = pcCollect("TGLISTS done", 1000);
+			CHECK((n == 3) && (strcmp(pcLines[0], "TGLIST n=2 name=BM Arizona") == 0) && (strcmp(pcLines[1], "TGLIST n=5 name=Local TGs") == 0) &&
+					(strcmp(pcLines[2], "TGLISTS done n=2") == 0), "TGLISTS: %d lines, '%s'", n, pcLines[0]);
+		}
 
 		// MODE and SQUELCH on the VFO
 		txt = pcAsk("MODE FM", "MODE");
@@ -5174,7 +5438,7 @@ int main(void)
 		pcForget();
 		pcSay("HELLO v=1");
 		txt = pcAwaitInfo(100);
-		CHECK(strstr(txt, " v=8 ") != NULL, "INFO does not say link version 8: '%s'", txt);
+		CHECK(strstr(txt, " v=10 ") != NULL, "INFO does not say link version 10: '%s'", txt);
 		simMode = RADIO_MODE_ANALOG;
 		simChannelBusy = false;
 

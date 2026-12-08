@@ -3,7 +3,8 @@
  *
  * The USB link's view of the rest of the radio: its zones and channels, where
  * it is, its location, changing channel for the PC, the mode, power and
- * squelch of the channel it is on, and a channel's scan skip. Modelled on the zone list (menuZoneList.c)
+ * squelch of the channel it is on, a channel's scan skip, and new zones and
+ * channels written to the codeplug. Modelled on the zone list (menuZoneList.c)
  * and the keys of the channel and VFO screens (uiChannelMode.c, uiVFOMode.c).
  * Not under the PC test, which has a stand-in codeplug instead: see
  * aprsKissRadio.h.
@@ -42,6 +43,7 @@
 #include "user_interface/menuSystem.h"
 #include "user_interface/uiGlobals.h"
 #include "user_interface/uiUtilities.h"
+#include <string.h>
 
 int kissRadioZoneCount(void)
 {
@@ -109,6 +111,21 @@ int kissRadioChannelAt(int zone, int *cursor, kissRadioChannel_t *ch)
 	ch->aprs = (data.aprsConfigIndex != 0);
 	ch->rxOnly = (codeplugChannelGetFlag(&data, CHANNEL_FLAG_RX_ONLY) != 0);
 	ch->skip = (codeplugChannelGetFlag(&data, (CODEPLUG_ZONE_IS_ALLCHANNELS(z) ? CHANNEL_FLAG_ALL_SKIP : CHANNEL_FLAG_ZONE_SKIP)) != 0); // the flag the scan of this zone reads
+	ch->rxTone = data.rxTone;
+	ch->txTone = data.txTone;
+	ch->cc = data.txColor;
+	ch->slot = ((codeplugChannelGetFlag(&data, CHANNEL_FLAG_TIMESLOT_TWO) != 0) ? 2 : 1);
+	ch->tgList = data.rxGroupList;
+	ch->tg = 0;
+	if (data.contact != 0)
+	{
+		struct_codeplugContact_t contact;
+
+		if (codeplugContactGetDataForIndex(data.contact, &contact))
+		{
+			ch->tg = contact.tgNumber;
+		}
+	}
 	return number;
 }
 
@@ -174,6 +191,13 @@ int kissRadioSquelch(void)
 int kissRadioSlot(void)
 {
 	return ((trxGetMode() == RADIO_MODE_DIGITAL) ? (trxGetDMRTimeSlot() + 1) : 0);
+}
+
+// What the radio is using, which a colour code found on a DMR signal may have
+// changed from the channel's (HR-C6000.c, when the CC filter is off).
+int kissRadioColourCode(void)
+{
+	return ((trxGetMode() == RADIO_MODE_DIGITAL) ? (int) trxGetDMRColourCode() : -1);
 }
 
 // As uiChannelMode.c writes it on the zone's line.
@@ -277,6 +301,32 @@ static void kissRadioStopAnyScan(void)
 	}
 }
 
+// The radio's zone read again from the codeplug, as the channel screen will
+// hold it (sorted by distance when that option is on, which moves a channel's
+// place in it), with channel as its last-used channel: after a change of zone,
+// or a channel added to the zone the radio is on.
+static void kissRadioReadZoneOn(int channel)
+{
+	int position = 0;
+
+	uiChannelInitializeCurrentZone();
+	if (CODEPLUG_ZONE_IS_ALLCHANNELS(currentZone))
+	{
+		codeplugSetLastUsedChannelInZone(currentZone.NOT_IN_CODEPLUGDATA_indexNumber, (int16_t) channel);
+		return;
+	}
+
+	for (int i = 0; i < currentZone.NOT_IN_CODEPLUGDATA_numChannelsInZone; i++)
+	{
+		if (currentZone.channels[i] == channel)
+		{
+			position = i;
+			break;
+		}
+	}
+	codeplugSetLastUsedChannelInZone(currentZone.NOT_IN_CODEPLUGDATA_indexNumber, (int16_t) position);
+}
+
 const char *kissRadioSelect(int zone, int channel)
 {
 	struct_codeplugZone_t z;
@@ -336,26 +386,7 @@ const char *kissRadioSelect(int zone, int channel)
 		settingsSet(nonVolatileSettings.currentIndexInTRxGroupList[SETTINGS_CHANNEL_MODE], 0);
 	}
 
-	// The zone as the channel screen will hold it: sorted by distance when that
-	// option is on, which moves the channel's position in it.
-	uiChannelInitializeCurrentZone();
-	if (CODEPLUG_ZONE_IS_ALLCHANNELS(currentZone))
-	{
-		codeplugSetLastUsedChannelInZone(currentZone.NOT_IN_CODEPLUGDATA_indexNumber, (int16_t) channel);
-	}
-	else
-	{
-		position = 0;
-		for (int i = 0; i < currentZone.NOT_IN_CODEPLUGDATA_numChannelsInZone; i++)
-		{
-			if (currentZone.channels[i] == channel)
-			{
-				position = i;
-				break;
-			}
-		}
-		codeplugSetLastUsedChannelInZone(currentZone.NOT_IN_CODEPLUGDATA_indexNumber, (int16_t) position);
-	}
+	kissRadioReadZoneOn(channel);
 
 	// The channel screen reloads the channel when it starts (rxFreq 0 says so),
 	// and it starts at once: the radio is on the new channel when this returns.
@@ -662,6 +693,23 @@ const char *kissRadioSetSquelch(int squelch)
 	return NULL;
 }
 
+// The time slot set as star sets it, held over the contact's own until the
+// channel changes.
+static void kissRadioHoldSlot(Channel_t which, int slot)
+{
+	if ((slot - 1) != trxGetDMRTimeSlot())
+	{
+		trxSetDMRTimeSlot((slot - 1), true);
+		tsSetManualOverride(which, (int8_t) slot);
+		if ((nonVolatileSettings.overrideTG == 0) && ((currentContactData.reserve1 & CODEPLUG_CONTACT_FLAG_NO_TS_OVERRIDE) == 0x00))
+		{
+			tsSetContactHasBeenOverriden(which, true);
+		}
+		disableAudioAmp(AUDIO_AMP_MODE_RF);
+		lastHeardClearLastID();
+	}
+}
+
 // Star on a DMR channel or VFO, which goes from one time slot to the other
 // (uiChannelMode.c, uiVFOMode.c): this goes to the one asked for, and holds
 // it as star does, until the channel changes or star is held down.
@@ -691,18 +739,7 @@ const char *kissRadioSetSlot(int slot)
 		kissRadioShow(root);
 	}
 
-	if ((slot - 1) != trxGetDMRTimeSlot())
-	{
-		trxSetDMRTimeSlot((slot - 1), true);
-		tsSetManualOverride(which, (int8_t) slot);
-		if ((nonVolatileSettings.overrideTG == 0) && ((currentContactData.reserve1 & CODEPLUG_CONTACT_FLAG_NO_TS_OVERRIDE) == 0x00))
-		{
-			tsSetContactHasBeenOverriden(which, true);
-		}
-		disableAudioAmp(AUDIO_AMP_MODE_RF);
-		lastHeardClearLastID();
-	}
-
+	kissRadioHoldSlot(which, slot);
 	announceItem(PROMPT_SEQUENCE_TS, PROMPT_THRESHOLD_3);
 	uiDataGlobal.displayQSOState = QSO_DISPLAY_DEFAULT_SCREEN;
 	if (root == UI_VFO_MODE)
@@ -716,19 +753,16 @@ const char *kissRadioSetSlot(int slot)
 	return NULL;
 }
 
-// A frequency typed in by hand, as on the VFO screen's keypad, with the mode
-// and the squelch that go with it. The radio receives and transmits on it:
-// the PC shows one frequency, and a shift left in the VFO from an earlier
-// repeater would put the transmitter somewhere the PC does not show. The
-// VFO's tone, colour code and talk group stay as they are.
-const char *kissRadioTune(int hz, int mode, int squelch)
+// The colour code as the channel's details set it (menuChannelDetails.c), and
+// as the GD77S's CC key does on the channel screen (uiChannelMode.c): in the
+// copy the radio works from, which a change of channel reads afresh. A colour
+// code held from a signal is let go, as after a frequency typed in.
+const char *kissRadioSetColourCode(int cc)
 {
-	const char *why = kissRadioChangeRefused(false);
-	struct_codeplugChannel_t *vfo;
-	uint32_t frequency = (uint32_t)(hz / 10); // as the codeplug counts it
+	const char *why = kissRadioChangeRefused(true);
+	int root = menuSystemGetRootMenuNumber();
 
-	if ((hz <= 0) || (mode < KISS_MODE_FM) || (mode > KISS_MODE_DMR) ||
-			((squelch != 0) && ((squelch < CODEPLUG_MIN_VARIABLE_SQUELCH) || (squelch > CODEPLUG_MAX_VARIABLE_SQUELCH))))
+	if ((cc < 0) || (cc > 15))
 	{
 		return "bad request";
 	}
@@ -738,7 +772,102 @@ const char *kissRadioTune(int hz, int mode, int squelch)
 		return why;
 	}
 
-	if (trxGetBandFromFrequency(frequency) == FREQUENCY_OUT_OF_BAND)
+	if (trxGetMode() != RADIO_MODE_DIGITAL)
+	{
+		return "FM";
+	}
+
+	if (menuSystemGetCurrentMenuNumber() != root)
+	{
+		kissRadioShow(root);
+	}
+
+	currentChannelData->txColor = (uint8_t) cc;
+	trxSetDMRColourCode(currentChannelData->txColor);
+	HRC6000ClearColorCodeSynchronisation();
+	lastHeardClearLastID();
+	if (root == UI_VFO_MODE)
+	{
+		settingsSetVFODirty();
+	}
+
+	announceItem(PROMPT_SEQUENCE_CC, PROMPT_THRESHOLD_3);
+	uiDataGlobal.displayQSOState = QSO_DISPLAY_DEFAULT_SCREEN;
+	if (root == UI_VFO_MODE)
+	{
+		uiVFOModeUpdateScreen(0);
+	}
+	else
+	{
+		uiChannelModeUpdateScreen(0);
+	}
+	return NULL;
+}
+
+// Whether the radio has a tone: none, one of its CTCSS tones, or one of its
+// DCS codes (inverted or not). KISS_TONE_KEEP is not a tone.
+static bool kissRadioHasTone(int tone)
+{
+	if (tone == CODEPLUG_CSS_TONE_NONE)
+	{
+		return true;
+	}
+
+	if ((tone > 0) && ((tone & CSS_TYPE_DCS_MASK) == 0))
+	{
+		for (int i = 0; i < TRX_NUM_CTCSS; i++)
+		{
+			if (TRX_CTCSSTones[i] == tone)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	if ((tone > 0) && (tone & CSS_TYPE_DCS))
+	{
+		for (int i = 0; i < TRX_NUM_DCS; i++)
+		{
+			if (TRX_DCSCodes[i] == (tone & ~CSS_TYPE_DCS_MASK))
+			{
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+// A frequency typed in by hand, as on the VFO screen's keypad, with the mode
+// and the squelch that go with it. The radio receives and transmits on it
+// unless the PC gives a frequency to transmit on (txHz): without one, a shift
+// left in the VFO from an earlier repeater would put the transmitter somewhere
+// the PC does not show. The tones are set when the PC gives them (a repeater
+// named in an APRS packet); otherwise the VFO's stay. So do its colour code
+// and time slot unless the PC gives them (a DMR repeater), and its talk group.
+const char *kissRadioTune(int hz, int mode, int squelch, int txHz, int txTone, int rxTone, int cc, int slot)
+{
+	const char *why = kissRadioChangeRefused(false);
+	Channel_t which;
+	struct_codeplugChannel_t *vfo;
+	uint32_t frequency = (uint32_t)(hz / 10); // as the codeplug counts it
+	uint32_t txFrequency = ((txHz != 0) ? (uint32_t)(txHz / 10) : frequency);
+
+	if ((hz <= 0) || (txHz < 0) || (mode < KISS_MODE_FM) || (mode > KISS_MODE_DMR) ||
+			((squelch != 0) && ((squelch < CODEPLUG_MIN_VARIABLE_SQUELCH) || (squelch > CODEPLUG_MAX_VARIABLE_SQUELCH))) ||
+			((txTone != KISS_TONE_KEEP) && (kissRadioHasTone(txTone) == false)) ||
+			((rxTone != KISS_TONE_KEEP) && (kissRadioHasTone(rxTone) == false)) ||
+			(cc < -1) || (cc > 15) || (slot < 0) || (slot > 2))
+	{
+		return "bad request";
+	}
+
+	if (why != NULL)
+	{
+		return why;
+	}
+
+	if ((trxGetBandFromFrequency(frequency) == FREQUENCY_OUT_OF_BAND) || (trxGetBandFromFrequency(txFrequency) == FREQUENCY_OUT_OF_BAND))
 	{
 		return "out of band";
 	}
@@ -751,21 +880,57 @@ const char *kissRadioTune(int hz, int mode, int squelch)
 	// The VFO in use once a scan has ended: a dual watch goes from one to the
 	// other, and stays on the one it is on when it is stopped.
 	kissRadioStopAnyScan();
+	which = (Channel_t)(CHANNEL_VFO_A + nonVolatileSettings.currentVFONumber);
 	vfo = &settingsVFOChannel[nonVolatileSettings.currentVFONumber];
 
 	vfo->rxFreq = frequency;
-	vfo->txFreq = frequency;
+	vfo->txFreq = txFrequency;
+	if (txTone != KISS_TONE_KEEP)
+	{
+		vfo->txTone = (uint16_t) txTone;
+	}
+	if (rxTone != KISS_TONE_KEEP)
+	{
+		vfo->rxTone = (uint16_t) rxTone;
+	}
 	kissRadioPutMode(vfo, mode);
 	if ((squelch != 0) && (mode != KISS_MODE_DMR))
 	{
 		vfo->sql = (uint8_t) squelch;
+	}
+	if ((cc >= 0) && (mode == KISS_MODE_DMR))
+	{
+		vfo->txColor = (uint8_t) cc;
+	}
+	if ((slot != 0) && (mode == KISS_MODE_DMR))
+	{
+		codeplugChannelSetFlag(vfo, CHANNEL_FLAG_TIMESLOT_TWO, ((slot == 2) ? 1 : 0));
 	}
 
 	// The VFO screen sets the radio from the VFO when it starts, and marks the
 	// VFO to be saved with the settings, as after a frequency typed on it.
 	menuSystemPopAllAndDisplaySpecificRootMenu(UI_VFO_MODE, true);
 	HRC6000ClearColorCodeSynchronisation(); // as after a frequency typed on the keypad: a colour code held from the last frequency is let go
+
+	// A colour code still held from the last frequency kept the screen from
+	// setting the VFO's; and the time slot the VFO's contact gives, or one
+	// held from before, would win over the VFO's own: both set as asked.
+	if (mode == KISS_MODE_DMR)
+	{
+		if (cc >= 0)
+		{
+			trxSetDMRColourCode(vfo->txColor);
+		}
+		if (slot != 0)
+		{
+			kissRadioHoldSlot(which, slot);
+		}
+	}
 	uiDataGlobal.displayQSOState = QSO_DISPLAY_DEFAULT_SCREEN;
+	if ((mode == KISS_MODE_DMR) && ((cc >= 0) || (slot != 0)))
+	{
+		uiVFOModeUpdateScreen(0);
+	}
 	return NULL;
 }
 
@@ -815,5 +980,458 @@ const char *kissRadioSetSkip(int channel, bool skip)
 	}
 
 	uiChannelModeScanSkipChanged(channel, skip);
+	return NULL;
+}
+
+const char *kissRadioSetSsid(int ssid)
+{
+	codeplugAPRS_Config_t config;
+	char name[] = "APRS1";
+	int index = currentChannelData->aprsConfigIndex;
+
+	if ((ssid < 0) || (ssid > 15))
+	{
+		return "bad request";
+	}
+
+	if (trxTransmissionEnabled || (aprsTxProgress != APRS_TX_IDLE))
+	{
+		return "transmitting";
+	}
+
+	if (kissRadioScreenCanBeLeft(menuSystemGetCurrentMenuNumber()) == false)
+	{
+		return "menu open"; // its APRS settings may be open, and would write their copy back
+	}
+
+	// The configuration aprsGetSender() reads: the channel's, else the first.
+	if ((index == 0) || (codeplugAPRSGetDataForIndex(index, &config) == false))
+	{
+		index = 1;
+		if ((codeplugAPRSConfigGetCount() == 0) || (codeplugAPRSGetDataForIndex(1, &config) == false))
+		{
+			// None yet: the one the radio's menu would make, which sends what
+			// the radio sends without one (WIDE1-1,WIDE2-1), with this SSID.
+			memset(&config, 0, sizeof(config));
+			codeplugUtilConvertStringToBuf(name, config.name, 8);
+			memcpy(config.paths[0].name, "WIDE1", 5);
+			config.paths[0].SSID = 1;
+			memcpy(config.paths[1].name, "WIDE2", 5);
+			config.paths[1].SSID = 1;
+			config.iconTable = 0;
+			config.iconIndex = (uint8_t) ('[' - '!');
+			config.senderSSID = 0xFF; // written below, whatever the SSID
+		}
+	}
+
+	if (config.senderSSID != (uint8_t) ssid)
+	{
+		config.senderSSID = (uint8_t) ssid;
+		if (codeplugAPRSSetDataForIndex(index, &config) == false)
+		{
+			return "write failed";
+		}
+		aprsBeaconingResetTimers(); // the beacon re-reads its channel's config, in case it is this one
+	}
+
+	return NULL;
+}
+
+// ---------------------------------------------------------------------------
+// The PC's New key: a zone or a channel added to the codeplug, as Radio Setup's
+// New zone and New channel add them (menuChannelZone.c, TA8BMO).
+// ---------------------------------------------------------------------------
+
+// A codeplug write for the PC: not while the radio transmits, nor from under a
+// screen holding work of its own, as for SKIP.
+static const char *kissRadioWriteRefused(void)
+{
+	if (trxTransmissionEnabled || (aprsTxProgress != APRS_TX_IDLE))
+	{
+		return "transmitting";
+	}
+
+	if (kissRadioScreenCanBeLeft(menuSystemGetCurrentMenuNumber()) == false)
+	{
+		return "menu open";
+	}
+
+	return NULL;
+}
+
+// A name the radio can show: 1 to 16 of the characters of its font.
+static bool kissRadioNameIsGood(const char *name)
+{
+	size_t n = strlen(name);
+
+	if ((n == 0) || (n > 16))
+	{
+		return false;
+	}
+
+	for (size_t i = 0; i < n; i++)
+	{
+		if ((name[i] < ' ') || (name[i] > '~'))
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+// After a write, a screen that only shows something (the zone list among them,
+// which counts the zones when it opens) gives way to the channel or VFO
+// screen, as Radio Setup goes back to it after a change.
+static void kissRadioBackToRoot(void)
+{
+	int root = menuSystemGetRootMenuNumber();
+
+	if (menuSystemGetCurrentMenuNumber() != root)
+	{
+		kissRadioShow(root);
+	}
+}
+
+bool kissRadioTgListName(int n, char *name)
+{
+	struct_codeplugRxGroup_t group;
+
+	if ((n < 1) || (n > KISS_RADIO_TG_LISTS) || (codeplugRxGroupGetDataForIndex(n, &group) == false))
+	{
+		return false;
+	}
+	codeplugUtilConvertBufToString(group.name, name, 16);
+	return true;
+}
+
+const char *kissRadioNewZone(const char *name)
+{
+	char existing[KISS_RADIO_NAME_SIZE];
+	int realZones = (codeplugZonesGetCount() - 1); // the last is All Channels
+	const char *why = kissRadioWriteRefused();
+
+	if (kissRadioNameIsGood(name) == false)
+	{
+		return "bad request";
+	}
+
+	if (why != NULL)
+	{
+		return why;
+	}
+
+	for (int n = 0; n < realZones; n++)
+	{
+		if (kissRadioZoneName(n, existing) && (strcmp(existing, name) == 0))
+		{
+			return "name exists";
+		}
+	}
+
+	// It goes after the last zone, so the others keep their numbers; All
+	// Channels moves up one, and the radio with it when it is on it.
+	if (codeplugZoneCreate(name) < 0)
+	{
+		return "no room";
+	}
+
+	uiChannelInitializeCurrentZone();
+	kissRadioBackToRoot();
+	return NULL;
+}
+
+// The contact a new DMR channel transmits to: one already in the codeplug for
+// that talk group, or one made for it, named "TG 3100" as the radio's own
+// contact details would offer. 0 when there is no room for one, -1 when the
+// write failed.
+static int kissRadioContactFor(int tg)
+{
+	struct_codeplugContact_t contact;
+	int index;
+	char name[KISS_RADIO_NAME_SIZE];
+
+	if (codeplugContactIndexByTGorPC((uint32_t) tg, CONTACT_CALLTYPE_TG, &contact, 0) >= 0)
+	{
+		return contact.NOT_IN_CODEPLUGDATA_indexNumber;
+	}
+
+	// codeplugContactGetFreeIndex() looks before the start of its table when
+	// the codeplug has no contacts at all.
+	index = (((codeplugContactsGetCount(0) + codeplugContactsGetCount(1) + codeplugContactsGetCount(2)) == 0) ? 1 : codeplugContactGetFreeIndex());
+	if (index <= 0)
+	{
+		return 0;
+	}
+
+	memset(&contact, 0xFF, sizeof(contact));
+	snprintf(name, sizeof(name), "TG %d", tg);
+	codeplugUtilConvertStringToBuf(name, contact.name, 16);
+	contact.tgNumber = (uint32_t) tg;
+	contact.callType = CONTACT_CALLTYPE_TG;
+	contact.callRxTone = 0;
+	contact.ringStyle = 0;
+	contact.reserve1 = 0xFF; // no time slot of its own: the channel's
+	return ((codeplugContactSaveDataForIndex(index, &contact) != 0) ? index : -1);
+}
+
+// What NEWCH and EDITCH both refuse, in the order they refuse it: a channel
+// that cannot be, then the radio's state, then a frequency it cannot use.
+static const char *kissRadioChannelRefused(const kissRadioNewChannel_t *ch)
+{
+	bool dmr = (ch->mode == KISS_MODE_DMR);
+	const char *why = kissRadioWriteRefused();
+
+	if ((kissRadioNameIsGood(ch->name) == false) || (ch->rxHz <= 0) || (ch->txHz <= 0) ||
+			(ch->mode < KISS_MODE_FM) || (ch->mode > KISS_MODE_DMR) ||
+			((dmr == false) && ((kissRadioHasTone(ch->rxTone) == false) || (kissRadioHasTone(ch->txTone) == false))) ||
+			(dmr && ((ch->cc < 0) || (ch->cc > 15) || (ch->slot < 1) || (ch->slot > 2) ||
+					(ch->tg < 0) || (ch->tg > 16777215) || (ch->tgList < 0) || (ch->tgList > KISS_RADIO_TG_LISTS))))
+	{
+		return "bad request";
+	}
+
+	if (why != NULL)
+	{
+		return why;
+	}
+
+	if (kissRadioTyping())
+	{
+		return "typing"; // the channel screen may be read again under the digits
+	}
+
+	if ((trxGetBandFromFrequency((uint32_t)(ch->rxHz / 10)) == FREQUENCY_OUT_OF_BAND) || (trxGetBandFromFrequency((uint32_t)(ch->txHz / 10)) == FREQUENCY_OUT_OF_BAND))
+	{
+		return "out of band";
+	}
+
+	return NULL;
+}
+
+// Everything is checked before anything is written, so a refusal leaves the
+// codeplug as it was. Then, as menuChannelZone.c does: the contact if one is
+// needed, the channel, its in-use bit, the zone.
+const char *kissRadioNewChannel(const kissRadioNewChannel_t *ch)
+{
+	struct_codeplugZone_t zone;
+	struct_codeplugRxGroup_t group;
+	struct_codeplugChannel_t data;
+	bool dmr = (ch->mode == KISS_MODE_DMR);
+	uint32_t rx = (uint32_t)(ch->rxHz / 10); // as the codeplug counts it
+	uint32_t tx = (uint32_t)(ch->txHz / 10);
+	bool intoZone;
+	bool onAll;
+	int contact = 0;
+	int index;
+	const char *why = kissRadioChannelRefused(ch);
+
+	if (why != NULL)
+	{
+		return why;
+	}
+
+	if ((ch->zone < 0) || (ch->zone >= codeplugZonesGetCount()) || (codeplugZoneGetDataForNumber(ch->zone, &zone) == false))
+	{
+		return "no such zone";
+	}
+
+	intoZone = (CODEPLUG_ZONE_IS_ALLCHANNELS(zone) == false);
+	if (intoZone && ((zone.NOT_IN_CODEPLUGDATA_indexNumber < 0) || (zone.NOT_IN_CODEPLUGDATA_numChannelsInZone >= codeplugChannelsPerZone)))
+	{
+		return "zone full";
+	}
+
+	if (dmr && (ch->tgList != 0) && (codeplugRxGroupGetDataForIndex(ch->tgList, &group) == false))
+	{
+		return "no such TG list";
+	}
+
+	for (index = CODEPLUG_CHANNELS_MIN; index <= CODEPLUG_CHANNELS_MAX; index++)
+	{
+		if (codeplugAllChannelsIndexIsInUse(index) == false)
+		{
+			break;
+		}
+	}
+
+	if (index > CODEPLUG_CHANNELS_MAX)
+	{
+		return "no room";
+	}
+
+	if (dmr && (ch->tg != 0))
+	{
+		contact = kissRadioContactFor(ch->tg);
+		if (contact == 0)
+		{
+			return "contacts full";
+		}
+		if (contact < 0)
+		{
+			return "write failed";
+		}
+	}
+
+	// Master power, master squelch, no time-out, no APRS: as a new channel on
+	// the radio itself.
+	memset(&data, 0, sizeof(data));
+	codeplugUtilConvertStringToBuf((char *) ch->name, data.name, 16);
+	data.rxFreq = rx;
+	data.txFreq = tx;
+	data.NOT_IN_CODEPLUG_CALCULATED_DISTANCE_X10 = -1;
+	if (dmr)
+	{
+		data.chMode = RADIO_MODE_DIGITAL;
+		data.rxTone = CODEPLUG_CSS_TONE_NONE;
+		data.txTone = CODEPLUG_CSS_TONE_NONE;
+		data.txColor = (uint8_t) ch->cc;
+		data.contact = (uint16_t) contact;
+		data.rxGroupList = (uint8_t) ch->tgList;
+		codeplugChannelSetFlag(&data, CHANNEL_FLAG_TIMESLOT_TWO, ((ch->slot == 2) ? 1 : 0));
+	}
+	else
+	{
+		data.chMode = RADIO_MODE_ANALOG;
+		data.rxTone = (uint16_t) ch->rxTone;
+		data.txTone = (uint16_t) ch->txTone;
+		data.txColor = 1;
+		data.flag4 = ((ch->mode == KISS_MODE_FM) ? CODEPLUG_CHANNEL_FLAG4_BW_25K : 0);
+	}
+
+	if (codeplugChannelSaveDataForIndex(index, &data) == false)
+	{
+		return "write failed";
+	}
+	codeplugAllChannelsIndexSetUsed(index);
+
+	if (intoZone && (codeplugZoneAddChannelToZoneAndSave(index, &zone) == false))
+	{
+		return "write failed"; // the channel is in All Channels, not in the zone
+	}
+
+	// The radio's own copy of the zone it is on, when the channel went into
+	// it (every channel goes into All Channels): read again, so that the knob
+	// reaches the new channel and the VFO's New channel adds to the zone as it
+	// is now. A scan under way counts its channels again and goes on; without
+	// one the channel screen starts again on the channel it was on.
+	onAll = (nonVolatileSettings.currentZone == (codeplugZonesGetCount() - 1));
+	if (onAll || (intoZone && (ch->zone == nonVolatileSettings.currentZone)))
+	{
+		kissRadioReadZoneOn(uiDataGlobal.currentSelectedChannelNumber);
+		if (menuSystemGetRootMenuNumber() == UI_CHANNEL_MODE)
+		{
+			if (uiDataGlobal.Scan.active)
+			{
+				uiChannelModeScanSkipChanged(index, false);
+			}
+			else
+			{
+				channelScreenChannelData.rxFreq = 0x00;
+				kissRadioShow(UI_CHANNEL_MODE);
+				return NULL;
+			}
+		}
+	}
+
+	kissRadioBackToRoot();
+	return NULL;
+}
+
+// The channel is read, changed in what the New key's window sets, and written
+// back, as its details screen does (menuChannelDetails.c): power, squelch,
+// APRS, the skip flags and the rest stay. On FM the colour code, contact and
+// TG list are left as they were, for a channel turned back to DMR.
+const char *kissRadioEditChannel(int channel, const kissRadioNewChannel_t *ch)
+{
+	struct_codeplugRxGroup_t group;
+	struct_codeplugChannel_t data;
+	bool dmr = (ch->mode == KISS_MODE_DMR);
+	const char *why = kissRadioChannelRefused(ch);
+
+	if (why != NULL)
+	{
+		return why;
+	}
+
+	if ((channel < CODEPLUG_CHANNELS_MIN) || (channel > CODEPLUG_CHANNELS_MAX) || (codeplugAllChannelsIndexIsInUse(channel) == false))
+	{
+		return "no such channel";
+	}
+
+	if (dmr && (ch->tgList != 0) && (codeplugRxGroupGetDataForIndex(ch->tgList, &group) == false))
+	{
+		return "no such TG list";
+	}
+
+	codeplugChannelGetDataForIndex(channel, &data);
+
+	if (dmr)
+	{
+		struct_codeplugContact_t contact;
+		bool same = false;
+
+		// The contact it has is kept when it is for that number already (a
+		// private call among them): a new one only for another talk group.
+		if ((ch->tg != 0) && (data.contact != 0) && codeplugContactGetDataForIndex(data.contact, &contact))
+		{
+			same = (contact.tgNumber == (uint32_t) ch->tg);
+		}
+
+		if (same == false)
+		{
+			int index = ((ch->tg != 0) ? kissRadioContactFor(ch->tg) : 0);
+
+			if ((ch->tg != 0) && (index == 0))
+			{
+				return "contacts full";
+			}
+			if (index < 0)
+			{
+				return "write failed";
+			}
+			data.contact = (uint16_t) index;
+		}
+
+		data.chMode = RADIO_MODE_DIGITAL;
+		data.rxTone = CODEPLUG_CSS_TONE_NONE;
+		data.txTone = CODEPLUG_CSS_TONE_NONE;
+		data.txColor = (uint8_t) ch->cc;
+		data.rxGroupList = (uint8_t) ch->tgList;
+		codeplugChannelSetFlag(&data, CHANNEL_FLAG_TIMESLOT_TWO, ((ch->slot == 2) ? 1 : 0));
+	}
+	else
+	{
+		data.chMode = RADIO_MODE_ANALOG;
+		data.rxTone = (uint16_t) ch->rxTone;
+		data.txTone = (uint16_t) ch->txTone;
+		data.flag4 = (uint8_t)((ch->mode == KISS_MODE_FM) ? (data.flag4 | CODEPLUG_CHANNEL_FLAG4_BW_25K) : (data.flag4 & ~CODEPLUG_CHANNEL_FLAG4_BW_25K));
+	}
+
+	codeplugUtilConvertStringToBuf((char *) ch->name, data.name, 16);
+	data.rxFreq = (uint32_t)(ch->rxHz / 10);
+	data.txFreq = (uint32_t)(ch->txHz / 10);
+
+	if (codeplugChannelSaveDataForIndex(channel, &data) == false)
+	{
+		return "write failed";
+	}
+
+	// The radio on that very channel: its screen reads it again, as after its
+	// own details screen, so that it receives and transmits as now written.
+	// A scan under way reads each channel as it comes to it.
+	if ((menuSystemGetRootMenuNumber() == UI_CHANNEL_MODE) && (channel == uiDataGlobal.currentSelectedChannelNumber) &&
+			(uiDataGlobal.Scan.active == false))
+	{
+		channelScreenChannelData.rxFreq = 0x00;
+		kissRadioShow(UI_CHANNEL_MODE);
+		return NULL;
+	}
+
+	if ((menuSystemGetRootMenuNumber() == UI_CHANNEL_MODE) && (channel == uiDataGlobal.currentSelectedChannelNumber))
+	{
+		channelScreenChannelData = data; // its quick menu writes this copy back: it is to hold what was written
+	}
+
+	kissRadioBackToRoot();
 	return NULL;
 }

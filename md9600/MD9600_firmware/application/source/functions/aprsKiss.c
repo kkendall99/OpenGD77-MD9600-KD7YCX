@@ -112,7 +112,7 @@
 #define KISS_QUEUE_SIZE         512U  // frames from the PC waiting to go on the air
 #define KISS_FRAME_MAX          254   // the longest frame either way: the decoder's limit without the checksum
 #define KISS_TOO_LONG           255   // a queued frame's length when it was longer than that; its bytes are not kept
-#define KISS_CTL_SIZE           48    // a companion message from the PC
+#define KISS_CTL_SIZE           112   // a companion message from the PC: the longest, an EDITCH on DMR with every field and a name of 16, is 102
 
 #define KISS_RX_STALE_MS        1000U  // a frame left unfinished this long is thrown away
 #define KISS_HELLO_LIFE_MS      35000U // a HELLO session ends this long after the last HELLO
@@ -154,7 +154,8 @@ typedef enum
 {
 	LIST_NONE = 0,
 	LIST_ZONES,
-	LIST_CHANNELS
+	LIST_CHANNELS,
+	LIST_TGLISTS
 } kissList_t;
 
 typedef enum
@@ -214,10 +215,11 @@ static char              kissInfoName[KISS_RADIO_NAME_SIZE];
 static bool              kissInfoWide;               // 25kHz: FM on the radio's screen, not FMN
 static uint8_t           kissInfoSquelch;            // 1 to 21 as the radio counts it; 0 on DMR
 static uint8_t           kissInfoSlot;               // the DMR time slot, 1 or 2; 0 on FM
+static int8_t            kissInfoColour;             // the DMR colour code, 0 to 15; -1 on FM
 static int16_t           kissInfoShown;              // the channel's number as the radio's screen gives it; 0 in the VFO
 static uint8_t           kissScanSeen;               // the scan as the last look for a new INFO found it
 static const char       *kissAnswer;                 // "ok" or a refusal, waiting to go to the companion,
-static const char       *kissAnswerTo;               // and the request it answers: SELECT, SCAN, MODE, POWER, SQUELCH, SLOT, TUNE, SKIP, AUDIO or PTT
+static const char       *kissAnswerTo;               // and the request it answers: SELECT, SCAN, MODE, POWER, SQUELCH, SLOT, TUNE, SKIP, NEWZONE, NEWCH, EDITCH, AUDIO or PTT
 static const char       *kissPttEnded;               // why the radio ended a transmission of the PC's by itself, to be told
 static bool               kissPttDonePending;         // kissPttDone is to be told
 static pcTxReport_t       kissPttDone;                // what became of the PC's last transmission
@@ -608,6 +610,7 @@ static void kissInfoSnapshot(void)
 	kissInfoWide = kissRadioWide();
 	kissInfoSquelch = (uint8_t) kissRadioSquelch();
 	kissInfoSlot = (uint8_t) kissRadioSlot();
+	kissInfoColour = (int8_t) kissRadioColourCode();
 	kissInfoShown = (int16_t) kissRadioChannelShown();
 	kissRadioWhere(&kissInfoZone, &kissInfoChannel, kissInfoName);
 	kissInfoPending = true;
@@ -650,11 +653,100 @@ static bool kissField(const char *text, const char *key, int *value)
 	return true;
 }
 
+// A tone after " key=", as the codeplug's channels hold it once read: "0" none
+// (CODEPLUG_CSS_TONE_NONE), a CTCSS tone in tenths of a hertz ("1072"), or a
+// DCS code as D and its three octal figures ("D023"), with I after them when
+// inverted ("D023I"). *tone is left as it is when the key is not there. False
+// when it is there and cannot be read; whether the radio has that tone is
+// kissRadioTune()'s to say.
+static bool kissToneField(const char *text, const char *key, int *tone)
+{
+	const char *p = kissFieldText(text, key);
+	int code = 0;
+
+	if (p == NULL)
+	{
+		return true;
+	}
+
+	if (*p == 'D')
+	{
+		for (int i = 1; i <= 3; i++)
+		{
+			if ((p[i] < '0') || (p[i] > '7'))
+			{
+				return false;
+			}
+			code = (code << 4) | (p[i] - '0'); // as the codeplug writes it: 023 is 0x023
+		}
+		p += 4;
+		code |= CSS_TYPE_DCS;
+		if (*p == 'I')
+		{
+			code |= CSS_TYPE_DCS_INVERTED;
+			p++;
+		}
+		if ((*p != 0) && (*p != ' '))
+		{
+			return false;
+		}
+		*tone = code;
+		return true;
+	}
+
+	if ((kissField(text, key, &code) == false) || (code < 0) || (code > 3000))
+	{
+		return false;
+	}
+	*tone = ((code == 0) ? CODEPLUG_CSS_TONE_NONE : code);
+	return true;
+}
+
+// A tone as kissToneField() reads it: "0", "1072", "D023", "D023I".
+static void kissToneText(uint16_t tone, char *text)
+{
+	if ((tone == CODEPLUG_CSS_TONE_NONE) || (tone == 0))
+	{
+		strcpy(text, "0");
+	}
+	else if (tone & CSS_TYPE_DCS)
+	{
+		snprintf(text, 8, "D%03X%s", (unsigned) (tone & 0x0FFF), ((tone & CSS_TYPE_DCS_INVERTED) ? "I" : ""));
+	}
+	else
+	{
+		snprintf(text, 8, "%u", (unsigned) tone);
+	}
+}
+
 static bool kissIsWord(const char *text, const char *word)
 {
 	size_t n = strlen(word);
 
 	return ((strncmp(text, word, n) == 0) && ((text[n] == 0) || (text[n] == ' ')));
+}
+
+// The name a NEWZONE, NEWCH or EDITCH ends with: all that follows " name=", spaces
+// included, 1 to 16 characters. The message is cut where the name begins, so
+// that nothing in the name can be read as another field. False without one.
+static bool kissTakeName(char *text, char *name)
+{
+	char *p = strstr(text, " name=");
+	size_t n;
+
+	if (p == NULL)
+	{
+		return false;
+	}
+
+	n = strlen(p + 6);
+	if ((n == 0) || (n >= KISS_RADIO_NAME_SIZE))
+	{
+		return false;
+	}
+	memcpy(name, p + 6, n + 1);
+	*p = 0;
+	return true;
 }
 
 // FM, FMN or DMR, as the radio's own screen says them: one of KISS_MODE_, or
@@ -776,6 +868,68 @@ static void kissHandleCompanionMessage(uint32_t now)
 		kissListCursor = 0;
 		kissListCount = 0;
 	}
+	else if (kissIsWord(text, "TGLISTS"))
+	{
+		kissListWhat = LIST_TGLISTS;
+		kissListCursor = 0;
+		kissListCount = 0;
+	}
+	else if (kissIsWord(text, "NEWZONE"))
+	{
+		char name[KISS_RADIO_NAME_SIZE];
+
+		// The New key's zone: NEWZONE name=Mesa. Written to the codeplug; INFO
+		// follows, for All Channels has moved up one.
+		kissAnswerTo = "NEWZONE";
+		if (kissTakeName(text, name) == false)
+		{
+			kissAnswer = "bad request";
+		}
+		else
+		{
+			kissAnswerWith(kissRadioNewZone(name));
+		}
+	}
+	else if (kissIsWord(text, "NEWCH") || kissIsWord(text, "EDITCH"))
+	{
+		kissRadioNewChannel_t ch;
+		bool edit = (text[0] == 'E');
+		int number = 0;
+		bool good;
+
+		// The New key's channel: NEWCH zone=3 rx=446150000 tx=441150000
+		// mode=FMN rxtone=1000 txtone=1000 name=T-Bird, or on DMR cc= ts= tg=
+		// list= in place of the tones. Written to the codeplug. A double click
+		// on a channel: EDITCH ch=43 and the same fields less the zone, the
+		// channel written again.
+		memset(&ch, 0, sizeof(ch));
+		ch.rxTone = CODEPLUG_CSS_TONE_NONE;
+		ch.txTone = CODEPLUG_CSS_TONE_NONE;
+		ch.cc = 1;
+		ch.slot = 1;
+		kissAnswerTo = (edit ? "EDITCH" : "NEWCH");
+		good = kissTakeName(text, ch.name); // first: what follows name= is the name's, whatever it holds
+		ch.mode = kissModeOf(kissFieldText(text, "mode"));
+		if ((good == false) || (ch.mode < 0) || (kissField(text, "rx", &ch.rxHz) == false) ||
+				(edit ? (kissField(text, "ch", &number) == false) : (kissField(text, "zone", &ch.zone) == false)) ||
+				((kissFieldText(text, "tx") != NULL) && (kissField(text, "tx", &ch.txHz) == false)) ||
+				(kissToneField(text, "rxtone", &ch.rxTone) == false) || (kissToneField(text, "txtone", &ch.txTone) == false) ||
+				((kissFieldText(text, "cc") != NULL) && (kissField(text, "cc", &ch.cc) == false)) ||
+				((kissFieldText(text, "ts") != NULL) && (kissField(text, "ts", &ch.slot) == false)) ||
+				((kissFieldText(text, "tg") != NULL) && (kissField(text, "tg", &ch.tg) == false)) ||
+				((kissFieldText(text, "list") != NULL) && (kissField(text, "list", &ch.tgList) == false)))
+		{
+			kissAnswer = "bad request";
+		}
+		else
+		{
+			if (ch.txHz == 0)
+			{
+				ch.txHz = ch.rxHz; // simplex
+			}
+			kissAnswerWith(edit ? kissRadioEditChannel(number, &ch) : kissRadioNewChannel(&ch));
+		}
+	}
 	else if (kissIsWord(text, "SELECT"))
 	{
 		int zone;
@@ -865,15 +1019,54 @@ static void kissHandleCompanionMessage(uint32_t now)
 			kissAnswerWith(kissRadioSetSlot(slot));
 		}
 	}
+	else if (kissIsWord(text, "CC"))
+	{
+		int cc;
+
+		// The DMR colour code: CC cc=1. INFO follows, and says it.
+		kissAnswerTo = "CC";
+		if (kissField(text, "cc", &cc) == false)
+		{
+			kissAnswer = "bad request";
+		}
+		else
+		{
+			kissAnswerWith(kissRadioSetColourCode(cc));
+		}
+	}
+	else if (kissIsWord(text, "SSID"))
+	{
+		int ssid;
+
+		// This station's SSID: SSID ssid=7, written to the codeplug's APRS
+		// configuration in use. INFO follows, and says it.
+		kissAnswerTo = "SSID";
+		if (kissField(text, "ssid", &ssid) == false)
+		{
+			kissAnswer = "bad request";
+		}
+		else
+		{
+			kissAnswerWith(kissRadioSetSsid(ssid));
+		}
+	}
 	else if (kissIsWord(text, "TUNE"))
 	{
 		int hz;
 		int squelch = 0; // not said: as the VFO has it
+		int txHz = 0;    // not said: on the frequency it receives on
+		int txTone = KISS_TONE_KEEP, rxTone = KISS_TONE_KEEP;
+		int cc = -1;     // not said: the VFO's colour code
+		int slot = 0;    // not said: the VFO's time slot
 		int mode = kissModeOf(kissFieldText(text, "mode"));
 
 		kissAnswerTo = "TUNE";
 		if ((kissField(text, "freq", &hz) == false) || (mode < 0) ||
-				((kissFieldText(text, "sq") != NULL) && (kissField(text, "sq", &squelch) == false)))
+				((kissFieldText(text, "sq") != NULL) && (kissField(text, "sq", &squelch) == false)) ||
+				((kissFieldText(text, "tx") != NULL) && (kissField(text, "tx", &txHz) == false)) ||
+				(kissToneField(text, "txtone", &txTone) == false) || (kissToneField(text, "rxtone", &rxTone) == false) ||
+				((kissFieldText(text, "cc") != NULL) && (kissField(text, "cc", &cc) == false)) ||
+				((kissFieldText(text, "ts") != NULL) && (kissField(text, "ts", &slot) == false)))
 		{
 			kissAnswer = "bad request";
 		}
@@ -883,7 +1076,7 @@ static void kissHandleCompanionMessage(uint32_t now)
 		}
 		else
 		{
-			kissAnswerWith(kissRadioTune(hz, mode, squelch));
+			kissAnswerWith(kissRadioTune(hz, mode, squelch, txHz, txTone, rxTone, cc, slot));
 		}
 	}
 	else if (kissIsWord(text, "SKIP"))
@@ -1225,14 +1418,13 @@ static int kissFrame(uint8_t *out, uint8_t cmd, const uint8_t *data, int len)
 // arithmetic: no double is needed for this.
 static int kissDegrees(char *text, int size, uint32_t fixed)
 {
+	// As latLongFixed32ToDouble() reads it: whole degrees above bit 23, and
+	// below them the fraction in hundred-thousandths of a degree.
 	uint32_t degrees = ((fixed & 0x7FFFFFFFU) >> 23);
-	uint32_t millionths = (uint32_t)((((uint64_t)(fixed & 0x7FFFFFU) * 1000000U) + 0x400000U) >> 23);
+	uint32_t part = (fixed & 0x7FFFFFU);
 
-	if (millionths >= 1000000U) // the fraction rounded up to a whole degree
-	{
-		degrees++;
-		millionths -= 1000000U;
-	}
+	degrees += (part / 100000U);
+	uint32_t millionths = ((part % 100000U) * 10U);
 	return snprintf(text, size, "%s%lu.%06lu", ((fixed & 0x80000000U) ? "-" : ""), (unsigned long) degrees, (unsigned long) millionths);
 }
 
@@ -1263,6 +1455,12 @@ static int kissInfoText(char *text, int size)
 	if ((kissInfoShown > 0) && (n < (size - 12)))
 	{
 		n += snprintf(&text[n], (size_t)(size - n), " num=%d", (int) kissInfoShown);
+	}
+
+	// The colour code, on DMR: 0 to 15.
+	if ((kissInfoColour >= 0) && (n < (size - 8)))
+	{
+		n += snprintf(&text[n], (size_t)(size - n), " cc=%d", (int) kissInfoColour);
 	}
 
 	// The squelch, on FM: 1 to 21 as the radio counts it, 0% to 100%.
@@ -1310,6 +1508,22 @@ static void kissListText(char *text, int size, int *cursor, bool *ended)
 		}
 		snprintf(text, size, "ZONES done n=%d", kissListCount);
 	}
+	else if (kissListWhat == LIST_TGLISTS)
+	{
+		char name[KISS_RADIO_NAME_SIZE];
+
+		// The cursor is the last list number looked at; the next with a list follows.
+		while (*cursor < KISS_RADIO_TG_LISTS)
+		{
+			(*cursor)++;
+			if (kissRadioTgListName(*cursor, name))
+			{
+				snprintf(text, size, "TGLIST n=%d name=%s", *cursor, name);
+				return;
+			}
+		}
+		snprintf(text, size, "TGLISTS done n=%d", kissListCount);
+	}
 	else
 	{
 		kissRadioChannel_t ch;
@@ -1317,9 +1531,25 @@ static void kissListText(char *text, int size, int *cursor, bool *ended)
 
 		if (number != 0)
 		{
-			snprintf(text, size, "CHANNEL zone=%d n=%d ch=%d rx=%lu tx=%lu mode=%s aprs=%d rxonly=%d skip=%d name=%s",
+			char rxTone[8];
+			char txTone[8];
+			char details[48];
+
+			// What the window that edits it needs (link version 10): the
+			// tones, as TUNE and EDITCH take them, or the DMR settings.
+			if (ch.fm)
+			{
+				kissToneText(ch.rxTone, rxTone);
+				kissToneText(ch.txTone, txTone);
+				snprintf(details, sizeof(details), "rxtone=%s txtone=%s", rxTone, txTone);
+			}
+			else
+			{
+				snprintf(details, sizeof(details), "cc=%u ts=%u tg=%lu list=%u", ch.cc, ch.slot, (unsigned long) ch.tg, ch.tgList);
+			}
+			snprintf(text, size, "CHANNEL zone=%d n=%d ch=%d rx=%lu tx=%lu mode=%s aprs=%d rxonly=%d skip=%d %s name=%s",
 					kissListZone, (kissListCount + 1), number, (unsigned long)(ch.rxFreq * 10U), (unsigned long)(ch.txFreq * 10U),
-					((ch.fm == false) ? "DMR" : (ch.wide ? "FM bw=25" : "FM bw=12.5")), (ch.aprs ? 1 : 0), (ch.rxOnly ? 1 : 0), (ch.skip ? 1 : 0), ch.name);
+					((ch.fm == false) ? "DMR" : (ch.wide ? "FM bw=25" : "FM bw=12.5")), (ch.aprs ? 1 : 0), (ch.rxOnly ? 1 : 0), (ch.skip ? 1 : 0), details, ch.name);
 			return;
 		}
 		snprintf(text, size, "CHANNELS done zone=%d n=%d", kissListZone, kissListCount);
@@ -1662,7 +1892,7 @@ void aprsKissTick(void)
 			kissRadioWhere(&zone, &channel, name);
 			if ((currentChannelData->rxFreq != kissInfoFreq) || (trxGetMode() != kissInfoMode) || (currentChannelData->aprsConfigIndex != kissInfoConfig) ||
 					(kissRadioWide() != kissInfoWide) || (kissRadioSquelch() != kissInfoSquelch) ||
-					(kissRadioSlot() != kissInfoSlot) || (kissRadioChannelShown() != kissInfoShown) ||
+					(kissRadioSlot() != kissInfoSlot) || (kissRadioColourCode() != kissInfoColour) || (kissRadioChannelShown() != kissInfoShown) ||
 					(zone != kissInfoZone) || (channel != kissInfoChannel) || (strcmp(name, kissInfoName) != 0))
 			{
 				kissInfoSnapshot();

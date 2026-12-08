@@ -49,8 +49,15 @@
 // it is on (au). 7: also PTT (the radio keyed for the PC's sound, which the PC
 // sends as frames of their own, pcTx.c), and PTT end when the radio ended such
 // a transmission by itself. 8: also SKIP (a channel's Scan-skip, written to the
-// codeplug), and CHANNEL says whether the channel is skipped (skip).
-#define APRS_KISS_LINK_VERSION 8
+// codeplug), and CHANNEL says whether the channel is skipped (skip). 9: TUNE
+// also takes the frequency to transmit on (tx) and the tones to send and to
+// open on (txtone, rxtone), so that a repeater a station names in its APRS
+// packets is set up whole, and on DMR its colour code and time slot (cc, ts);
+// CC sets the colour code, and INFO says it on DMR (cc); SSID sets the
+// sender's SSID in the APRS configuration the radio sends with now. 10:
+// NEWZONE and NEWCH add a zone or a channel to the codeplug, and TGLISTS lists
+// the TG lists a new DMR channel may use.
+#define APRS_KISS_LINK_VERSION 10
 
 // Interrupt context, from CDC_Receive_FS(), for every USB packet that is not for
 // the hotspot and does not continue a CPS request. Returns true when the packet

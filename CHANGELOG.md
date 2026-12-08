@@ -2,6 +2,26 @@
 
 Each version says what it is built on, so that a version number alone identifies the whole lineage.
 
+## v1.5 (December 2026)
+
+Built on OpenGD77 release 20240908, with features from TA8BMO Special Edition v1.2.
+
+Flashed on one MD-9600, hardware revision V5 (8 December 2026), and used with the OpenGD77 Companion 1.13 before release. Every new request from the Companion passes the PC test, which runs the radio's own code. Images for V1, V2 and V4 are built from the same source and not yet flashed by anyone.
+
+**Fixed**
+
+- **The radio's own location was sent to the Companion wrongly** since v1.2: anyone with a location set in the radio saw themselves in the wrong place on the Companion's map and got wrong distances (a station in north Phoenix showed near Maricopa, about 70 km away). The fraction of a degree was read in the wrong units. The beacon the radio sends on the air was never affected
+
+**Added**, all for the [OpenGD77 Companion](https://github.com/kkendall99/OpenGD77-Companion) 1.13 or later (USB link version 10):
+
+- **New zones and new channels from the computer.** The Companion's New key adds a zone, or a channel (FM, FM narrow or DMR, with its frequency, offset and tones, or its colour code, time slot, talk group and TG list) to the radio's codeplug, as Radio Setup's New zone and New channel do on the radio. A talk group that has no contact yet gets one made
+- **Edit a channel from the computer.** A double click on a channel in the Companion changes its name, mode, frequencies, offset, tones, colour code, time slot, talk group and TG list. Power, squelch, APRS and the skip settings stay as they were. The radio, if it is on that channel, picks up the change at once
+- **Tune to a repeater in one go.** A frequency set from the Companion can now carry the transmit frequency (the shift) and the CTCSS or DCS tones, or on DMR the colour code and time slot. The Companion uses it for the repeaters stations name in their APRS packets
+- **The DMR colour code** can be set from the Companion, on the channel or VFO the radio is on, and the radio tells the program which one is in use
+- **This station's SSID** (the -7 after the callsign) can be set from the Companion. It is written to the radio's APRS settings, so the radio's own beacon and messages use it too
+
+These all write to the radio's codeplug, the same memory the CPS writes. Before changing channels, keep a copy of your codeplug: read it from the radio with the CPS and save it.
+
 ## v1.4 (December 2026)
 
 Built on OpenGD77 release 20240908, with features from TA8BMO Special Edition v1.2.

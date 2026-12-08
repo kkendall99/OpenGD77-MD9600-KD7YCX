@@ -47,6 +47,12 @@ typedef struct
 	bool     aprs;    // the channel has an APRS configuration
 	bool     rxOnly;
 	bool     skip;    // left out of the scan of the zone it was listed for: the codeplug's All skip in All Channels, Zone skip in any other
+	uint16_t rxTone;  // FM: as the codeplug holds them, CODEPLUG_CSS_TONE_NONE for none
+	uint16_t txTone;
+	uint8_t  cc;      // DMR: the colour code
+	uint8_t  slot;    // 1 or 2
+	uint32_t tg;      // the talk group (or private call) of its contact, 0 for none
+	uint8_t  tgList;  // its TG list, 0 for none
 } kissRadioChannel_t;
 
 // How many zones the radio has, the virtual All Channels zone included: it is
@@ -113,6 +119,10 @@ int kissRadioSquelch(void);
 // TS2. 0 on FM, which has none.
 int kissRadioSlot(void);
 
+// The DMR colour code of what the radio is on, 0 to 15, as its channel
+// details give it; -1 on FM, which has none.
+int kissRadioColourCode(void);
+
 // The channel's number as the radio's own screen gives it ("Ch:" after the
 // zone's name): its place in the zone, from 1, or in All Channels its number
 // in the codeplug. 0 in the VFO.
@@ -143,10 +153,22 @@ const char *kissRadioSetSquelch(int squelch);
 // otherwise refused as the requests above.
 const char *kissRadioSetSlot(int slot);
 
+// The colour code, 0 to 15, of the DMR channel or VFO the radio is on: in the
+// copy of the channel the radio works from, until the channel changes, or in
+// the VFO. "FM" on FM; otherwise refused as the requests above.
+const char *kissRadioSetColourCode(int cc);
+
 // Tunes the VFO the radio last used to a frequency in Hz, to receive and to
 // transmit on, in a mode (KISS_MODE_) and with a squelch (0: as the VFO has
-// it), and shows the VFO screen. The rest of the VFO stays as it is.
-const char *kissRadioTune(int hz, int mode, int squelch);
+// it), and shows the VFO screen. txHz, when not 0, is the frequency to
+// transmit on (a repeater's input). txTone and rxTone are the tones to send
+// and to open on, as the codeplug's channels hold them once read
+// (CODEPLUG_CSS_TONE_NONE, a CTCSS tone in tenths of a hertz, or a DCS code
+// with its CSS_TYPE_ flags); KISS_TONE_KEEP leaves the VFO's. The rest of the
+// VFO stays as it is. On DMR, cc is the colour code (0 to 15) and slot the
+// time slot (1 or 2); -1 and 0 leave the VFO's.
+#define KISS_TONE_KEEP (-1)
+const char *kissRadioTune(int hz, int mode, int squelch, int txHz, int txTone, int rxTone, int cc, int slot);
 
 // The PC's Scan-skip box: channel number channel (as kissRadioChannelAt() gives
 // it) left out of the radio's scan, or put back. Unlike the requests above this
@@ -155,5 +177,57 @@ const char *kissRadioTune(int hz, int mode, int squelch);
 // next step. NULL when done; otherwise "transmitting", "menu open", "no such
 // channel" or "write failed".
 const char *kissRadioSetSkip(int channel, bool skip);
+
+// The PC's SSID setting: the sender's SSID, 0 to 15, written to the APRS
+// configuration the radio sends its messages with now (the channel's, else the
+// first in the codeplug), as the radio's own APRS settings write it. With no
+// configuration in the codeplug a first one is made, with the settings the
+// radio's menu gives a new one. NULL when done; otherwise "bad request",
+// "transmitting", "menu open" or "write failed".
+const char *kissRadioSetSsid(int ssid);
+
+// The PC's New key: a zone or a channel added to the codeplug, as Radio Setup's
+// New zone and New channel add them (menuChannelZone.c). Both write the
+// codeplug. NULL when done; otherwise why not, in a few words for the PC.
+
+// The name of TG list number n, 1 to KISS_RADIO_TG_LISTS, for the PC's choice
+// of a DMR channel's TG list. False when the codeplug has none at n.
+#define KISS_RADIO_TG_LISTS 76
+bool kissRadioTgListName(int n, char *name);
+
+// An empty zone named name (1 to 16 characters). "bad request", "transmitting",
+// "menu open", "name exists" (a zone has it already), "no room" (every zone
+// slot is taken, or the write failed).
+const char *kissRadioNewZone(const char *name);
+
+typedef struct
+{
+	char name[KISS_RADIO_NAME_SIZE];
+	int  zone;    // as kissRadioZoneCount() numbers them; All Channels, the last, for no zone of its own
+	int  rxHz;
+	int  txHz;
+	int  mode;    // KISS_MODE_
+	int  rxTone;  // FM: as kissRadioTune() takes them, CODEPLUG_CSS_TONE_NONE for none
+	int  txTone;
+	int  cc;      // DMR: the colour code, 0 to 15
+	int  slot;    // 1 or 2
+	int  tg;      // the talk group to transmit to, 0 for none: found among the contacts, or made one
+	int  tgList;  // the TG list, 1 to KISS_RADIO_TG_LISTS, 0 for none
+} kissRadioNewChannel_t;
+
+// A channel, in All Channels and in the zone asked for. Power, squelch and the
+// rest as the codeplug's neutral values: the radio's own settings. "bad
+// request", "transmitting", "menu open", "typing", "out of band", "no such
+// zone", "zone full", "no such TG list", "no room" (all 1024 channels are in
+// use), "contacts full" (a talk group with no contact, and no room for one),
+// "write failed".
+const char *kissRadioNewChannel(const kissRadioNewChannel_t *ch);
+
+// Channel number channel (1 to 1024) of the codeplug written again with what
+// ch says (its zone is not read: the channel stays in the zones it is in).
+// The rest of the channel (power, squelch, APRS, the skip flags and so on) is
+// kept. "no such channel" for one not in use; otherwise as kissRadioNewChannel(),
+// less "no such zone", "zone full" and "no room".
+const char *kissRadioEditChannel(int channel, const kissRadioNewChannel_t *ch);
 
 #endif // _OPENGD77_APRS_KISS_RADIO_H_
