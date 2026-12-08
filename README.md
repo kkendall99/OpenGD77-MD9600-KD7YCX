@@ -196,7 +196,7 @@ This build stands on two other projects. The full account is in [CREDITS.md](CRE
 
 - **OpenGD77**, conceived by Kai DG4KLU and developed by Roger VK3KYY with Daniel F1RMB, Alex DL4LEX, Colin G4EML and many others, is the firmware itself. [opengd77.com](https://www.opengd77.com)
 - **TA8BMO** wrote the APRS, 5-Tone, DTMF and Morse decoders, APRS message sending, the call log and the Radio Setup menus, and found the way to get received FM audio into the processor that started all of it. This project ports his work and would not exist without it. His edition for the handhelds: [github.com/TA8BMO/OpenGD77-TA8BMO](https://github.com/TA8BMO/OpenGD77-TA8BMO)
-- **KD7YCX** ported it to the MD-9600.
+
 
 Please bring problems with this build [here](https://github.com/kkendall99/OpenGD77-MD9600-KD7YCX/issues), not to the OpenGD77 developers or to TA8BMO. They did not make this port and cannot support it.
 
