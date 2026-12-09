@@ -1104,6 +1104,42 @@ bool kissRadioTgListName(int n, char *name)
 	return true;
 }
 
+// Member i (from 0) of TG list n: its talk group and its contact's name.
+bool kissRadioTgListMember(int n, int i, uint32_t *tg, char *name)
+{
+	struct_codeplugRxGroup_t group;
+	struct_codeplugContact_t contact;
+
+	if ((n < 1) || (n > KISS_RADIO_TG_LISTS) || (i < 0) || (codeplugRxGroupGetDataForIndex(n, &group) == false) ||
+			(i >= group.NOT_IN_CODEPLUG_numTGsInGroup) || (codeplugContactGetDataForIndex(group.contacts[i], &contact) == false))
+	{
+		return false;
+	}
+	*tg = contact.tgNumber;
+	codeplugUtilConvertBufToString(contact.name, name, 16);
+	return true;
+}
+
+// The DMR channels whose TG list is n: one pass over the channels in use.
+int kissRadioTgListUsers(int n)
+{
+	struct_codeplugChannel_t data;
+	int users = 0;
+
+	for (int index = CODEPLUG_CHANNELS_MIN; index <= CODEPLUG_CHANNELS_MAX; index++)
+	{
+		if (codeplugAllChannelsIndexIsInUse(index))
+		{
+			codeplugChannelGetDataForIndex(index, &data);
+			if ((data.chMode == RADIO_MODE_DIGITAL) && (data.rxGroupList == n))
+			{
+				users++;
+			}
+		}
+	}
+	return users;
+}
+
 const char *kissRadioNewZone(const char *name)
 {
 	char existing[KISS_RADIO_NAME_SIZE];
@@ -1140,11 +1176,11 @@ const char *kissRadioNewZone(const char *name)
 	return NULL;
 }
 
-// The contact a new DMR channel transmits to: one already in the codeplug for
-// that talk group, or one made for it, named "TG 3100" as the radio's own
-// contact details would offer. 0 when there is no room for one, -1 when the
-// write failed.
-static int kissRadioContactFor(int tg)
+// The contact for a talk group: one already in the codeplug for it, or one
+// made for it, named given (NULL: "TG 3100", as the radio's own contact
+// details would offer). 0 when there is no room for one, -1 when the write
+// failed.
+static int kissRadioContactNamed(int tg, const char *given)
 {
 	struct_codeplugContact_t contact;
 	int index;
@@ -1164,7 +1200,14 @@ static int kissRadioContactFor(int tg)
 	}
 
 	memset(&contact, 0xFF, sizeof(contact));
-	snprintf(name, sizeof(name), "TG %d", tg);
+	if (given != NULL)
+	{
+		snprintf(name, sizeof(name), "%s", given);
+	}
+	else
+	{
+		snprintf(name, sizeof(name), "TG %d", tg);
+	}
 	codeplugUtilConvertStringToBuf(name, contact.name, 16);
 	contact.tgNumber = (uint32_t) tg;
 	contact.callType = CONTACT_CALLTYPE_TG;
@@ -1172,6 +1215,155 @@ static int kissRadioContactFor(int tg)
 	contact.ringStyle = 0;
 	contact.reserve1 = 0xFF; // no time slot of its own: the channel's
 	return ((codeplugContactSaveDataForIndex(index, &contact) != 0) ? index : -1);
+}
+
+// The contact a new DMR channel transmits to.
+static int kissRadioContactFor(int tg)
+{
+	return kissRadioContactNamed(tg, NULL);
+}
+
+// The PC's name for a talk group: the group-call contact for it renamed (not
+// written when it has that name already), or made with that name.
+const char *kissRadioNameTalkGroup(int tg, const char *name)
+{
+	struct_codeplugContact_t contact;
+	char was[KISS_RADIO_NAME_SIZE];
+	int index;
+	const char *why;
+
+	if ((tg < 1) || (tg > 16777215) || (kissRadioNameIsGood(name) == false))
+	{
+		return "bad request";
+	}
+
+	why = kissRadioWriteRefused();
+	if (why != NULL)
+	{
+		return why;
+	}
+
+	if (codeplugContactIndexByTGorPC((uint32_t) tg, CONTACT_CALLTYPE_TG, &contact, 0) >= 0)
+	{
+		codeplugUtilConvertBufToString(contact.name, was, 16);
+		if (strcmp(was, name) == 0)
+		{
+			return NULL;
+		}
+		index = contact.NOT_IN_CODEPLUGDATA_indexNumber;
+		codeplugUtilConvertStringToBuf((char *) name, contact.name, 16);
+		if (codeplugContactSaveDataForIndex(index, &contact) == 0)
+		{
+			return "write failed";
+		}
+	}
+	else
+	{
+		index = kissRadioContactNamed(tg, name);
+		if (index == 0)
+		{
+			return "contacts full";
+		}
+		if (index < 0)
+		{
+			return "write failed";
+		}
+	}
+
+	// The radio showing that talk group: its name read again with the channel.
+	if ((currentContactData.callType == CONTACT_CALLTYPE_TG) && (currentContactData.tgNumber == (uint32_t) tg) &&
+			(menuSystemGetRootMenuNumber() == UI_CHANNEL_MODE) && (uiDataGlobal.Scan.active == false) && (kissRadioTyping() == false))
+	{
+		channelScreenChannelData.rxFreq = 0x00;
+		kissRadioShow(UI_CHANNEL_MODE);
+		return NULL;
+	}
+
+	kissRadioBackToRoot();
+	return NULL;
+}
+
+// The PC's talk groups for a channel: TG list n written with these talk
+// groups, in this order, and this name. Everything is checked before anything
+// is written; contacts are found or made first, the list written last, so a
+// refusal or a failed contact leaves the list as it was.
+const char *kissRadioSetTgList(int n, const uint32_t *tgs, int count, const char *name)
+{
+	struct_codeplugContact_t contact;
+	uint16_t contacts[KISS_RADIO_TG_LIST_SIZE];
+	int need = 0;
+	const char *why;
+
+	if ((n < 1) || (n > KISS_RADIO_TG_LISTS) || (count < 1) || (count > KISS_RADIO_TG_LIST_SIZE) || (kissRadioNameIsGood(name) == false))
+	{
+		return "bad request";
+	}
+	for (int i = 0; i < count; i++)
+	{
+		if ((tgs[i] < 1) || (tgs[i] > 16777215))
+		{
+			return "bad request";
+		}
+	}
+
+	why = kissRadioWriteRefused();
+	if (why != NULL)
+	{
+		return why;
+	}
+	if (kissRadioTyping())
+	{
+		return "typing"; // the channel screen may be read again under the digits
+	}
+
+	for (int i = 0; i < count; i++)
+	{
+		if (codeplugContactIndexByTGorPC(tgs[i], CONTACT_CALLTYPE_TG, &contact, 0) < 0)
+		{
+			need++;
+		}
+	}
+	if (need > (CODEPLUG_CONTACTS_MAX - (codeplugContactsGetCount(0) + codeplugContactsGetCount(1) + codeplugContactsGetCount(2))))
+	{
+		return "contacts full";
+	}
+
+	for (int i = 0; i < count; i++)
+	{
+		int index = kissRadioContactFor((int) tgs[i]);
+
+		if (index == 0)
+		{
+			return "contacts full";
+		}
+		if (index < 0)
+		{
+			return "write failed";
+		}
+		contacts[i] = (uint16_t) index;
+	}
+
+	if (codeplugRxGroupSaveDataForIndex(n, name, contacts, count) == false)
+	{
+		return "write failed";
+	}
+
+	// The radio's own copy of the list, when it holds this one: read again,
+	// now on the channel screen (not while it scans: each channel is read as
+	// the scan comes to it), at the next channel otherwise.
+	if (lastLoadedRxGroup == n)
+	{
+		lastLoadedRxGroup = -1;
+		if ((menuSystemGetRootMenuNumber() == UI_CHANNEL_MODE) && (uiDataGlobal.Scan.active == false))
+		{
+			channelScreenChannelData.rxFreq = 0x00;
+			kissRadioShow(UI_CHANNEL_MODE);
+			return NULL;
+		}
+	}
+
+	kissRadioBackToRoot();
+	return NULL;
 }
 
 // What NEWCH and EDITCH both refuse, in the order they refuse it: a channel

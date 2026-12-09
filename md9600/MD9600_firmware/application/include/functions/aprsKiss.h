@@ -56,8 +56,11 @@
 // CC sets the colour code, and INFO says it on DMR (cc); SSID sets the
 // sender's SSID in the APRS configuration the radio sends with now. 10:
 // NEWZONE and NEWCH add a zone or a channel to the codeplug, and TGLISTS lists
-// the TG lists a new DMR channel may use.
-#define APRS_KISS_LINK_VERSION 10
+// the TG lists a new DMR channel may use. 11: TGLISTS also sends each list's
+// talk groups (TGMEMBER) and how many channels use it (used), TGLISTSET
+// writes a list and TGNAME names a talk group (its contact), so that the PC
+// sets a channel's talk groups.
+#define APRS_KISS_LINK_VERSION 11
 
 // Interrupt context, from CDC_Receive_FS(), for every USB packet that is not for
 // the hotspot and does not continue a CPS request. Returns true when the packet

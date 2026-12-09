@@ -647,6 +647,25 @@ void uiChannelModeLoadChannelData(bool useChannelDataInMemory, bool loadVoicePro
 			}
 		}
 
+#if ! defined(PLATFORM_GD77S)
+		// KD7YCX: coming to a channel (another one, or this one read again after
+		// a change: a zone, Radio Setup, the PC), the talk group it starts on is
+		// its own contact when its TG list holds it, not the place in the list
+		// the last channel was left at: the channel's talk group is a setting of
+		// the channel. Left and Right still step through the list from there.
+		if (rxGroupValid && (wasLoadingZone || (previousSelectedChannelNumber != uiDataGlobal.currentSelectedChannelNumber)))
+		{
+			for (int i = 0; i < currentRxGroupData.NOT_IN_CODEPLUG_numTGsInGroup; i++)
+			{
+				if (currentRxGroupData.contacts[i] == currentChannelData->contact)
+				{
+					settingsSet(nonVolatileSettings.currentIndexInTRxGroupList[SETTINGS_CHANNEL_MODE], (int16_t) i);
+					break;
+				}
+			}
+		}
+#endif
+
 		// Current contact index is out of group list bounds, select first contact
 		if (rxGroupValid && (nonVolatileSettings.currentIndexInTRxGroupList[SETTINGS_CHANNEL_MODE] > (currentRxGroupData.NOT_IN_CODEPLUG_numTGsInGroup - 1)))
 		{

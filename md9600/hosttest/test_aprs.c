@@ -720,6 +720,47 @@ bool kissRadioTgListName(int n, char *name)
 	snprintf(name, KISS_RADIO_NAME_SIZE, "%s", ((n == 2) ? "BM Arizona" : "Local TGs"));
 	return true;
 }
+// List 2 has two talk groups, list 5 one; list 2 is used by two channels.
+bool kissRadioTgListMember(int n, int i, uint32_t *tg, char *name)
+{
+	static const uint32_t two[] = { 3104, 91 };
+	if ((n == 2) && (i >= 0) && (i < 2)) { *tg = two[i]; snprintf(name, KISS_RADIO_NAME_SIZE, "%s", ((i == 0) ? "Arizona" : "Worldwide")); return true; }
+	if ((n == 5) && (i == 0)) { *tg = 9; snprintf(name, KISS_RADIO_NAME_SIZE, "Local"); return true; }
+	return false;
+}
+int kissRadioTgListUsers(int n) { return ((n == 2) ? 2 : 0); }
+static int      simTgListN = 0;
+static uint32_t simTgListTgs[KISS_RADIO_TG_LIST_SIZE];
+static int      simTgListCount = 0;
+static char     simTgListName[KISS_RADIO_NAME_SIZE];
+static int      simTgListWrites = 0;
+const char *kissRadioSetTgList(int n, const uint32_t *tgs, int count, const char *name)
+{
+	if ((n < 1) || (n > KISS_RADIO_TG_LISTS) || (count < 1) || (count > KISS_RADIO_TG_LIST_SIZE) || (strlen(name) == 0) || (strlen(name) > 16)) { return "bad request"; }
+	for (int i = 0; i < count; i++) { if ((tgs[i] < 1) || (tgs[i] > 16777215)) { return "bad request"; } }
+	if (trxTransmissionEnabled || (aprsTxProgress != APRS_TX_IDLE)) { return "transmitting"; }
+	if (simMenuOpen) { return "menu open"; }
+	if (simTyping) { return "typing"; }
+	simTgListN = n;
+	memcpy(simTgListTgs, tgs, (size_t) count * sizeof(uint32_t));
+	simTgListCount = count;
+	snprintf(simTgListName, sizeof(simTgListName), "%s", name);
+	simTgListWrites++;
+	return NULL;
+}
+static int  simTgNameTg = 0;
+static char simTgName[KISS_RADIO_NAME_SIZE];
+static int  simTgNames = 0;
+const char *kissRadioNameTalkGroup(int tg, const char *name)
+{
+	if ((tg < 1) || (tg > 16777215) || (strlen(name) == 0) || (strlen(name) > 16)) { return "bad request"; }
+	if (trxTransmissionEnabled || (aprsTxProgress != APRS_TX_IDLE)) { return "transmitting"; }
+	if (simMenuOpen) { return "menu open"; }
+	simTgNameTg = tg;
+	snprintf(simTgName, sizeof(simTgName), "%s", name);
+	simTgNames++;
+	return NULL;
+}
 const char *kissRadioNewZone(const char *name)
 {
 	char existing[KISS_RADIO_NAME_SIZE];
@@ -1130,8 +1171,9 @@ static int putCall(uint8_t *f, const char *call, bool last)
 	return 7;
 }
 
-// Appends one transmission to the audio buffer.
-static void modPacket(const char *from, const char *to, const char *digi, const char *info)
+// Appends one transmission to the audio buffer: any AX.25 frame, its control
+// byte given, and its PID unless pid < 0 (connected packet's SABM, UA, RR...).
+static void modFrame(const char *from, const char *to, const char *digi, uint8_t control, int pid, const char *info)
 {
 	uint8_t f[300];
 	int n = 0;
@@ -1141,8 +1183,8 @@ static void modPacket(const char *from, const char *to, const char *digi, const 
 	n += putCall(f + n, to, false);
 	n += putCall(f + n, from, (digi == NULL));
 	if (digi != NULL) { n += putCall(f + n, digi, true); }
-	f[n++] = 0x03;
-	f[n++] = 0xF0;
+	f[n++] = control;
+	if (pid >= 0) { f[n++] = (uint8_t) pid; }
 	for (const char *p = info; *p; p++) { f[n++] = (uint8_t) *p; }
 
 	for (int i = 0; i < n; i++)
@@ -1160,6 +1202,12 @@ static void modPacket(const char *from, const char *to, const char *digi, const 
 	for (int i = 0; i < n; i++) { modByte(f[i], true, &ones); }
 	for (int i = 0; i < 3; i++) { modByte(0x7E, false, &ones); }
 	for (int i = 0; i < 400; i++) { if (audioLen < MAX_AUDIO) { audio[audioLen++] = 0; } }
+}
+
+// An APRS packet: a UI frame.
+static void modPacket(const char *from, const char *to, const char *digi, const char *info)
+{
+	modFrame(from, to, digi, 0x03, 0xF0, info);
 }
 
 // ---------------------------------------------------------------------------
@@ -3558,6 +3606,59 @@ int main(void)
 		n = kissEncode(k, 0x00, f, len);
 		CHECK(pcStreamHas(k, n), "the frame did not reach the PC escaped as KISS requires (C0 as DB DC, DB as DB DD)");
 
+		// --- Connected packet (Winlink, BBSs): frames that are not APRS reach the PC
+		// whole, a SABM's 15 bytes included, and stay out of the APRS log, unbeeped;
+		// and the PC's SABM and an I frame of Winlink Express's 128 bytes go on the air
+		{
+			static char iText[129];
+			int logged = aprsDecodeGetCount();
+			int beepsBefore = beeps;
+
+			for (int i = 0; i < 128; i++) { iText[i] = (char)('A' + (i % 26)); }
+			iText[128] = 0;
+
+			audioLen = 0;
+			modFrame("W7ABC-9", "KK7TST", NULL, 0x3F, -1, ""); // SABM, poll bit set
+			playAll();
+			CHECK(pcAwaitPackets(50) == 1, "a SABM heard did not go to the PC once");
+			n = putCall(f, "KK7TST", false);
+			n += putCall(f + n, "W7ABC-9", true);
+			f[n++] = 0x3F;
+			CHECK((pcLastPacketLen == n) && (memcmp(pcLastPacket, f, (size_t) n) == 0), "the PC was passed %d bytes for a SABM of %d", pcLastPacketLen, n);
+
+			audioLen = 0;
+			modFrame("W7ABC-9", "KK7TST", NULL, 0x00, 0xF0, iText); // I frame, N(S) = N(R) = 0
+			playAll();
+			CHECK(pcAwaitPackets(50) == 1, "an I frame heard did not go to the PC once");
+			n = putCall(f, "KK7TST", false);
+			n += putCall(f + n, "W7ABC-9", true);
+			f[n++] = 0x00;
+			f[n++] = 0xF0;
+			memcpy(f + n, iText, 128);
+			n += 128;
+			CHECK((pcLastPacketLen == n) && (memcmp(pcLastPacket, f, (size_t) n) == 0), "the PC was passed %d bytes for an I frame of %d", pcLastPacketLen, n);
+			CHECK(aprsDecodeGetCount() == logged, "frames that are not APRS went into the APRS log (%d entries, was %d)", aprsDecodeGetCount(), logged);
+			CHECK(beeps == beepsBefore, "frames that are not APRS beeped %d times", (beeps - beepsBefore));
+
+			n = putCall(f, "W7ABC-9", false);
+			n += putCall(f + n, "KK7TST", true);
+			f[n++] = 0x3F;
+			got = pcTransmitRaw(k, kissEncode(k, 0x00, f, n), 64, &answer);
+			CHECK(strcmp(answer, "TX ok") == 0, "the PC's SABM was answered '%s'", answer);
+			CHECK((pcLastPacketLen == n) && (memcmp(pcLastPacket, f, (size_t) n) == 0), "the PC's SABM did not come off the air as sent (%d bytes)", pcLastPacketLen);
+
+			n = putCall(f, "W7ABC-9", false);
+			n += putCall(f + n, "KK7TST", true);
+			f[n++] = 0x22; // I frame, N(S) = 1, N(R) = 1
+			f[n++] = 0xF0;
+			memcpy(f + n, iText, 128);
+			n += 128;
+			got = pcTransmitRaw(k, kissEncode(k, 0x00, f, n), 64, &answer);
+			CHECK(strcmp(answer, "TX ok") == 0, "the PC's I frame of 128 bytes was answered '%s'", answer);
+			CHECK((pcLastPacketLen == n) && (memcmp(pcLastPacket, f, (size_t) n) == 0), "the PC's I frame did not come off the air as sent (%d bytes)", pcLastPacketLen);
+			printf("  connected packet: SABM and a 128-byte I frame both ways\n");
+		}
+
 		// --- A frame from the PC goes on the air, and the companion is told
 		got = pcTransmit("KK7TST-9", "APOG77", "WIDE1-1", ":W7ABC    :from the PC, long enough to need two USB packets{A1", &answer);
 		CHECK(strcmp(answer, "TX ok") == 0, "the companion was told '%s' for a frame that should have gone", answer);
@@ -3853,7 +3954,7 @@ int main(void)
 		// --- INFO says where the radio is, and its name goes last
 		pcSay("HELLO v=2");
 		txt = pcAwaitInfo(100);
-		CHECK(strstr(txt, " v=10 ") != NULL, "INFO is not version 10: '%s'", txt);
+		CHECK(strstr(txt, " v=11 ") != NULL, "INFO is not version 11: '%s'", txt);
 		CHECK(strstr(txt, " zone=0 ch=1 num=1 sq=10 au=0 name=APRS") != NULL, "INFO does not end zone=0 ch=1 num=1 sq=10 au=0 name=APRS: '%s'", txt);
 		CHECK(strstr(txt, " lat=") == NULL, "INFO has a location the radio does not have: '%s'", txt);
 		printf("  HELLO > %s\n", txt);
@@ -4075,7 +4176,7 @@ int main(void)
 		pcStatWanted = true;
 		txt = pcAwaitText(100);
 		pcStatWanted = false;
-		CHECK(strncmp(txt, "INFO v=10 ", 10) == 0, "the first thing after HELLO was '%s', expected INFO v=10", txt);
+		CHECK(strncmp(txt, "INFO v=11 ", 10) == 0, "the first thing after HELLO was '%s', expected INFO v=11", txt);
 		txt = pcAwaitStat(250);
 		CHECK(strcmp(txt, "STAT rx=0 tx=0 s=-121 pw=25000 scan=0") == 0, "the first STAT: '%s'", txt);
 		printf("  HELLO > INFO > %s, %ums after HELLO\n", txt, (unsigned)(simMillis - at));
@@ -4633,7 +4734,7 @@ int main(void)
 		// --- INFO says the link's version and the squelch of an FM channel
 		pcSay("HELLO v=1");
 		txt = pcAwaitInfo(100);
-		CHECK(strncmp(txt, "INFO v=10 ", 10) == 0, "the link's version in INFO: '%s'", txt);
+		CHECK(strncmp(txt, "INFO v=11 ", 10) == 0, "the link's version in INFO: '%s'", txt);
 		CHECK(strstr(txt, " zone=0 ch=1 num=1 sq=10 au=0 name=APRS") != NULL, "the squelch in INFO, before the sound and the name: '%s'", txt);
 		pcWatch(300);
 
@@ -4882,9 +4983,47 @@ int main(void)
 		pcSay("TGLISTS");
 		{
 			int n = pcCollect("TGLISTS done", 1000);
-			CHECK((n == 3) && (strcmp(pcLines[0], "TGLIST n=2 name=BM Arizona") == 0) && (strcmp(pcLines[1], "TGLIST n=5 name=Local TGs") == 0) &&
-					(strcmp(pcLines[2], "TGLISTS done n=2") == 0), "TGLISTS: %d lines, '%s'", n, pcLines[0]);
+			CHECK((n == 6) && (strcmp(pcLines[0], "TGLIST n=2 used=2 name=BM Arizona") == 0) && (strcmp(pcLines[1], "TGMEMBER n=2 tg=3104 name=Arizona") == 0) &&
+					(strcmp(pcLines[2], "TGMEMBER n=2 tg=91 name=Worldwide") == 0) && (strcmp(pcLines[3], "TGLIST n=5 used=0 name=Local TGs") == 0) &&
+					(strcmp(pcLines[4], "TGMEMBER n=5 tg=9 name=Local") == 0) && (strcmp(pcLines[5], "TGLISTS done n=5") == 0), "TGLISTS: %d lines, '%s' '%s'", n, pcLines[0], pcLines[1]);
 		}
+
+		// TGLISTSET: a channel's talk groups, the longest request there is
+		txt = pcAsk("TGLISTSET n=7 tgs=3104,91,93 name=Phoenix n=1", "TGLISTSET");
+		CHECK((strcmp(txt, "TGLISTSET ok") == 0) && (simTgListWrites == 1) && (simTgListN == 7) && (simTgListCount == 3) && (simTgListTgs[0] == 3104) &&
+				(simTgListTgs[2] == 93) && (strcmp(simTgListName, "Phoenix n=1") == 0), "TGLISTSET: '%s' %d %d", txt, simTgListN, simTgListCount);
+		pcAwaitInfo(100);
+		{
+			char ask[400];
+			int n = snprintf(ask, sizeof(ask), "TGLISTSET n=76 tgs=");
+			for (int i = 0; i < 32; i++) { n += snprintf(&ask[n], sizeof(ask) - (size_t) n, "%s%d", ((i == 0) ? "" : ","), 16777184 + i); }
+			snprintf(&ask[n], sizeof(ask) - (size_t) n, " name=Sixteen chars!!");
+			txt = pcAsk(ask, "TGLISTSET");
+			CHECK((strcmp(txt, "TGLISTSET ok") == 0) && (simTgListWrites == 2) && (simTgListN == 76) && (simTgListCount == 32) && (simTgListTgs[31] == 16777215) &&
+					(strcmp(simTgListName, "Sixteen chars!!") == 0), "TGLISTSET of 32 talk groups (%d bytes): '%s' %d", (int) strlen(ask), txt, simTgListCount);
+			pcAwaitInfo(100);
+			snprintf(&ask[n], sizeof(ask) - (size_t) n, ",5 name=Too many");
+			txt = pcAsk(ask, "TGLISTSET");
+			CHECK((strcmp(txt, "TGLISTSET no bad request") == 0) && (simTgListWrites == 2), "TGLISTSET of 33 talk groups: '%s'", txt);
+		}
+		txt = pcAsk("TGNAME tg=5003106 name=TGIF 3106 tg=9", "TGNAME");
+		CHECK((strcmp(txt, "TGNAME ok") == 0) && (simTgNames == 1) && (simTgNameTg == 5003106) && (strcmp(simTgName, "TGIF 3106 tg=9") == 0),
+				"TGNAME, tg= in the name not read: '%s' %d '%s'", txt, simTgNameTg, simTgName);
+		pcAwaitInfo(100);
+		txt = pcAsk("TGNAME tg=91 name=", "TGNAME");
+		CHECK((strcmp(txt, "TGNAME no bad request") == 0) && (simTgNames == 1), "TGNAME without a name: '%s'", txt);
+		txt = pcAsk("TGNAME name=Worldwide", "TGNAME");
+		CHECK((strcmp(txt, "TGNAME no bad request") == 0) && (simTgNames == 1), "TGNAME without tg=: '%s'", txt);
+		txt = pcAsk("TGLISTSET n=7 tgs=3104,,93 name=Gap", "TGLISTSET");
+		CHECK(strcmp(txt, "TGLISTSET no bad request") == 0, "TGLISTSET with an empty talk group: '%s'", txt);
+		txt = pcAsk("TGLISTSET n=7 name=Empty", "TGLISTSET");
+		CHECK(strcmp(txt, "TGLISTSET no bad request") == 0, "TGLISTSET without talk groups: '%s'", txt);
+		txt = pcAsk("TGLISTSET n=77 tgs=91 name=Past", "TGLISTSET");
+		CHECK(strcmp(txt, "TGLISTSET no bad request") == 0, "TGLISTSET past the last list: '%s'", txt);
+		simMenuOpen = true;
+		txt = pcAsk("TGLISTSET n=7 tgs=91 name=Menu", "TGLISTSET");
+		CHECK((strcmp(txt, "TGLISTSET no menu open") == 0) && (simTgListWrites == 2), "TGLISTSET with a menu open: '%s'", txt);
+		simMenuOpen = false;
 
 		// MODE and SQUELCH on the VFO
 		txt = pcAsk("MODE FM", "MODE");
@@ -5438,7 +5577,7 @@ int main(void)
 		pcForget();
 		pcSay("HELLO v=1");
 		txt = pcAwaitInfo(100);
-		CHECK(strstr(txt, " v=10 ") != NULL, "INFO does not say link version 10: '%s'", txt);
+		CHECK(strstr(txt, " v=11 ") != NULL, "INFO does not say link version 11: '%s'", txt);
 		simMode = RADIO_MODE_ANALOG;
 		simChannelBusy = false;
 

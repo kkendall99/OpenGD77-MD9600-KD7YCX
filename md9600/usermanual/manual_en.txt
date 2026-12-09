@@ -218,6 +218,9 @@ The radio must be on an FM channel. Close the CPS first: only one program at a t
 [OTHER PROGRAMS]
 Other APRS programs can use the radio as a KISS modem. Set Menu > Options > APRS options, last row, USB KISS to On. Then choose the radio's COM port in the program.
 
+[PACKET AND WINLINK]
+With USB KISS On, packet programs such as Winlink Express (Packet WL2K, a KISS TNC) can use the radio as a 1200 baud packet modem. Set the program's packet length to 128 or less: longer frames are refused. Packets that are not APRS go to the computer only: they are not logged and do not beep.
+
 [WHILE IN USE]
 - The radio still decodes and logs as usual.
 - Packets from the computer go out on the channel the radio is on, once it is clear.

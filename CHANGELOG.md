@@ -2,6 +2,15 @@
 
 Each version says what it is built on, so that a version number alone identifies the whole lineage.
 
+## Not yet released
+
+**Added**
+
+- Talk groups for the OpenGD77 Companion (link version 11): the Companion now sees the talk groups in each of the radio's TG lists, and how many channels use each list, can write a TG list, making a contact for any talk group the radio has none for, and can name a talk group (its contact). That is how its New and Edit window sets a DMR channel's talk groups.
+- A DMR channel with a TG list now starts on its own talk group (its contact) whenever the radio comes to it, instead of the place in the list the last channel was left at. Left and Right still switch talk groups as before. Channels whose contact is not in their TG list behave as before.
+
+- Connected packet over the USB KISS link: the radio now passes every AX.25 frame it hears to the computer, the short frames that open, acknowledge and close a connection included (they have no protocol byte and were dropped as too short). Packet programs such as Winlink Express (Packet WL2K over a KISS TNC) can use the radio as a 1200 baud packet modem; their packet length must be 128 or less. Frames that are not APRS go to the computer only: not into the APRS log, and no beep.
+
 ## v1.5 (December 2026)
 
 Built on OpenGD77 release 20240908, with features from TA8BMO Special Edition v1.2.

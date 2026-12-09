@@ -1284,6 +1284,38 @@ bool codeplugRxGroupGetDataForIndex(int index, struct_codeplugRxGroup_t *rxGroup
 	return false;
 }
 
+// TG list number index (1 to CODEPLUG_RX_GROUPLIST_MAX) written for the PC
+// (KD7YCX): its name and count contacts (contact numbers, 1 to 1024), the
+// rest of its 32 left 0 as an empty one is, and its length byte, members + 1
+// as the CPS writes it (0 is a list not in use). False when a write failed.
+bool codeplugRxGroupSaveDataForIndex(int index, const char *name, const uint16_t *contacts, int count)
+{
+	uint8_t record[CODEPLUG_RXGROUP_DATA_STRUCT_SIZE];
+	uint8_t len;
+
+	if ((index < 1) || (index > CODEPLUG_RX_GROUPLIST_MAX) || (count < 0) || (count > 32))
+	{
+		return false;
+	}
+	index--; // Index numbers start from 1 not zero
+
+	memset(record, 0, sizeof(record));
+	codeplugUtilConvertStringToBuf((char *) name, (char *) record, 16);
+	memcpy(&record[16], contacts, (size_t) count * sizeof(uint16_t));
+	if (SPI_Flash_write(FLASH_ADDRESS_OFFSET + CODEPLUG_ADDR_RX_GROUP + (index * CODEPLUG_RXGROUP_DATA_STRUCT_SIZE), record, CODEPLUG_RXGROUP_DATA_STRUCT_SIZE) == false)
+	{
+		return false;
+	}
+
+	len = (uint8_t)(count + 1);
+	if (SPI_Flash_write(FLASH_ADDRESS_OFFSET + CODEPLUG_ADDR_RX_GROUP_LEN + index, &len, 1) == false)
+	{
+		return false;
+	}
+	codeplugRXGroupCache[index] = len;
+	return true;
+}
+
 int codeplugDTMFContactsGetCount(void)
 {
 	return codeplugContactsCache.numDTMFContacts;

@@ -74,7 +74,11 @@
 #include "user_interface/uiLocalisation.h"
 
 #define AX25_FLAG          0x7E
-#define AX25_MIN_FRAME     18    // 2 addresses + control + PID + FCS
+// (MD-9600 port) 2 addresses + control + FCS. Was 18, which counted a PID byte:
+// APRS always has one, but the frames of connected packet that open, acknowledge
+// and close a link (SABM, UA, RR, DISC) do not, and a program on the USB link
+// that runs Winlink or a BBS session needs them all.
+#define AX25_MIN_FRAME     17
 // 256 rather than 330. A real APRS packet is far smaller than either - two
 // addresses, three digipeaters, control and PID, then the information field,
 // which comes to about 120 bytes - and the room this frees is what pays for the
@@ -1321,6 +1325,21 @@ static void aprsPublish(const uint8_t *frame, int len)
 	aprsLogCount++;
 }
 
+// (MD-9600 port) Whether a frame is a UI frame, the only kind APRS uses: the
+// control byte after the last address is 0x03, the poll bit aside. Connected
+// packet (Winlink, BBSs, nodes) uses the others.
+static bool aprsIsUiFrame(const uint8_t *frame, int len)
+{
+	for (int a = 6; (a < len) && (a < (7 * 10)); a += 7)
+	{
+		if (frame[a] & 0x01)
+		{
+			return (((a + 1) < len) && ((frame[a + 1] & 0xEF) == 0x03));
+		}
+	}
+	return false;
+}
+
 void aprsDecodeTick(bool hasSignal)
 {
 	(void) hasSignal;
@@ -1328,14 +1347,23 @@ void aprsDecodeTick(bool hasSignal)
 	if (aprsPendingLen > 0)
 	{
 		int len = aprsPendingLen;
+		bool ui = aprsIsUiFrame(aprsPending, len);
 
-		aprsPublish(aprsPending, len);
+		// Any other frame goes to the PC alone: in the APRS log it would be a
+		// stranger's mail, and a beep for every frame of a Winlink session.
+		if (ui)
+		{
+			aprsPublish(aprsPending, len);
+		}
 		aprsKissOfferDecoded(aprsPending, len); // to the PC, while the USB link is on
 		aprsPendingLen = 0;
 		fmAudioTapNoteDecode(); // whichever audio route carried this one is the one that works
 
-		soundSetMelody(MELODY_ACK_BEEP);
-		uiDataGlobal.displayQSOState = QSO_DISPLAY_DEFAULT_SCREEN;
+		if (ui)
+		{
+			soundSetMelody(MELODY_ACK_BEEP);
+			uiDataGlobal.displayQSOState = QSO_DISPLAY_DEFAULT_SCREEN;
+		}
 	}
 }
 

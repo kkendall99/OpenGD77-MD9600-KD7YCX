@@ -195,6 +195,28 @@ const char *kissRadioSetSsid(int ssid);
 #define KISS_RADIO_TG_LISTS 76
 bool kissRadioTgListName(int n, char *name);
 
+// Member i (from 0) of TG list n: its talk group and its contact's name (17
+// bytes). False past the list's last, and for a list not in use.
+#define KISS_RADIO_TG_LIST_SIZE 32
+bool kissRadioTgListMember(int n, int i, uint32_t *tg, char *name);
+
+// How many DMR channels use TG list n.
+int kissRadioTgListUsers(int n);
+
+// TG list n (1 to KISS_RADIO_TG_LISTS, in use or not) written with count talk
+// groups (1 to KISS_RADIO_TG_LIST_SIZE), in that order, and name (1 to 16
+// characters). A talk group with no contact gets one made, as for NEWCH. The
+// radio on a channel with that list reads it again. "bad request",
+// "transmitting", "menu open", "typing", "contacts full" (no room for the
+// contacts it needs), "write failed".
+const char *kissRadioSetTgList(int n, const uint32_t *tgs, int count, const char *name);
+
+// A talk group's name (1 to 16 characters): the group-call contact for talk
+// group tg renamed, or made with that name when there is none. Every channel
+// and TG list with that talk group shows the new name. "bad request",
+// "transmitting", "menu open", "contacts full", "write failed".
+const char *kissRadioNameTalkGroup(int tg, const char *name);
+
 // An empty zone named name (1 to 16 characters). "bad request", "transmitting",
 // "menu open", "name exists" (a zone has it already), "no room" (every zone
 // slot is taken, or the write failed).

@@ -422,6 +422,7 @@ uint16_t codeplugCSSToInt(uint16_t css);
 uint16_t codeplugIntToCSS(uint16_t i);
 
 bool codeplugRxGroupGetDataForIndex(int index, struct_codeplugRxGroup_t *rxGroupBuf);
+bool codeplugRxGroupSaveDataForIndex(int index, const char *name, const uint16_t *contacts, int count);
 
 bool codeplugContactGetDataForIndex(int index, struct_codeplugContact_t *contact);
 bool codeplugDTMFContactGetDataForIndex(int index, struct_codeplugDTMFContact_t *contact);

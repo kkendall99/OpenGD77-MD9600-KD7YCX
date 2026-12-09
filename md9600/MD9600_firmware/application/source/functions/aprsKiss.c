@@ -112,7 +112,7 @@
 #define KISS_QUEUE_SIZE         512U  // frames from the PC waiting to go on the air
 #define KISS_FRAME_MAX          254   // the longest frame either way: the decoder's limit without the checksum
 #define KISS_TOO_LONG           255   // a queued frame's length when it was longer than that; its bytes are not kept
-#define KISS_CTL_SIZE           112   // a companion message from the PC: the longest, an EDITCH on DMR with every field and a name of 16, is 102
+#define KISS_CTL_SIZE           336   // a companion message from the PC: the longest, a TGLISTSET of 32 talk groups of 8 figures and a name of 16, is 328
 
 #define KISS_RX_STALE_MS        1000U  // a frame left unfinished this long is thrown away
 #define KISS_HELLO_LIFE_MS      35000U // a HELLO session ends this long after the last HELLO
@@ -179,7 +179,7 @@ static uint16_t          kissRxWrite;                // where the next byte of a
 static bool              kissRxNoRoom;
 static uint8_t           kissRxParam;
 static volatile uint8_t  kissCtl[KISS_CTL_SIZE];
-static volatile uint8_t  kissCtlLen;
+static volatile uint16_t kissCtlLen;
 static volatile bool     kissCtlReady;
 static volatile bool     kissByeWaiting;             // a BYE that came while kissCtl was full
 static volatile uint32_t kissRxPackets;              // USB packets taken; the main loop watches it move
@@ -219,7 +219,7 @@ static int8_t            kissInfoColour;             // the DMR colour code, 0 t
 static int16_t           kissInfoShown;              // the channel's number as the radio's screen gives it; 0 in the VFO
 static uint8_t           kissScanSeen;               // the scan as the last look for a new INFO found it
 static const char       *kissAnswer;                 // "ok" or a refusal, waiting to go to the companion,
-static const char       *kissAnswerTo;               // and the request it answers: SELECT, SCAN, MODE, POWER, SQUELCH, SLOT, TUNE, SKIP, NEWZONE, NEWCH, EDITCH, AUDIO or PTT
+static const char       *kissAnswerTo;               // and the request it answers: SELECT, SCAN, MODE, POWER, SQUELCH, SLOT, TUNE, SKIP, NEWZONE, NEWCH, EDITCH, TGLISTSET, TGNAME, AUDIO or PTT
 static const char       *kissPttEnded;               // why the radio ended a transmission of the PC's by itself, to be told
 static bool               kissPttDonePending;         // kissPttDone is to be told
 static pcTxReport_t       kissPttDone;                // what became of the PC's last transmission
@@ -392,7 +392,7 @@ static void kissRxEndFrame(void)
 			break;
 
 		case RX_TO_CTL:
-			kissCtlLen = (uint8_t)((kissRxCount < KISS_CTL_SIZE) ? kissRxCount : KISS_CTL_SIZE);
+			kissCtlLen = (uint16_t)((kissRxCount < KISS_CTL_SIZE) ? kissRxCount : KISS_CTL_SIZE);
 			kissCtlReady = true;
 			break;
 
@@ -873,6 +873,62 @@ static void kissHandleCompanionMessage(uint32_t now)
 		kissListWhat = LIST_TGLISTS;
 		kissListCursor = 0;
 		kissListCount = 0;
+	}
+	else if (kissIsWord(text, "TGLISTSET"))
+	{
+		char name[KISS_RADIO_NAME_SIZE];
+		uint32_t tgs[KISS_RADIO_TG_LIST_SIZE];
+		int count = 0;
+		int n = 0;
+		bool good;
+		const char *p;
+
+		// A channel's talk groups (link version 11): TGLISTSET n=7
+		// tgs=3104,91,93 name=Phoenix. TG list n written with them, in that
+		// order; contacts made for those that have none.
+		kissAnswerTo = "TGLISTSET";
+		good = (kissTakeName(text, name) && kissField(text, "n", &n));
+		p = kissFieldText(text, "tgs");
+		good = (good && (p != NULL));
+		while (good && (*p != 0) && (*p != ' '))
+		{
+			char *end;
+			unsigned long tg = strtoul(p, &end, 10);
+
+			if ((end == p) || (count >= KISS_RADIO_TG_LIST_SIZE) || ((*end != ',') && (*end != ' ') && (*end != 0)))
+			{
+				good = false;
+				break;
+			}
+			tgs[count++] = (uint32_t) tg;
+			p = ((*end == ',') ? (end + 1) : end);
+		}
+
+		if ((good == false) || (count == 0))
+		{
+			kissAnswer = "bad request";
+		}
+		else
+		{
+			kissAnswerWith(kissRadioSetTgList(n, tgs, count, name));
+		}
+	}
+	else if (kissIsWord(text, "TGNAME"))
+	{
+		char name[KISS_RADIO_NAME_SIZE];
+		int tg = 0;
+
+		// A talk group's name (link version 11): TGNAME tg=5003106 name=TGIF
+		// 3106. The radio's contact for it renamed, or made.
+		kissAnswerTo = "TGNAME";
+		if ((kissTakeName(text, name) == false) || (kissField(text, "tg", &tg) == false))
+		{
+			kissAnswer = "bad request";
+		}
+		else
+		{
+			kissAnswerWith(kissRadioNameTalkGroup(tg, name));
+		}
 	}
 	else if (kissIsWord(text, "NEWZONE"))
 	{
@@ -1511,14 +1567,30 @@ static void kissListText(char *text, int size, int *cursor, bool *ended)
 	else if (kissListWhat == LIST_TGLISTS)
 	{
 		char name[KISS_RADIO_NAME_SIZE];
+		int list = (*cursor >> 6); // the list being sent, 0 before the first
+		int step = (*cursor & 63); // 0 its own line next, then 1 for its first member
 
-		// The cursor is the last list number looked at; the next with a list follows.
-		while (*cursor < KISS_RADIO_TG_LISTS)
+		// Each list, then a line for each of its talk groups (link version
+		// 11), with how many channels use it: the PC edits a channel's talk
+		// groups through its list.
+		if ((list >= 1) && (step >= 1))
 		{
-			(*cursor)++;
-			if (kissRadioTgListName(*cursor, name))
+			uint32_t tg;
+
+			if (kissRadioTgListMember(list, (step - 1), &tg, name))
 			{
-				snprintf(text, size, "TGLIST n=%d name=%s", *cursor, name);
+				snprintf(text, size, "TGMEMBER n=%d tg=%lu name=%s", list, (unsigned long) tg, name);
+				*cursor = ((list << 6) | (step + 1));
+				return;
+			}
+		}
+		while (list < KISS_RADIO_TG_LISTS)
+		{
+			list++;
+			if (kissRadioTgListName(list, name))
+			{
+				snprintf(text, size, "TGLIST n=%d used=%d name=%s", list, kissRadioTgListUsers(list), name);
+				*cursor = ((list << 6) | 1);
 				return;
 			}
 		}

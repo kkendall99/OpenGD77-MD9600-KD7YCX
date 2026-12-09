@@ -87,10 +87,11 @@ The [OpenGD77 Companion](https://github.com/kkendall99/OpenGD77-Companion) is a 
 - Scan-skip: leave channels out of the radio's scan, from the computer (v1.4). This writes the channel's skip setting in the radio's codeplug, as its channel details screen does
 - New zones and channels, and changes to a channel, made on the computer and written to the radio's codeplug (v1.5). Keep a copy of your codeplug first
 - A repeater a station names in its APRS packet, put in the radio's VFO with its shift and tone, or its colour code and time slot on DMR; the DMR colour code; this station's SSID (v1.5)
+- Coming in the next release: **talk groups for DMR channels**, set from the computer. Pick the talk group a channel transmits on from its list, add talk groups with their names, rename or change them; the Companion looks after the radio's TG lists and contacts. A DMR channel now always starts on its own talk group when you come to it, on the radio too
 
 The radio keeps doing everything it did: it decodes, logs and beacons as before, with or without the program. Close the OpenGD77 CPS before starting the program; only one program at a time can use the cable. The download and its instructions are on the [Companion's page](https://github.com/kkendall99/OpenGD77-Companion).
 
-**Other APRS programs** can use the radio as a KISS modem over the same cable: set Options > APRS options > **USB KISS** to On. It is off unless you turn it on; the Companion does not need it.
+**Other APRS programs** can use the radio as a KISS modem over the same cable: set Options > APRS options > **USB KISS** to On. It is off unless you turn it on; the Companion does not need it. Coming in the next release: connected packet too, so programs such as **Winlink Express** (Packet WL2K over a KISS TNC) can use the radio as a 1200 baud packet modem; set their packet length to 128 or less.
 
 ### Not included
 
