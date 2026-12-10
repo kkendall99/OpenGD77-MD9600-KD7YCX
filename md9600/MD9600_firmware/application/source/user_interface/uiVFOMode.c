@@ -65,6 +65,7 @@ static void updateQuickMenuScreen(bool isFirstRun);
 static void updateFrequency(int frequency, bool announceImmediately);
 static void stepFrequency(int increment);
 static void toneScan(void);
+static bool toneScanStart(void);
 static void scanning(void);
 static void scanInit(void);
 static void sweepScanInit(void);
@@ -85,6 +86,7 @@ static uint8_t scanToneIndex = 0;
 static CodeplugCSSTypes_t toneScanType = CSS_TYPE_CTCSS;
 static CodeplugCSSTypes_t toneScanCSS = CSS_TYPE_NONE; // Here, CSS_NONE means *ALL* CSS types
 static uint16_t prevCSSTone = (CODEPLUG_CSS_TONE_NONE - 1);
+static struct_codeplugChannel_t *toneScanChannelData = NULL; // the VFO's or the channel screen's: where the tone scan runs (KD7YCX)
 
 static vfoScreenOperationMode_t screenOperationMode[2] = { VFO_SCREEN_OPERATION_NORMAL, VFO_SCREEN_OPERATION_NORMAL };// For VFO A and B
 
@@ -671,15 +673,7 @@ void uiVFOModeStopScanning(void)
 
 	if (uiDataGlobal.Scan.toneActive)
 	{
-		if (prevCSSTone != (CODEPLUG_CSS_TONE_NONE - 1))
-		{
-			currentChannelData->rxTone = prevCSSTone;
-			prevCSSTone = (CODEPLUG_CSS_TONE_NONE - 1);
-		}
-
-		trxSetRxCSS(RADIO_DEVICE_PRIMARY, currentChannelData->rxTone);
-		uiDataGlobal.Scan.toneActive = false;
-		trxSetAnalogFilterLevel(nonVolatileSettings.analogFilterLevel);// Restore the filter setting after the tone scan
+		uiVFOModeToneScanStop();
 		resetAPRS = false;
 	}
 
@@ -2798,52 +2792,7 @@ static void handleQuickMenuEvent(uiEvent_t *ev)
 					break;
 
 				case VFO_SCREEN_QUICK_MENU_TONE_SCAN:
-					if (trxGetMode() == RADIO_MODE_ANALOG)
-					{
-						trxSetAnalogFilterLevel(ANALOG_FILTER_CSS);
-						bool cssTypesDiffer = false;
-						CodeplugCSSTypes_t currentCSSType = codeplugGetCSSType(currentChannelData->rxTone);
-
-						// Check if the current CSS differs from the one set to scan.
-						if (((currentCSSType & CSS_TYPE_NONE) == 0) && ((toneScanCSS & CSS_TYPE_NONE) == 0) && (toneScanCSS != currentCSSType))
-						{
-							cssTypesDiffer = true;
-						}
-
-						//                                          CTCSS or DCS         no CSS
-						toneScanType = (((toneScanCSS & CSS_TYPE_NONE) == 0) ? toneScanCSS : currentCSSType);
-						prevCSSTone = currentChannelData->rxTone;
-
-						if ((currentCSSType == CSS_TYPE_NONE) || cssTypesDiffer)
-						{
-							// CSS type are different, start from index 0
-							scanToneIndex = 0;
-							if (toneScanType == CSS_TYPE_NONE)
-							{
-								toneScanType = CSS_TYPE_CTCSS;
-							}
-							currentChannelData->rxTone = cssGetToneFromIndex(scanToneIndex, toneScanType);
-						}
-						else
-						{
-							// Get the tone index in the current type array.
-							scanToneIndex = cssGetToneIndex(currentChannelData->rxTone, toneScanType);
-
-							// Set the tone to the next one
-							cssIncrement(&currentChannelData->rxTone, &scanToneIndex, 1, &toneScanType, true, (toneScanCSS != CSS_TYPE_NONE));
-						}
-
-						disableAudioAmp(AUDIO_AMP_MODE_RF);
-						trxRxAndTxOff(true);
-						trxSetRxCSS(RADIO_DEVICE_PRIMARY, currentChannelData->rxTone);
-						trxRxOn(true);
-
-						uiDataGlobal.displayQSOState = QSO_DISPLAY_DEFAULT_SCREEN;
-						uiDataGlobal.Scan.toneActive = true;
-						uiDataGlobal.Scan.refreshOnEveryStep = false;
-						uiDataGlobal.Scan.timer.timeout = ((toneScanType == CSS_TYPE_CTCSS) ? (SCAN_TONE_INTERVAL - (scanToneIndex * 2)) : SCAN_TONE_INTERVAL);
-						uiDataGlobal.Scan.direction = 1;
-					}
+					toneScanStart();
 					break;
 
 				case VFO_SCREEN_QUICK_MENU_DUAL_SCAN:
@@ -3151,36 +3100,142 @@ bool uiVFOModeFrequencyScanningIsActiveAndEnabled(uint32_t *lowFreq, uint32_t *h
 	return ret;
 }
 
-static void toneScan(void)
+// The quick menu's Tone scan: the receiver waits for each tone of the type
+// chosen in turn, and toneScan() stops on the one that opens the squelch.
+static bool toneScanStart(void)
+{
+	if (trxGetMode() != RADIO_MODE_ANALOG)
+	{
+		return false;
+	}
+
+	trxSetAnalogFilterLevel(ANALOG_FILTER_CSS);
+	bool cssTypesDiffer = false;
+	CodeplugCSSTypes_t currentCSSType = codeplugGetCSSType(currentChannelData->rxTone);
+
+	// Check if the current CSS differs from the one set to scan.
+	if (((currentCSSType & CSS_TYPE_NONE) == 0) && ((toneScanCSS & CSS_TYPE_NONE) == 0) && (toneScanCSS != currentCSSType))
+	{
+		cssTypesDiffer = true;
+	}
+
+	//                                          CTCSS or DCS         no CSS
+	toneScanType = (((toneScanCSS & CSS_TYPE_NONE) == 0) ? toneScanCSS : currentCSSType);
+	prevCSSTone = currentChannelData->rxTone;
+	toneScanChannelData = currentChannelData;
+
+	if ((currentCSSType == CSS_TYPE_NONE) || cssTypesDiffer)
+	{
+		// CSS type are different, start from index 0
+		scanToneIndex = 0;
+		if (toneScanType == CSS_TYPE_NONE)
+		{
+			toneScanType = CSS_TYPE_CTCSS;
+		}
+		currentChannelData->rxTone = cssGetToneFromIndex(scanToneIndex, toneScanType);
+	}
+	else
+	{
+		// Get the tone index in the current type array.
+		scanToneIndex = cssGetToneIndex(currentChannelData->rxTone, toneScanType);
+
+		// Set the tone to the next one
+		cssIncrement(&currentChannelData->rxTone, &scanToneIndex, 1, &toneScanType, true, (toneScanCSS != CSS_TYPE_NONE));
+	}
+
+	disableAudioAmp(AUDIO_AMP_MODE_RF);
+	trxRxAndTxOff(true);
+	trxSetRxCSS(RADIO_DEVICE_PRIMARY, currentChannelData->rxTone);
+	trxRxOn(true);
+
+	uiDataGlobal.displayQSOState = QSO_DISPLAY_DEFAULT_SCREEN;
+	uiDataGlobal.Scan.toneActive = true;
+	uiDataGlobal.Scan.refreshOnEveryStep = false;
+	uiDataGlobal.Scan.timer.timeout = ((toneScanType == CSS_TYPE_CTCSS) ? (SCAN_TONE_INTERVAL - (scanToneIndex * 2)) : SCAN_TONE_INTERVAL);
+	uiDataGlobal.Scan.direction = 1;
+	return true;
+}
+
+// The same scan from the PC's USB link, for the PL tones (CTCSS) only, which is
+// what a repeater nearly always uses; the quick menu then shows CTCSS as the
+// type of its Tone scan. It works on currentChannelData, so the channel screen
+// runs it too, on the channel it is on (uiChannelMode.c) (KD7YCX).
+bool uiVFOModeToneScanStart(void)
+{
+	if (trxGetMode() != RADIO_MODE_ANALOG)
+	{
+		return false;
+	}
+
+	toneScanCSS = CSS_TYPE_CTCSS;
+	return toneScanStart();
+}
+
+// One tick of the tone scan, for the screen it runs on to draw: the tone heard
+// is then the one sent and waited for, and the scan is over. The speaker opens
+// only for a signal above the squelch that sends the tone tried (trx.c), and
+// that ends the scan. The tones are tried only while such a signal is there:
+// with none, the scan waits on the tone it is on, which then gets its whole
+// time once a station keys up, so a short transmission is not spent on tones
+// tried in silence, and each one carries on from where the last left off.
+// That holds for the quick menu's Tone scan too (KD7YCX).
+int uiVFOModeToneScanStep(void)
 {
 	if (getAudioAmpStatus() & AUDIO_AMP_MODE_RF)
 	{
 		currentChannelData->txTone = currentChannelData->rxTone;
-		uiDataGlobal.displayQSOState = QSO_DISPLAY_DEFAULT_SCREEN;
-		uiVFOModeUpdateScreen(0);
 		prevCSSTone = (CODEPLUG_CSS_TONE_NONE - 1);
 		uiDataGlobal.Scan.toneActive = false;
-		return;
+		return TONE_SCAN_FOUND;
+	}
+
+	if (trxAnalogSignalPresent() == false)
+	{
+		uiDataGlobal.Scan.timer.timeout = ((toneScanType == CSS_TYPE_CTCSS) ? (SCAN_TONE_INTERVAL - (scanToneIndex * 2)) : SCAN_TONE_INTERVAL);
+		return TONE_SCAN_WAITING;
 	}
 
 	if (uiDataGlobal.Scan.timer.timeout > 0)
 	{
 		uiDataGlobal.Scan.timer.timeout--;
+		return TONE_SCAN_WAITING;
+	}
+
+	if (uiDataGlobal.Scan.direction == 1)
+	{
+		cssIncrement(&currentChannelData->rxTone, &scanToneIndex, 1, &toneScanType, true, (toneScanCSS != CSS_TYPE_NONE));
 	}
 	else
 	{
-		if (uiDataGlobal.Scan.direction == 1)
-		{
-			cssIncrement(&currentChannelData->rxTone, &scanToneIndex, 1, &toneScanType, true, (toneScanCSS != CSS_TYPE_NONE));
-		}
-		else
-		{
-			cssDecrement(&currentChannelData->rxTone, &scanToneIndex, 1, &toneScanType, true, (toneScanCSS != CSS_TYPE_NONE));
-		}
-		trxRxAndTxOff(true);
-		trxSetRxCSS(RADIO_DEVICE_PRIMARY, currentChannelData->rxTone);
-		uiDataGlobal.Scan.timer.timeout = ((toneScanType == CSS_TYPE_CTCSS) ? (SCAN_TONE_INTERVAL - (scanToneIndex * 2)) : SCAN_TONE_INTERVAL);
-		trxRxOn(true);
+		cssDecrement(&currentChannelData->rxTone, &scanToneIndex, 1, &toneScanType, true, (toneScanCSS != CSS_TYPE_NONE));
+	}
+	trxRxAndTxOff(true);
+	trxSetRxCSS(RADIO_DEVICE_PRIMARY, currentChannelData->rxTone);
+	uiDataGlobal.Scan.timer.timeout = ((toneScanType == CSS_TYPE_CTCSS) ? (SCAN_TONE_INTERVAL - (scanToneIndex * 2)) : SCAN_TONE_INTERVAL);
+	trxRxOn(true);
+	return TONE_SCAN_NEXT;
+}
+
+// The tone scan ended before a tone was heard: the tone it had back.
+void uiVFOModeToneScanStop(void)
+{
+	struct_codeplugChannel_t *data = ((toneScanChannelData != NULL) ? toneScanChannelData : currentChannelData);
+
+	if (prevCSSTone != (CODEPLUG_CSS_TONE_NONE - 1))
+	{
+		data->rxTone = prevCSSTone;
+		prevCSSTone = (CODEPLUG_CSS_TONE_NONE - 1);
+	}
+
+	trxSetRxCSS(RADIO_DEVICE_PRIMARY, data->rxTone);
+	uiDataGlobal.Scan.toneActive = false;
+	trxSetAnalogFilterLevel(nonVolatileSettings.analogFilterLevel);// Restore the filter setting after the tone scan
+}
+
+static void toneScan(void)
+{
+	if (uiVFOModeToneScanStep() != TONE_SCAN_WAITING)
+	{
 		uiDataGlobal.displayQSOState = QSO_DISPLAY_DEFAULT_SCREEN;
 		uiVFOModeUpdateScreen(0);
 	}

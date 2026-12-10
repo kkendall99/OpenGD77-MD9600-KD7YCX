@@ -104,6 +104,8 @@ static void scanStart(bool longPressBeep);
 static void scanSearchForNextChannel(void);
 static void scanApplyNextChannel(void);
 static void scanStop(bool loadChannel);
+static void toneScan(void);
+static void toneScanKeys(uiEvent_t *ev);
 static void updateTrxID(void);
 static void initSortedChannels(void);
 
@@ -313,6 +315,11 @@ menuStatus_t uiChannelMode(uiEvent_t *ev, bool isFirstRun)
 					m = ev->time;
 				}
 			}
+
+			if (uiDataGlobal.Scan.toneActive)
+			{
+				toneScan();
+			}
 #if ! (defined(PLATFORM_MD380) || defined(PLATFORM_MDUV380) || defined(PLATFORM_RT84_DM1701) || defined(PLATFORM_MD2017))
 			if (uiDataGlobal.Scan.active == true)
 			{
@@ -324,7 +331,14 @@ menuStatus_t uiChannelMode(uiEvent_t *ev, bool isFirstRun)
 		{
 			if (ev->hasEvent)
 			{
-				handleEvent(ev);
+				if (uiDataGlobal.Scan.toneActive)
+				{
+					toneScanKeys(ev);
+				}
+				else
+				{
+					handleEvent(ev);
+				}
 			}
 		}
 
@@ -531,6 +545,12 @@ void uiChannelModeLoadChannelData(bool useChannelDataInMemory, bool loadVoicePro
 	bool wasLoadingZone = (currentChannelData->rxFreq == 0x00);
 #endif
 	int previousSelectedChannelNumber = uiDataGlobal.currentSelectedChannelNumber;
+
+	// A tone scan is for the channel as it was: reading it again ends the scan (KD7YCX).
+	if (uiDataGlobal.Scan.toneActive)
+	{
+		uiVFOModeToneScanStop();
+	}
 
 	uiDataGlobal.currentSelectedChannelNumber = codeplugGetLastUsedChannelNumberInCurrentZone();
 
@@ -864,6 +884,12 @@ void uiChannelModeUpdateScreen(int txTimeSecs)
 					uiUtilityDisplayInformation(nameBuf, DISPLAY_INFO_CONTACT, (trxTransmissionEnabled ? DISPLAY_Y_POS_CONTACT_TX : -1));
 				}
 
+			}
+			else if (uiDataGlobal.Scan.toneActive && (uiDataGlobal.displayChannelSettings == false))
+			{
+				// The tone the scan is trying, as the VFO shows it (KD7YCX)
+				snprintf(buffer, SCREEN_LINE_BUFFER_SIZE, "CTCSS %3d.%dHz", currentChannelData->rxTone / 10, currentChannelData->rxTone % 10);
+				uiUtilityDisplayInformation(buffer, DISPLAY_INFO_CONTACT, -1);
 			}
 
 			displayRender();
@@ -2658,6 +2684,11 @@ static void scanStop(bool loadChannel)
 
 void uiChannelModeStopScanning(void)
 {
+	if (uiDataGlobal.Scan.toneActive)
+	{
+		uiVFOModeToneScanStop(); // the tone it had back (KD7YCX)
+	}
+
 	uiDataGlobal.Scan.active = false;
 	uiDataGlobal.displayQSOState = QSO_DISPLAY_DEFAULT_SCREEN; // Force screen refresh
 
@@ -2673,6 +2704,46 @@ void uiChannelModeStopScanning(void)
 bool uiChannelModeIsScanning(void)
 {
 	return uiDataGlobal.Scan.active;
+}
+
+// The VFO's Tone scan run on this channel, for the USB link (aprsKissRadio.c
+// starts it with uiVFOModeToneScanStart()). The tone heard is the one the
+// channel sends and waits for from then on: written to the codeplug at once,
+// as the PC asks, so that it is there the next time. (KD7YCX)
+static void toneScan(void)
+{
+	int step = uiVFOModeToneScanStep();
+
+	if (step == TONE_SCAN_WAITING)
+	{
+		return;
+	}
+
+	if (step == TONE_SCAN_FOUND)
+	{
+		struct_codeplugChannel_t data;
+
+		trxSetAnalogFilterLevel(nonVolatileSettings.analogFilterLevel); // as after a tone scan ended by a key
+		codeplugChannelGetDataForIndex(uiDataGlobal.currentSelectedChannelNumber, &data);
+		data.rxTone = currentChannelData->rxTone;
+		data.txTone = currentChannelData->txTone;
+		codeplugChannelSaveDataForIndex(uiDataGlobal.currentSelectedChannelNumber, &data);
+	}
+
+	uiDataGlobal.displayQSOState = QSO_DISPLAY_DEFAULT_SCREEN;
+	uiChannelModeUpdateScreen(0);
+}
+
+// As on the VFO: while the tone scan runs, a key or the knob ends it (the tone
+// the channel had back) and does nothing else.
+static void toneScanKeys(uiEvent_t *ev)
+{
+	if (((ev->events & BUTTON_EVENT) && BUTTONCHECK_SHORTUP(ev, BUTTON_ORANGE)) ||
+			((ev->keys.key != 0) && (ev->keys.event & KEY_MOD_UP)))
+	{
+		uiChannelModeStopScanning();
+		uiChannelModeUpdateScreen(0);
+	}
 }
 
 // A channel number half typed on the keypad ("Goto 12"), for the USB link: the
@@ -2697,12 +2768,18 @@ bool uiChannelModeScanStart(void)
 	return uiDataGlobal.Scan.active;
 }
 
-// Ends the scan as a key does, and stays on the channel the scan is on.
+// Ends the scan as a key does, and stays on the channel the scan is on; a tone
+// scan as well, with the channel's tone back.
 void uiChannelModeScanStop(void)
 {
 	if (uiDataGlobal.Scan.active)
 	{
 		scanStop(true);
+	}
+	else if (uiDataGlobal.Scan.toneActive)
+	{
+		uiChannelModeStopScanning();
+		uiChannelModeUpdateScreen(0);
 	}
 }
 

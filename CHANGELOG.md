@@ -6,8 +6,22 @@ Each version says what it is built on, so that a version number alone identifies
 
 **Added**
 
+- Each packet passed to the OpenGD77 Companion now comes with the strength it was heard at: the strongest reading of the radio's signal meter while that packet was on the air. Other APRS programs on the USB KISS setting get the packets as before.
+
 - Talk groups for the OpenGD77 Companion (link version 11): the Companion now sees the talk groups in each of the radio's TG lists, and how many channels use each list, can write a TG list, making a contact for any talk group the radio has none for, and can name a talk group (its contact). That is how its New and Edit window sets a DMR channel's talk groups.
 - A DMR channel with a TG list now starts on its own talk group (its contact) whenever the radio comes to it, instead of the place in the list the last channel was left at. Left and Right still switch talk groups as before. Channels whose contact is not in their TG list behave as before.
+
+- The offset and the tones for the OpenGD77 Companion: the radio tells the Companion the frequency it transmits on and the tones it sends and waits for, on the VFO and on a channel, so the Companion's display shows them.
+- A PL tone scan started from the Companion, on the VFO or on a stored channel: the radio's own Tone scan (the VFO's quick menu), for PL tones. The tone it finds is the one the radio sends and waits for from then on; on a stored channel it is saved into the channel at once.
+
+- The radio acknowledges APRS messages addressed to it, so the station that sent one sees it as delivered and stops sending it again. It answers once the message has not been heard again for a moment and the channel is clear, and answers a digipeater's copy only once. While the OpenGD77 Companion is connected, the Companion answers instead, as before.
+
+**Changed**
+
+- The Tone scan moves on to the next tone only while a signal is above the squelch; with nothing on the channel it waits on the tone it is trying. Before, it went on stepping through the tones while there was nothing to hear.
+- A message counts as addressed to the radio only when it carries the radio's callsign with the SSID the radio sends with (the channel's APRS configuration, else the first one). Before, any SSID of the callsign was taken, so a message meant for another of your stations (your handheld, your home station) showed up on this radio too.
+- A message identifier in the newer `{MM}AA` form is read up to the second brace, and only its letters and digits are taken: some radios end a message with a carriage return, which the acknowledgement would have quoted.
+- A repeater tuned from the Companion (a tone, or an offset) keeps its tones: the VFO's APRS setting is turned off, as the radio wipes the tones of a VFO that has one. Before, Tune radio on a repeater with a tone left the VFO with no tone when APRS was on for it, and its beacons would have gone into the repeater.
 
 - Connected packet over the USB KISS link: the radio now passes every AX.25 frame it hears to the computer, the short frames that open, acknowledge and close a connection included (they have no protocol byte and were dropped as too short). Packet programs such as Winlink Express (Packet WL2K over a KISS TNC) can use the radio as a 1200 baud packet modem; their packet length must be 128 or less. Frames that are not APRS go to the computer only: not into the APRS log, and no beep.
 

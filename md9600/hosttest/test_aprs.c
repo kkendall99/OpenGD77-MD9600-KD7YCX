@@ -76,6 +76,7 @@ static int  beeps = 0;     // every beep
 static int  nackBeeps = 0; // the "no" beeps among them
 static bool beepSinceKey = false;
 void soundSetMelody(const int16_t *melody) { beeps++; beepSinceKey = true; if (melody == MELODY_NACK_BEEP) { nackBeeps++; } }
+bool soundMelodyIsPlaying(void) { return false; } // a beep here is over at once
 
 uiDataGlobal_t uiDataGlobal = { 0 };
 settingsStruct_t nonVolatileSettings = { GPS_MODE_OFF, 0x7F000000, 0, 0, 0 };
@@ -383,6 +384,7 @@ static int      simScanStarts = 0;    // scans started and stopped for the PC
 static int      simScanStops = 0;
 
 int kissRadioScanState(void) { return simScan; }
+bool kissRadioToneScanning(void) { return false; } // the VFO's tone scan is not simulated
 
 static void simScanSet(int state)
 {
@@ -1803,6 +1805,21 @@ static const char *heard(void)
 	return ((aprsDecodeGetCount() == 1) ? aprsDecodeGetInfo(0) : "(nothing decoded)");
 }
 
+// The radio acknowledges a message to it by itself, with no PC on the link,
+// once the channel has been clear for a moment (aprsDecode.c). Where a test is
+// about something else: let that happen, and keep the acknowledgement out of
+// the audio, so that what is played next is only what the test means.
+static void letAckGo(void)
+{
+	int keyUps = simKeyUps;
+
+	audioLen = 0;
+	for (int i = 0; (i < 4000) && (simKeyUps == keyUps); i++) { simPass(false); }
+	CHECK(simKeyUps == (keyUps + 1), "the radio did not acknowledge the message to it");
+	finishTransmission();
+	audioLen = 0;
+}
+
 // One whole message: Ent, the transmission, and what a receiver made of it.
 static const char *sendAndHear(void)
 {
@@ -2024,6 +2041,11 @@ static int pcStats = 0;
 static char pcLastStat[80];
 static uint32_t pcLastStatAt = 0;
 static bool pcStatWanted = false;
+// SIG, a packet's strength, comes just before the packet in the same write:
+// kept for the packet that follows (pcLastPacketSig), and passed over.
+static char pcLastSig[40];
+static bool pcSigWaiting = false;
+static char pcLastPacketSig[40];
 static const char *pcAwaitText(uint32_t ms)
 {
 	static char text[600];
@@ -2042,6 +2064,12 @@ static const char *pcAwaitText(uint32_t ms)
 				pcLastStatAt = simMillis;
 				if (pcStatWanted == false) { continue; }
 			}
+			if ((cmd == 0x06) && (len >= 4) && (memcmp(data, "SIG ", 4) == 0))
+			{
+				snprintf(pcLastSig, sizeof(pcLastSig), "%.*s", len, (const char *) data);
+				pcSigWaiting = true;
+				continue;
+			}
 			if (cmd == 0x06)
 			{
 				memcpy(text, data, (size_t) len);
@@ -2053,6 +2081,8 @@ static const char *pcAwaitText(uint32_t ms)
 				pcPackets++;
 				memcpy(pcLastPacket, data, (size_t) len);
 				pcLastPacketLen = len;
+				snprintf(pcLastPacketSig, sizeof(pcLastPacketSig), "%s", pcSigWaiting ? pcLastSig : "");
+				pcSigWaiting = false;
 			}
 		}
 		simPass(false);
@@ -2726,7 +2756,7 @@ int main(void)
 	audioLen = 0;
 	modPacket("W7MSG", "APRS", NULL, ":KK7TST   :Hello there{12");
 	playAll();
-	audioLen = 0;
+	letAckGo();
 	modPacket("KJ7MIC-7", "S32U6T", NULL, "`(_fn\"Oj/mic-e test");       // longitude offset off: 12 07.74W
 	playAll();
 	audioLen = 0;
@@ -3171,6 +3201,7 @@ int main(void)
 		audioLen = 0;
 		modPacket("W7MSG", "APRS", NULL, ":KK7TST   :Are you there?{7");
 		playAll();
+		letAckGo();
 		CHECK((aprsDecodeGetCount() == 1) && aprsDecodeIsMessageForMe(0), "set-up: the message to reply to was not received");
 
 		memset(&ev, 0, sizeof(ev));
@@ -3380,8 +3411,9 @@ int main(void)
 		gpsData.Status = 0;
 
 		// --- With an APRS configuration in the codeplug: its SSID and path are
-		// used. Sent to this radio's own callsign, so that what comes back is
-		// what a station being written to would see.
+		// used. Sent to this radio's own address, so that what comes back is
+		// what a station being written to would see. (Its own packet: not
+		// acknowledged.)
 		memset(&simAprsConfig, 0, sizeof(simAprsConfig));
 		memcpy(simAprsConfig.name, "Mobile", 6);
 		simAprsConfig.senderSSID = 9;
@@ -3389,10 +3421,10 @@ int main(void)
 		simAprsConfig.paths[0].SSID = 2;
 		simAprsConfigCount = 1;
 		hold(KEY_RED);
-		typeText("kk7tst");
+		typeText("kk7tst-9");
 		press(KEY_DOWN);
 		typeText("test");
-		expectOnAir(":KK7TST   :test");
+		expectOnAir(":KK7TST-9 :test");
 		CHECK(strcmp(heardFrom(), "KK7TST-9") == 0, "sent as '%s', expected the configuration's SSID: KK7TST-9", heardFrom());
 		CHECK((aprsDecodeGetCount() == 1) && aprsDecodeIsMessageForMe(0) && (strcmp(aprsDecodeGetMessageText(0), "test") == 0), "the station written to would not see it as a message for it");
 
@@ -3400,7 +3432,7 @@ int main(void)
 		// channel the main loop resets the keyboard while the packet goes out;
 		// the keypad must still give letters afterwards.
 		simChannel.aprsConfigIndex = 1;
-		expectOnAir(":KK7TST   :test");
+		expectOnAir(":KK7TST-9 :test");
 		CHECK(strcmp(heardFrom(), "KK7TST-9") == 0, "sent as '%s' on a channel with an APRS configuration, expected KK7TST-9", heardFrom());
 		typeText("s");
 		CHECK(gridHas(">tests_"), "after a packet on a channel with an APRS configuration the keypad no longer types letters");
@@ -3603,6 +3635,23 @@ int main(void)
 		CHECK(pcAwaitPackets(50) == 1, "the packet heard did not go to the PC once");
 		len = axFrame(f, "W7ABC-9", "APRS", "WIDE1-1", "!4736.36N/12219.92W>\xC0 and \xDB inside");
 		CHECK((pcLastPacketLen == len) && (memcmp(pcLastPacket, f, (size_t) len) == 0), "the PC was passed a different frame from the one on the air");
+		CHECK(strcmp(pcLastPacketSig, "SIG s=-121") == 0, "the packet came with '%s', expected SIG s=-121", pcLastPacketSig);
+
+		// --- Its strength is the strongest reading while it was on the air: not
+		// a stronger station's just before it, nor what comes after
+		audioLen = 0;
+		modPacket("W7ABC-9", "APRS", "WIDE1-1", "!4736.36N/12219.92W>signal");
+		playPos = 0;
+		simRssiDbm = -60;
+		for (int i = 0; i < 300; i++) { simPass(false); }
+		simRssiDbm = -97;
+		while (playPos < audioLen) { simPass(true); }
+		simRssiDbm = -50;
+		for (int i = 0; i < 300; i++) { simPass(false); }
+		simRssiDbm = -121;
+		CHECK(pcAwaitPackets(50) == 1, "the packet for the strength did not go to the PC once");
+		CHECK(strcmp(pcLastPacketSig, "SIG s=-97") == 0, "the packet came with '%s', expected SIG s=-97", pcLastPacketSig);
+		printf("  packet > %s\n", pcLastPacketSig);
 		n = kissEncode(k, 0x00, f, len);
 		CHECK(pcStreamHas(k, n), "the frame did not reach the PC escaped as KISS requires (C0 as DB DC, DB as DB DD)");
 
@@ -3795,6 +3844,7 @@ int main(void)
 		pcSendFrame("KK7TST-9", "APOG77", NULL, ":W7ABC    :after the busy spell{C2");
 		for (int i = 0; i < 3000; i++) { simPass(false); }
 		CHECK(simKeyUps == keyUps, "the radio was keyed on a busy channel");
+		pcSay("HELLO v=1"); // every 10 seconds, as the companion does: the 30 s spell has used most of the session's 35
 		simChannelBusy = false;
 		txt = pcAwaitTx(5000);
 		CHECK(strcmp(txt, "TX ok") == 0, "after the channel cleared the companion was told '%s'", txt);
@@ -3873,6 +3923,7 @@ int main(void)
 		CHECK(strcmp(aprsKissStateName(), "on") == 0, "with USB KISS on the link is '%s'", aprsKissStateName());
 		airPacket("W7ABC-9", "APRS", NULL, "!4736.36N/12219.92W>setting on");
 		CHECK(pcAwaitPackets(50) == 1, "with USB KISS on, a packet heard did not go to the PC");
+		CHECK(pcLastPacketSig[0] == 0, "with USB KISS on and no companion, a packet came with '%s'", pcLastPacketSig);
 		keyUps = simKeyUps;
 		audioLen = 0;
 		genSilence(50);
@@ -4883,6 +4934,8 @@ int main(void)
 		CHECK((strcmp(txt, "TUNE no bad request") == 0) && (simTunes == 6), "TUNE with an empty tx: '%s', tunes %d", txt, simTunes);
 		txt = pcAsk("TUNE freq=449545000 mode=FMN sq=21 tx=444545000 txtone=D023I rxtone=D023I", "TUNE"); // the longest request there is: 73 bytes
 		CHECK((strcmp(txt, "TUNE ok") == 0) && (simChannel.rxTone == (CSS_TYPE_DCS | CSS_TYPE_DCS_INVERTED | 0x023)), "the longest TUNE: '%s', rx tone %04x", txt, simChannel.rxTone);
+		txt = pcAwaitInfo(100);
+		CHECK(strstr(txt, " tx=444545000 rxtone=D023I txtone=D023I ") != NULL, "INFO gives the VFO's transmit frequency and tones: '%s'", txt);
 		// A DMR repeater: its colour code and time slot ride along; without them the VFO's stay
 		simColour = 1;
 		simSlot = 1;
@@ -4890,7 +4943,8 @@ int main(void)
 		CHECK((strcmp(txt, "TUNE ok") == 0) && (simMode == RADIO_MODE_DIGITAL) && (simChannel.txFreq == 44250000U) && (simColour == 7) && (simSlot == 2),
 				"TUNE to a DMR repeater: '%s', tx %lu cc %d ts %d", txt, (unsigned long) simChannel.txFreq, simColour, simSlot);
 		txt = pcAwaitInfo(100);
-		CHECK(strstr(txt, " mode=DMR ") && strstr(txt, " ts=2 ") && strstr(txt, " cc=7 "), "INFO after a DMR repeater gives its slot and colour code: '%s'", txt);
+		CHECK(strstr(txt, " mode=DMR ") && strstr(txt, " ts=2 ") && strstr(txt, " cc=7 ") && strstr(txt, " tx=442500000 ") && (strstr(txt, "tone=") == NULL),
+				"INFO after a DMR repeater gives its slot, colour code and transmit frequency, and no tones: '%s'", txt);
 		txt = pcAsk("TUNE freq=446500000 mode=DMR", "TUNE"); // back where the tests below expect the VFO
 		CHECK((strcmp(txt, "TUNE ok") == 0) && (simColour == 7) && (simSlot == 2), "TUNE back to DMR, colour code and slot kept: '%s', cc %d ts %d", txt, simColour, simSlot);
 		txt = pcAsk("TUNE freq=446500000 mode=DMR cc=16", "TUNE");
@@ -5808,6 +5862,116 @@ int main(void)
 
 		for (int i = 0; i < 300; i++) { simPass(false); }
 		pcForget();
+		printf("  %s\n", ((failures > failuresBefore) ? "FAILED" : "ok"));
+	}
+
+	printf("19. Acknowledgements: the radio answers a message to its own address by itself, unless the companion holds the link\n");
+	{
+		int failuresBefore = failures;
+		const char *got;
+		int keyUps;
+		uint32_t heardAt;
+
+		resetRouteChoice();
+		simAdcFeed = FEED_AUDIO;
+		simCodecFeed = FEED_SILENT;
+		modSpaceAmp = 8000.0;
+		modNoise = 0.0;
+		simMode = RADIO_MODE_ANALOG;
+		simChannelBusy = false;
+		simChannel.aprsConfigIndex = 0;
+		simAprsConfigCount = 0;
+		simOwnCall = "KK7TST";
+		for (int i = 0; i < 11000; i++) { simPass(false); } // whatever went before is well over
+
+		// --- Answered after the digipeaters' copies have had their turn, from the radio's own address
+		aprsDecodeClear();
+		keyUps = simKeyUps;
+		airPacket("W7MSG", "APRS", NULL, ":KK7TST   :Are you there?{7");
+		CHECK((aprsDecodeGetCount() == 1) && aprsDecodeIsMessageForMe(0), "set-up: the message was not received");
+		heardAt = simMillis;
+		audioLen = 0;
+		for (int i = 0; (i < 4000) && (simKeyUps == keyUps); i++) { simPass(false); }
+		CHECK(simKeyUps == (keyUps + 1), "a message with an identifier was not acknowledged");
+		CHECK((simMillis - heardAt) >= 1000U, "acknowledged %u ms after the message: before the digipeaters' copies", (unsigned)(simMillis - heardAt));
+		finishTransmission();
+		got = heard();
+		CHECK((strcmp(got, ":W7MSG    :ack7") == 0) && (strcmp(heardFrom(), "KK7TST") == 0), "acknowledged with '%s' from '%s'", got, heardFrom());
+		printf("  on the air: %s > %s\n", heardFrom(), got);
+
+		// --- A copy straight after (a digipeater's): not answered again
+		keyUps = simKeyUps;
+		airPacket("W7MSG", "APRS", "WIDE1-1*", ":KK7TST   :Are you there?{7");
+		audioLen = 0;
+		for (int i = 0; i < 3000; i++) { simPass(false); }
+		CHECK(simKeyUps == keyUps, "a digipeater's copy of a message already acknowledged was acknowledged again");
+
+		// --- The "{MM}AA" form: the identifier ends at the second brace
+		airPacket("W7MSG", "APRS", NULL, ":KK7TST   :and again{AB}CD");
+		CHECK((aprsDecodeGetCount() >= 1) && (strcmp(aprsDecodeGetMessageId(0), "AB") == 0) && (strcmp(aprsDecodeGetMessageText(0), "and again") == 0),
+				"'{AB}CD' read as identifier '%s', text '%s'", aprsDecodeGetMessageId(0), aprsDecodeGetMessageText(0));
+		keyUps = simKeyUps;
+		audioLen = 0;
+		for (int i = 0; (i < 4000) && (simKeyUps == keyUps); i++) { simPass(false); }
+		finishTransmission();
+		got = heard();
+		CHECK(strcmp(got, ":W7MSG    :ackAB") == 0, "'{AB}CD' acknowledged with '%s'", got);
+
+		// --- A carriage return after the identifier (KJ7JC-9, 9 December): not part of it
+		for (int i = 0; i < 11000; i++) { simPass(false); }
+		airPacket("W7MSG", "APRS", NULL, ":KK7TST   :good{44\r");
+		CHECK((aprsDecodeGetCount() >= 1) && (strcmp(aprsDecodeGetMessageId(0), "44") == 0),
+				"'{44' and a carriage return read as identifier '%s'", aprsDecodeGetMessageId(0));
+		keyUps = simKeyUps;
+		audioLen = 0;
+		for (int i = 0; (i < 4000) && (simKeyUps == keyUps); i++) { simPass(false); }
+		finishTransmission();
+		got = heard();
+		CHECK(strcmp(got, ":W7MSG    :ack44") == 0, "'{44' and a carriage return acknowledged with '%s'", got);
+
+		// --- No identifier: nothing to acknowledge
+		for (int i = 0; i < 11000; i++) { simPass(false); }
+		keyUps = simKeyUps;
+		airPacket("W7MSG", "APRS", NULL, ":KK7TST   :no number on this one");
+		audioLen = 0;
+		for (int i = 0; i < 3000; i++) { simPass(false); }
+		CHECK(simKeyUps == keyUps, "a message without an identifier was acknowledged");
+
+		// --- With the SSID 9 from the APRS configuration: only KK7TST-9 is this radio
+		memset(&simAprsConfig, 0, sizeof(simAprsConfig));
+		memcpy(simAprsConfig.name, "Mobile", 6);
+		simAprsConfig.senderSSID = 9;
+		simAprsConfigCount = 1;
+		aprsDecodeClear();
+		keyUps = simKeyUps;
+		airPacket("W7MSG", "APRS", NULL, ":KK7TST   :to the bare callsign{C1");
+		airPacket("W7MSH", "APRS", NULL, ":KK7TST-7 :to another SSID{C2");
+		CHECK((aprsDecodeGetCount() == 2) && !aprsDecodeIsMessageForMe(0) && !aprsDecodeIsMessageForMe(1), "a message to KK7TST or KK7TST-7 was taken as for KK7TST-9");
+		audioLen = 0;
+		for (int i = 0; i < 3000; i++) { simPass(false); }
+		CHECK(simKeyUps == keyUps, "a message to another of this ham's stations was acknowledged");
+		airPacket("W7MSG", "APRS", NULL, ":KK7TST-9 :to this one{C3");
+		CHECK(aprsDecodeIsMessageForMe(0) && (strcmp(aprsDecodeGetMessageText(0), "to this one") == 0), "a message to KK7TST-9 was not taken as for this radio");
+		audioLen = 0;
+		for (int i = 0; (i < 4000) && (simKeyUps == keyUps); i++) { simPass(false); }
+		finishTransmission();
+		got = heard();
+		CHECK((strcmp(got, ":W7MSG    :ackC3") == 0) && (strcmp(heardFrom(), "KK7TST-9") == 0), "KK7TST-9 acknowledged with '%s' from '%s'", got, heardFrom());
+
+		// --- With the companion on the link it answers, so the radio does not
+		pcForget();
+		pcSay("HELLO v=1");
+		pcAwaitInfo(100);
+		CHECK(aprsKissCompanionIsOn(), "the companion's HELLO did not count as the companion on the link");
+		keyUps = simKeyUps;
+		airPacket("W7MSG", "APRS", NULL, ":KK7TST-9 :while the PC is on{C4");
+		audioLen = 0;
+		for (int i = 0; i < 3000; i++) { simPass(false); }
+		CHECK(simKeyUps == keyUps, "the radio acknowledged a message while the companion held the link");
+		pcSay("BYE");
+		for (int i = 0; i < 300; i++) { simPass(false); }
+		pcForget();
+		simAprsConfigCount = 0;
 		printf("  %s\n", ((failures > failuresBefore) ? "FAILED" : "ok"));
 	}
 

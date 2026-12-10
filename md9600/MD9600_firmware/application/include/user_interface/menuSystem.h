@@ -180,6 +180,12 @@ void uiVFOLoadContact(struct_codeplugContact_t *contact);
 bool uiVFOModeIsTXFocused(void);
 void uiVFOModeStopScanning(void);
 bool uiVFOModeIsScanning(void);
+bool uiVFOModeToneScanStart(void);         // the quick menu's Tone scan, PL tones only, for the USB link, on the VFO or a channel (KD7YCX)
+#define TONE_SCAN_WAITING 0                // uiVFOModeToneScanStep(): still on the same tone,
+#define TONE_SCAN_NEXT    1                // on to the next tone (draw it),
+#define TONE_SCAN_FOUND   2                // a tone heard, now sent and waited for: the scan is over
+int uiVFOModeToneScanStep(void);
+void uiVFOModeToneScanStop(void);          // ended before a tone was heard: the old tone back
 bool uiVFOModeDualWatchIsScanning(void);
 bool uiVFOModeSweepScanning(bool includePaused);
 void uiVFOSweepScanModePause(bool pause, bool forceDigitalOnPause);

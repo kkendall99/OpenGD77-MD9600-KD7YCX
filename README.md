@@ -51,7 +51,7 @@ Nothing has to be switched on. On any FM channel, whenever the squelch is open, 
 | Out | Sends an APRS message to a callsign, a WhatsApp number or an e-mail address | TA8BMO's handheld edition, adapted. New in v1.1 |
 | Both, over USB | Passes what it decodes to a program on a computer, and transmits what the program sends | **New in v1.2** |
 
-APRS **messages** addressed to you are shown and marked in the APRS Log. The radio does not acknowledge them. It is not a digipeater or an iGate.
+APRS **messages** addressed to you (your callsign with the SSID the radio sends with) are shown and marked in the APRS Log. Coming in the next release: the radio acknowledges them, so the sender sees them as delivered. While the OpenGD77 Companion is connected, the Companion acknowledges them instead. It is not a digipeater or an iGate.
 
 ### Sending messages
 
@@ -88,6 +88,8 @@ The [OpenGD77 Companion](https://github.com/kkendall99/OpenGD77-Companion) is a 
 - New zones and channels, and changes to a channel, made on the computer and written to the radio's codeplug (v1.5). Keep a copy of your codeplug first
 - A repeater a station names in its APRS packet, put in the radio's VFO with its shift and tone, or its colour code and time slot on DMR; the DMR colour code; this station's SSID (v1.5)
 - Coming in the next release: **talk groups for DMR channels**, set from the computer. Pick the talk group a channel transmits on from its list, add talk groups with their names, rename or change them; the Companion looks after the radio's TG lists and contacts. A DMR channel now always starts on its own talk group when you come to it, on the radio too
+- Coming in the next release: **the offset and PL tone** of the VFO or channel shown on the Companion's display, typed in there, and a **PL tone scan** started from the computer that finds a repeater's tone and saves it into the channel. The radio's own Tone scan now steps through the tones only while a signal breaks the squelch
+- Coming in the next release: **the signal strength of every packet**, so the Companion's map can tell stations heard direct from those heard through a digipeater, and filter them
 
 The radio keeps doing everything it did: it decodes, logs and beacons as before, with or without the program. Close the OpenGD77 CPS before starting the program; only one program at a time can use the cable. The download and its instructions are on the [Companion's page](https://github.com/kkendall99/OpenGD77-Companion).
 

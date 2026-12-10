@@ -62,8 +62,10 @@
 // and the X.25 FCS. A frame is only published if the checksum is right, so a
 // weak signal gives you nothing at all rather than garbage on the screen.
 // ---------------------------------------------------------------------------
+#include <ctype.h>
 #include <math.h>
 #include "functions/aprsDecode.h"
+#include "functions/aprs.h"
 #include "functions/aprsKiss.h"
 #include "functions/fmAudioTap.h"
 // (MD-9600 port) the capture lives in functions/fmAudioTap.c here, not fiveToneDecode.c
@@ -357,6 +359,7 @@ static char              aprsLastBadFrom[APRS_CALL_LEN + 1] = "";
 static volatile int      aprsLastBadLen = 0;
 static uint8_t           aprsLastBadBytes[3] = { 0, 0, 0 };
 static volatile int      aprsPendingLen = 0; // set by the interrupt, cleared by the tick
+static volatile uint32_t aprsPendingAt;      // when its closing flag came, for its signal strength
 
 // Set while the benchmark is driving the detector with a generated signal.
 // Declared here because the audio tap, further down, has to check it.
@@ -481,6 +484,7 @@ static void aprsFrameEnd(hdlcState_t *h)
 		int idx = (int)(h - &hdlc[0]);
 
 		memcpy(aprsPending, h->frame, (size_t)(h->len - 2)); // drop the FCS
+		aprsPendingAt = ticksGetMillis();
 		aprsPendingLen = (h->len - 2);
 		aprsGoodCount++;
 
@@ -1039,6 +1043,112 @@ static void aprsCopyText(char *out, const uint8_t *in, int inLen, int outMax)
 	out[n] = 0;
 }
 
+// (MD-9600 port) The acknowledgement of a message to this station. A station
+// that sends a message with an identifier sends it again every so often until
+// it hears "ack" and the identifier back, and only then shows it as delivered.
+// While the Companion holds the USB link it answers (core/Messages.cs), so the
+// radio does not: the two would both answer. Otherwise the radio does.
+//
+// It goes once the message has not been heard again for APRS_ACK_SETTLE_MS and
+// the channel is clear, so that digipeaters' copies of the message go first,
+// and is given up APRS_ACK_PATIENCE_MS after the last copy (the sender's next
+// try is answered instead). A copy heard within APRS_ACK_AGAIN_MS of the answer
+// going out is a digipeater's, not a new try, and is not answered again.
+#define APRS_ACK_SETTLE_MS    1500U
+#define APRS_ACK_PATIENCE_MS 15000U
+#define APRS_ACK_AGAIN_MS    10000U
+
+enum { ACK_NONE = 0, ACK_WAITING, ACK_SENT };
+
+static uint8_t  aprsAckState;
+static uint32_t aprsAckAt;                    // last copy heard (waiting), or when it went (sent)
+static char     aprsAckTo[APRS_CALL_LEN + 1]; // the sender, who the acknowledgement is addressed to
+static char     aprsAckId[6];
+
+// This station's address as a message to it carries it: the callsign, and the
+// SSID the radio sends with unless it is 0. The same as aprsSendInfoField()
+// puts on the air, so that a reply to what the radio sent reaches it.
+static void aprsOwnAddress(char *own, int size)
+{
+	char call[8];
+	char path[24];
+	uint8_t ssid = 0;
+
+	aprsGetSender(call, sizeof(call), &ssid, path, sizeof(path));
+	if ((call[0] == 0) || (ssid == 0))
+	{
+		snprintf(own, size, "%s", call);
+	}
+	else
+	{
+		snprintf(own, size, "%s-%u", call, (unsigned) ssid);
+	}
+}
+
+static void aprsAckHeard(const aprsEntry_t *entry, const char *own)
+{
+	bool same = ((strcmp(aprsAckTo, entry->from) == 0) && (strcmp(aprsAckId, entry->msgId) == 0));
+	uint32_t now = ticksGetMillis();
+
+	if ((entry->msgId[0] == 0) || (strcmp(entry->from, own) == 0) || aprsKissCompanionIsOn())
+	{
+		return; // nothing to quote, our own packet heard back, or the Companion answers
+	}
+
+	if (same && (aprsAckState == ACK_SENT) && ((now - aprsAckAt) < APRS_ACK_AGAIN_MS))
+	{
+		return;
+	}
+
+	snprintf(aprsAckTo, sizeof(aprsAckTo), "%s", entry->from);
+	snprintf(aprsAckId, sizeof(aprsAckId), "%s", entry->msgId);
+	aprsAckState = ACK_WAITING;
+	aprsAckAt = now;
+}
+
+// From aprsDecodeTick(), every pass of the main loop.
+static void aprsAckTick(void)
+{
+	char info[24];
+	uint32_t now;
+
+	if (aprsAckState != ACK_WAITING)
+	{
+		return;
+	}
+
+	now = ticksGetMillis();
+	if (aprsKissCompanionIsOn() || ((now - aprsAckAt) >= APRS_ACK_PATIENCE_MS))
+	{
+		aprsAckState = ACK_NONE;
+		return;
+	}
+
+	// The beep for the message plays first: a melody would sound into the packet.
+	if (((now - aprsAckAt) < APRS_ACK_SETTLE_MS) || aprsRadioIsBusy() || aprsChannelIsBusy() || soundMelodyIsPlaying())
+	{
+		return;
+	}
+
+	// Scanning, on DMR, or a receive-only channel: not sent now, the next try is answered.
+	if (aprsSendCheck() != NULL)
+	{
+		aprsAckState = ACK_NONE;
+		return;
+	}
+
+	snprintf(info, sizeof(info), ":%-9s:ack%s", aprsAckTo, aprsAckId);
+	if (aprsSendInfoField(info))
+	{
+		aprsAckState = ACK_SENT;
+		aprsAckAt = now;
+	}
+	else
+	{
+		aprsAckState = ACK_NONE;
+	}
+}
+
 // Works out whether a packet is an APRS message meant for this station.
 //
 // The format is fixed: a colon, exactly nine characters of addressee padded
@@ -1047,13 +1157,14 @@ static void aprsCopyText(char *out, const uint8_t *in, int inLen, int outMax)
 // not negotiable - a shorter callsign is padded - so the second colon must land
 // at offset ten, and that alone rules out most other packet types.
 //
-// The addressee carries the SSID, as in TA8BMO-7. Our own callsign comes from
-// the radio name and the SSID from the APRS configuration, so both are compared:
-// a message to the bare callsign is accepted as well, since that is what a
-// station replying by hand will usually type.
+// (MD-9600 port) The addressee has to be this station exactly, SSID and all
+// (aprsOwnAddress()). In APRS the SSID is part of the address: KD7YCX-9 and
+// KD7YCX are two stations of one ham, each answering its own messages, so one
+// to the bare callsign, or to another SSID, is for another of them. TA8BMO's
+// handheld took any SSID of its callsign.
 static void aprsExamineMessage(aprsEntry_t *entry)
 {
-	char myCall[APRS_CALL_LEN + 1];
+	char own[APRS_CALL_LEN + 1];
 	char addressee[12];
 	int n = 0;
 	int textAt;
@@ -1076,48 +1187,28 @@ static void aprsExamineMessage(aprsEntry_t *entry)
 	}
 	addressee[n] = 0;
 
-	codeplugGetRadioName(myCall);
-	myCall[6] = 0;
-	for (int i = 0; myCall[i] != 0; i++)
+	aprsOwnAddress(own, sizeof(own));
+	if ((own[0] == 0) || (strcmp(addressee, own) != 0))
 	{
-		if (myCall[i] == ' ')
-		{
-			myCall[i] = 0;
-			break;
-		}
-	}
-
-	{
-		int myLen = (int) strlen(myCall);
-		bool match = false;
-
-		if (strcmp(addressee, myCall) == 0)
-		{
-			match = true; // addressed to the bare callsign
-		}
-		else if ((strncmp(addressee, myCall, (size_t) myLen) == 0) && (addressee[myLen] == '-'))
-		{
-			match = true; // callsign plus an SSID
-		}
-
-		if (!match)
-		{
-			return;
-		}
+		return;
 	}
 
 	entry->forMe = 1;
 	textAt = 11;
 	entry->textAt = (uint8_t) textAt;
 
-	// A trailing brace introduces the identifier to acknowledge.
+	// A trailing brace introduces the identifier to acknowledge. In the newer
+	// "{MM}AA" form a second brace ends it, and what follows acknowledges a
+	// message of ours in passing. The identifier is letters and digits only:
+	// some radios end the message with a carriage return or spaces, and an
+	// acknowledgement that quoted those would not match (KJ7JC-9, 9 December).
 	for (int i = textAt; entry->info[i] != 0; i++)
 	{
 		if (entry->info[i] == '{')
 		{
 			int k = 0;
 
-			for (int j = (i + 1); (entry->info[j] != 0) && (k < (int)(sizeof(entry->msgId) - 1)); j++)
+			for (int j = (i + 1); isalnum((unsigned char) entry->info[j]) && (k < (int)(sizeof(entry->msgId) - 1)); j++)
 			{
 				entry->msgId[k++] = entry->info[j];
 			}
@@ -1126,6 +1217,8 @@ static void aprsExamineMessage(aprsEntry_t *entry)
 			break;
 		}
 	}
+
+	aprsAckHeard(entry, own);
 }
 
 // Mic-E, which most Kenwood and Yaesu handhelds send, splits the position: the
@@ -1344,6 +1437,8 @@ void aprsDecodeTick(bool hasSignal)
 {
 	(void) hasSignal;
 
+	aprsAckTick();
+
 	if (aprsPendingLen > 0)
 	{
 		int len = aprsPendingLen;
@@ -1355,7 +1450,7 @@ void aprsDecodeTick(bool hasSignal)
 		{
 			aprsPublish(aprsPending, len);
 		}
-		aprsKissOfferDecoded(aprsPending, len); // to the PC, while the USB link is on
+		aprsKissOfferDecoded(aprsPending, len, aprsPendingAt); // to the PC, while the USB link is on
 		aprsPendingLen = 0;
 		fmAudioTapNoteDecode(); // whichever audio route carried this one is the one that works
 

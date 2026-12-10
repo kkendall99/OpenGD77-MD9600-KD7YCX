@@ -124,6 +124,13 @@
 #define KISS_STAT_SAMPLE_MS     25U    // how often the lights and the meter are looked at: as often as the radio reads its meter
 #define KISS_STAT_CHANGE_MS     50U    // the soonest one STAT follows another, when a light or the power has changed
 #define KISS_STAT_METER_MS      100U   // the same when only the meter has moved
+// The meter's readings of the last 3.2 seconds, the strongest of each 50 ms,
+// so that a packet decoded can be given the strength it came in at: the
+// strongest reading while it was on the air (SIG, before the packet).
+#define KISS_METER_SLOT_MS      50U
+#define KISS_METER_SLOTS        64U    // longer than the longest frame takes, 1.8 s
+#define KISS_METER_NONE         (-128) // a slot with no reading in it
+#define KISS_DBM_NONE           (-32768)
 #define KISS_STAT_REFRESH_MS    1000U  // and when nothing has: a STAT the PC missed is put right within a second
 #define KISS_STAT_CPS_QUIET_MS  1000U  // no STAT this long after a CPS request, so that its answer does not find the port busy
 #define KISS_AUDIO_AWAY_MS      200U   // the main loop away this long: the sound that waited is too old to send
@@ -217,6 +224,10 @@ static uint8_t           kissInfoSquelch;            // 1 to 21 as the radio cou
 static uint8_t           kissInfoSlot;               // the DMR time slot, 1 or 2; 0 on FM
 static int8_t            kissInfoColour;             // the DMR colour code, 0 to 15; -1 on FM
 static int16_t           kissInfoShown;              // the channel's number as the radio's screen gives it; 0 in the VFO
+static uint32_t          kissInfoTx;                 // the frequency it transmits on, as rxFreq: a repeater's offset
+static uint16_t          kissInfoRxTone;             // its tones, as the codeplug holds them
+static uint16_t          kissInfoTxTone;
+static bool              kissInfoToneScan;           // the VFO's scan for a tone is running
 static uint8_t           kissScanSeen;               // the scan as the last look for a new INFO found it
 static const char       *kissAnswer;                 // "ok" or a refusal, waiting to go to the companion,
 static const char       *kissAnswerTo;               // and the request it answers: SELECT, SCAN, MODE, POWER, SQUELCH, SLOT, TUNE, SKIP, NEWZONE, NEWCH, EDITCH, TGLISTSET, TGNAME, AUDIO or PTT
@@ -247,6 +258,10 @@ static int               kissListCursor;
 static int               kissListCount;              // lines sent so far
 static uint8_t           kissHeld[KISS_FRAME_MAX];   // the last packet decoded, waiting to go to the PC
 static uint16_t          kissHeldLen;
+static int16_t           kissHeldDbm;                // its strength, KISS_DBM_NONE when not known
+static int8_t            kissMeterSlot[KISS_METER_SLOTS]; // see KISS_METER_SLOT_MS
+static uint32_t          kissMeterLastSlot;          // the slot the last reading went in (milliseconds / 50)
+static bool              kissMeterAny;               // the slots have been cleared and hold readings
 static bool              kissUsbWaiting;
 static uint32_t          kissUsbWaitingSince;
 static uint32_t          kissToPc;
@@ -529,6 +544,11 @@ bool aprsKissLinkIsOn(void)
 	return (settingsIsOptionBitSet(BIT_USB_KISS) && (kissCpsPaused == false));
 }
 
+bool aprsKissCompanionIsOn(void)
+{
+	return ((settingsUsbMode != USB_MODE_HOTSPOT) && kissHello);
+}
+
 const char *aprsKissStateName(void)
 {
 	if (settingsUsbMode == USB_MODE_HOTSPOT)
@@ -583,7 +603,67 @@ void aprsKissCpsActivity(void)
 	kissStatCpsQuiet = true;
 }
 
-void aprsKissOfferDecoded(const uint8_t *frame, int len)
+// A reading of the meter, kept in the slot of its 50 ms. Slots passed over
+// since the last reading are emptied on the way.
+static void kissMeterNote(uint32_t now, int dBm)
+{
+	uint32_t slot = (now / KISS_METER_SLOT_MS);
+	int reading = ((dBm < -127) ? -127 : ((dBm > 127) ? 127 : dBm));
+	int8_t *at;
+
+	if ((kissMeterAny == false) || ((slot - kissMeterLastSlot) >= KISS_METER_SLOTS))
+	{
+		memset(kissMeterSlot, KISS_METER_NONE, sizeof(kissMeterSlot));
+	}
+	else
+	{
+		while (kissMeterLastSlot != slot)
+		{
+			kissMeterLastSlot++;
+			kissMeterSlot[kissMeterLastSlot % KISS_METER_SLOTS] = KISS_METER_NONE;
+		}
+	}
+	kissMeterAny = true;
+	kissMeterLastSlot = slot;
+	at = &kissMeterSlot[slot % KISS_METER_SLOTS];
+	if ((*at == KISS_METER_NONE) || (reading > *at))
+	{
+		*at = (int8_t) reading;
+	}
+}
+
+// The strongest reading from `from` to `to` (milliseconds), KISS_DBM_NONE when
+// the meter was not read then (no session: nobody to tell).
+static int kissMeterPeak(uint32_t from, uint32_t to)
+{
+	uint32_t first = (from / KISS_METER_SLOT_MS);
+	uint32_t last = (to / KISS_METER_SLOT_MS);
+	int best = KISS_DBM_NONE;
+
+	if (kissMeterAny == false)
+	{
+		return KISS_DBM_NONE;
+	}
+	if ((last - first) >= KISS_METER_SLOTS)
+	{
+		first = (last - (KISS_METER_SLOTS - 1U));
+	}
+	for (uint32_t slot = first; slot != (last + 1U); slot++)
+	{
+		if ((kissMeterLastSlot - slot) >= KISS_METER_SLOTS)
+		{
+			continue; // not read yet, or so long ago that the slot holds a later one
+		}
+		int reading = kissMeterSlot[slot % KISS_METER_SLOTS];
+		if ((reading != KISS_METER_NONE) && ((best == KISS_DBM_NONE) || (reading > best)))
+		{
+			best = reading;
+		}
+	}
+	return best;
+}
+
+void aprsKissOfferDecoded(const uint8_t *frame, int len, uint32_t endedAt)
 {
 	if ((aprsKissLinkIsOn() == false) || (len <= 0) || (len > KISS_FRAME_MAX))
 	{
@@ -598,6 +678,12 @@ void aprsKissOfferDecoded(const uint8_t *frame, int len)
 
 	memcpy(kissHeld, frame, (size_t) len);
 	kissHeldLen = (uint16_t) len;
+
+	// On the air for its bytes, the checksum and a flag, 8 bits each at 1200
+	// baud: 6.7 ms a byte, taken as 7 for bits stuffed in. A little early
+	// falls in its own preamble, never in the transmission before it.
+	uint32_t onAir = ((uint32_t) (len + 3) * 7U);
+	kissHeldDbm = (int16_t) kissMeterPeak((endedAt - onAir), endedAt);
 }
 
 // The channel and sender as INFO reports them, read when INFO is due.
@@ -605,6 +691,10 @@ static void kissInfoSnapshot(void)
 {
 	aprsGetSender(kissInfoCall, sizeof(kissInfoCall), &kissInfoSsid, kissInfoPath, sizeof(kissInfoPath));
 	kissInfoFreq = currentChannelData->rxFreq;
+	kissInfoTx = currentChannelData->txFreq;
+	kissInfoRxTone = currentChannelData->rxTone;
+	kissInfoTxTone = currentChannelData->txTone;
+	kissInfoToneScan = kissRadioToneScanning();
 	kissInfoMode = trxGetMode();
 	kissInfoConfig = currentChannelData->aprsConfigIndex;
 	kissInfoWide = kissRadioWide();
@@ -1239,6 +1329,10 @@ static void kissHandleCompanionMessage(uint32_t now)
 		{
 			ask = KISS_SCAN_ASK_CONTINUE;
 		}
+		else if (kissIsWord(what, "tone"))
+		{
+			ask = KISS_SCAN_ASK_TONE;
+		}
 
 		kissAnswerTo = "SCAN";
 		if (ask < 0)
@@ -1531,6 +1625,34 @@ static int kissInfoText(char *text, int size)
 		n += snprintf(&text[n], (size_t)(size - n), " au=%d", (usbAudioIsOn() ? 1 : 0));
 	}
 
+	// The frequency it transmits on, when it is not the one it listens on
+	// (a repeater's offset), and on FM the tones it has: absent when there
+	// is none, as kissToneText() writes them otherwise.
+	if ((kissInfoTx != 0) && (kissInfoTx != kissInfoFreq) && (n < (size - 16)))
+	{
+		n += snprintf(&text[n], (size_t)(size - n), " tx=%lu", (unsigned long) (kissInfoTx * 10U));
+	}
+	if (kissInfoMode == RADIO_MODE_ANALOG)
+	{
+		char tone[8];
+
+		if ((kissInfoRxTone != CODEPLUG_CSS_TONE_NONE) && (kissInfoRxTone != 0) && (n < (size - 16)))
+		{
+			kissToneText(kissInfoRxTone, tone);
+			n += snprintf(&text[n], (size_t)(size - n), " rxtone=%s", tone);
+		}
+		if ((kissInfoTxTone != CODEPLUG_CSS_TONE_NONE) && (kissInfoTxTone != 0) && (n < (size - 16)))
+		{
+			kissToneText(kissInfoTxTone, tone);
+			n += snprintf(&text[n], (size_t)(size - n), " txtone=%s", tone);
+		}
+		// The VFO's scan for a tone: rxtone= is the tone it is trying.
+		if (kissInfoToneScan && (n < (size - 16)))
+		{
+			n += snprintf(&text[n], (size_t)(size - n), " tscan=1");
+		}
+	}
+
 	if (kissRadioLocation(&lat, &lon) && (n < (size - 40)))
 	{
 		n += snprintf(&text[n], (size_t)(size - n), " lat=");
@@ -1644,6 +1766,7 @@ static void kissStatSample(uint32_t now)
 	kissStatPower = power;
 	kissStatScan = (uint8_t) kissRadioScanState();
 	kissStatDbmNow = (int16_t) dBm;
+	kissMeterNote(now, dBm);
 	if ((kissStatDbmHeld == false) || (dBm > kissStatDbm))
 	{
 		kissStatDbm = (int16_t) dBm;
@@ -1685,7 +1808,7 @@ static void kissUsbOut(uint32_t now)
 {
 	uint8_t *out = (uint8_t *) usbComSendBuf; // free between requests: CDC_Transmit_FS() copies it before returning
 	kissOut_t what = OUT_NOTHING;
-	char text[256];
+	char text[320];
 	int len = 0;
 	int listCursor = kissListCursor;
 	bool listEnded = false;
@@ -1726,7 +1849,14 @@ static void kissUsbOut(uint32_t now)
 	else if (kissHeldLen > 0)
 	{
 		what = OUT_PACKET;
-		len = kissFrame(out, KISS_CMD_DATA, kissHeld, kissHeldLen);
+		if (kissHello && (kissHeldDbm != KISS_DBM_NONE))
+		{
+			// Its strength first, in the same write, so that the two cannot be
+			// parted. Other programs (the setting's link) get the packet alone.
+			snprintf(text, sizeof(text), "SIG s=%d", (int) kissHeldDbm);
+			len = kissFrame(out, KISS_CMD_COMPANION, (const uint8_t *) text, strlen(text));
+		}
+		len += kissFrame(&out[len], KISS_CMD_DATA, kissHeld, kissHeldLen);
 	}
 	else if (kissHello && (kissStatCpsQuiet == false) && (usbAudioPeek((uint8_t *) text) > 0))
 	{
@@ -1963,6 +2093,8 @@ void aprsKissTick(void)
 			kissInfoCheckAt = now;
 			kissRadioWhere(&zone, &channel, name);
 			if ((currentChannelData->rxFreq != kissInfoFreq) || (trxGetMode() != kissInfoMode) || (currentChannelData->aprsConfigIndex != kissInfoConfig) ||
+					(currentChannelData->txFreq != kissInfoTx) || (currentChannelData->rxTone != kissInfoRxTone) || (currentChannelData->txTone != kissInfoTxTone) ||
+					(kissRadioToneScanning() != kissInfoToneScan) ||
 					(kissRadioWide() != kissInfoWide) || (kissRadioSquelch() != kissInfoSquelch) ||
 					(kissRadioSlot() != kissInfoSlot) || (kissRadioColourCode() != kissInfoColour) || (kissRadioChannelShown() != kissInfoShown) ||
 					(zone != kissInfoZone) || (channel != kissInfoChannel) || (strcmp(name, kissInfoName) != 0))

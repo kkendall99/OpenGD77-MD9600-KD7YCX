@@ -120,6 +120,7 @@ extern volatile bool trxIsTransmittingDMR;
 extern volatile uint32_t trxDMRstartTime;
 
 bool trxCarrierDetected(RadioDevice_t deviceId);
+bool trxAnalogSignalPresent(void); // FM: a signal above the squelch, as trxCheckAnalogSquelch() last found it, tone or not (KD7YCX)
 bool trxCheckDigitalSquelch(RadioDevice_t deviceId);
 bool trxCheckAnalogSquelch(void);
 void trxResetSquelchesState(RadioDevice_t deviceId);

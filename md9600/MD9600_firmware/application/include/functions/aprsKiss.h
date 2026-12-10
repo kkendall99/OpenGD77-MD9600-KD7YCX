@@ -75,8 +75,9 @@ bool aprsKissUsbReceive(const uint8_t *buf, uint32_t len);
 void aprsKissTick(void);
 
 // From aprsDecodeTick(): a packet just decoded, as the raw AX.25 frame without
-// its checksum. Passed to the PC while the link is on.
-void aprsKissOfferDecoded(const uint8_t *frame, int len);
+// its checksum, and when its last flag came (ticksGetMillis()). Passed to the
+// PC while the link is on; the companion gets its signal strength before it.
+void aprsKissOfferDecoded(const uint8_t *frame, int len, uint32_t endedAt);
 
 // From usb_com.c, at the points where the firmware already stops and restarts
 // the GPS's NMEA output for the CPS: C 0 or C 254 (begin), C 7 (end), and every
@@ -88,6 +89,11 @@ void aprsKissCpsActivity(void);
 // True while packets go to the PC and are taken from it. gps.c holds its NMEA
 // lines back while this is true, so that they do not land between KISS frames.
 bool aprsKissLinkIsOn(void);
+
+// (MD-9600 port) True while the OpenGD77 Companion holds the link (it said
+// HELLO within the last 35 seconds). It acknowledges the messages addressed to
+// this station itself, so the radio leaves that to it.
+bool aprsKissCompanionIsOn(void);
 
 // For the diagnostics page: "off", "on" (by the USB KISS setting), "PC" (a
 // program said HELLO), "CPS" (paused for the CPS) or "HS" (hotspot mode); and

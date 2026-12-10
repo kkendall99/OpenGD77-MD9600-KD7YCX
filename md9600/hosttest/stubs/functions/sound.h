@@ -8,5 +8,6 @@ extern const int16_t MELODY_ERROR_BEEP[];
 #define AUDIO_AMP_MODE_RF 0x02
 uint8_t getAudioAmpStatus(void);
 void soundSetMelody(const int16_t *melody);
+bool soundMelodyIsPlaying(void);
 void soundStartDMA(void);
 #endif

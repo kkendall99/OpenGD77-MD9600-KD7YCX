@@ -96,12 +96,14 @@ bool kissRadioWide(void);
 #define KISS_SCAN_MOVING   1
 #define KISS_SCAN_STOPPED  2
 int kissRadioScanState(void);
+bool kissRadioToneScanning(void); // the VFO's scan for a tone (KISS_SCAN_ASK_TONE) is running
 
 // What the PC asks of the scan: the keys of the radio's own channel screen.
 #define KISS_SCAN_ASK_START     0 // scan the zone the radio is on, as Up held does
 #define KISS_SCAN_ASK_STOP      1 // end the scan and stay on the channel, as any other key does
 #define KISS_SCAN_ASK_NUISANCE  2 // leave the channel it has stopped on out of this scan and go on: the Right key
 #define KISS_SCAN_ASK_CONTINUE  3 // go on from the channel it has stopped on, which stays in the scan
+#define KISS_SCAN_ASK_TONE      4 // on the VFO, on FM: find a signal's PL tone, as the VFO quick menu's Tone scan does
 // NULL when done; otherwise why not, in a few words for the PC.
 const char *kissRadioScan(int ask);
 

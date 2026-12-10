@@ -472,6 +472,14 @@ bool trxCheckDigitalSquelch(RadioDevice_t deviceId)
 	return radioDevice->digitalSignalReceived;
 }
 
+// What the main loop's trxCheckAnalogSquelch() last found, without reading the
+// receiver again: a signal stronger than the squelch, whether or not it sends
+// the tone waited for (KD7YCX).
+bool trxAnalogSignalPresent(void)
+{
+	return radioDevices[RADIO_DEVICE_PRIMARY].analogSignalReceived;
+}
+
 void trxTerminateCheckAnalogSquelch(RadioDevice_t deviceId)
 {
 	disableAudioAmp(AUDIO_AMP_MODE_RF);

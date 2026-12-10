@@ -225,6 +225,12 @@ int kissRadioScanState(void)
 	return (uiDataGlobal.Scan.toneActive ? KISS_SCAN_MOVING : KISS_SCAN_OFF);
 }
 
+// The scan for a tone, on the VFO or a channel, which keeps moving until a tone is heard.
+bool kissRadioToneScanning(void)
+{
+	return uiDataGlobal.Scan.toneActive;
+}
+
 // Screens that only show something, and the channel and VFO screens: leaving
 // them loses nothing. Any other (Radio Setup, a channel's or contact's details,
 // an options page, a dialog, the transmit screen) holds work the person at the
@@ -401,7 +407,8 @@ const char *kissRadioSelect(int zone, int channel)
 // The PC's Scan, Nuisance and Continue buttons. The scan is the channel
 // screen's own, worked as its keys work it (uiChannelMode.c): the zone the
 // radio is on, the channels the codeplug does not mark to be skipped. A scan
-// of the VFO's can be seen and stopped from the PC, not started or moved on.
+// of the VFO's can be seen and stopped from the PC, not started or moved on;
+// the scan for a tone is started on the VFO or a channel.
 const char *kissRadioScan(int ask)
 {
 	bool scanning = (kissRadioScanState() != KISS_SCAN_OFF);
@@ -472,6 +479,68 @@ const char *kissRadioScan(int ask)
 				}
 			}
 			return NULL;
+
+		// The VFO quick menu's Tone scan, for the PL tones: the receiver waits
+		// for each in turn, and stops on the one a signal heard sends, which
+		// becomes the tone the VFO, or the channel, sends and waits for (on a
+		// channel, written to the codeplug: uiChannelMode.c). Stopped before
+		// that, it keeps the tone it had.
+		case KISS_SCAN_ASK_TONE:
+			if (trxTransmissionEnabled || (aprsTxProgress != APRS_TX_IDLE))
+			{
+				return "transmitting";
+			}
+
+			if (scanning)
+			{
+				return "scanning";
+			}
+
+			if (kissRadioScreenCanBeLeft(menuSystemGetCurrentMenuNumber()) == false)
+			{
+				return "menu open";
+			}
+
+			if (trxGetMode() != RADIO_MODE_ANALOG)
+			{
+				return "not FM";
+			}
+
+			if (kissRadioTyping())
+			{
+				return "typing";
+			}
+
+			if (vfo == false)
+			{
+				if (menuSystemGetRootMenuNumber() != UI_CHANNEL_MODE)
+				{
+					return "menu open";
+				}
+
+				// A channel the radio is not really on, or whose tone it does not use.
+				if (currentZone.NOT_IN_CODEPLUGDATA_numChannelsInZone == 0)
+				{
+					return "zone empty";
+				}
+
+				if (codeplugChannelGetFlag(&channelScreenChannelData, CHANNEL_FLAG_OUT_OF_BAND) != 0)
+				{
+					return "out of band";
+				}
+
+				if (channelScreenChannelData.aprsConfigIndex != 0)
+				{
+					return "APRS channel";
+				}
+			}
+
+			if (menuSystemGetCurrentMenuNumber() != menuSystemGetRootMenuNumber())
+			{
+				menuSystemPopAllAndDisplaySpecificRootMenu(menuSystemGetRootMenuNumber(), true);
+			}
+
+			return (uiVFOModeToneScanStart() ? NULL : "not FM");
 
 		case KISS_SCAN_ASK_NUISANCE:
 		case KISS_SCAN_ASK_CONTINUE:
@@ -894,6 +963,20 @@ const char *kissRadioTune(int hz, int mode, int squelch, int txHz, int txTone, i
 		vfo->rxTone = (uint16_t) rxTone;
 	}
 	kissRadioPutMode(vfo, mode);
+
+	// A repeater (a tone, or a frequency to transmit on of its own) is for
+	// talking: a VFO with APRS on has its tones wiped each time it is loaded
+	// (uiVFOModeLoadChannelData()), and would send its beacons into the
+	// repeater, so APRS comes off the VFO. A simplex frequency without a
+	// tone keeps it: the VFO may be set for APRS on 144.390.
+	if ((mode != KISS_MODE_DMR) &&
+			(((txTone != KISS_TONE_KEEP) && (txTone != CODEPLUG_CSS_TONE_NONE)) ||
+			 ((rxTone != KISS_TONE_KEEP) && (rxTone != CODEPLUG_CSS_TONE_NONE)) ||
+			 (txFrequency != frequency)))
+	{
+		vfo->aprsConfigIndex = 0;
+	}
+
 	if ((squelch != 0) && (mode != KISS_MODE_DMR))
 	{
 		vfo->sql = (uint8_t) squelch;
@@ -1553,6 +1636,12 @@ const char *kissRadioEditChannel(int channel, const kissRadioNewChannel_t *ch)
 	if (dmr && (ch->tgList != 0) && (codeplugRxGroupGetDataForIndex(ch->tgList, &group) == false))
 	{
 		return "no such TG list";
+	}
+
+	// A tone scan on the channel would go on over what is written here.
+	if (kissRadioToneScanning())
+	{
+		kissRadioStopAnyScan();
 	}
 
 	codeplugChannelGetDataForIndex(channel, &data);

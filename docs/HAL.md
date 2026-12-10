@@ -485,6 +485,8 @@ ADC1 converts nine channels one after another, one conversion per interrupt, abo
 
 Each input is sampled about 1,000 times a second, which is far too slow for audio.
 
+**No forward or reflected power reaches the processor, so firmware cannot measure SWR** (checked 9 December 2026). All 16 external ADC pins of the STM32F405 are already used: the 8 in this table, the 2 in the ADC2 note below, PA4/PA5 as DAC outputs, PC0–PC2 as HR-C6000 interrupts and PC4 as `RF_APC_SW`. None of them carries a power detector. Whatever detector the transmit power loop has stays in the analogue circuit after DAC 2. Reading it would take a hardware change and a free ADC pin, and there is no free ADC pin.
+
 **ADC2 is initialised by the stock firmware and never used by it.** Its pins are PC3 (`RX_2T/5T`) and PA2 (`QT/DQT_IN`). `MX_ADC2_Init()` in `Core/Src/main.c` sets it up for one software-started conversion and selects **channel 2 (PA2)**, not channel 13.
 
 **The port uses ADC2 for receive audio** (`application/source/interfaces/rxAudioAdc.c`). It programs the registers directly and leaves the HAL handle `hadc2` alone:

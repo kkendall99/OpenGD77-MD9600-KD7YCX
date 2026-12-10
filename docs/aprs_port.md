@@ -122,7 +122,9 @@ An APRS message holds 67 characters of text, and every limit above comes from th
 
 **Typing** is multi-tap on the microphone keypad, done by the stock keyboard driver. The page shows the letter a key has reached before it is taken, which multi-tap cannot be used without.
 
-**Not there, as on the handheld:** the radio does not acknowledge a message it receives, and does not show whether one it sent was acknowledged. "Sent" on the page means transmitted.
+**Acknowledgements (added 9 December 2026, not on the handheld):** a message to this radio's exact address (callsign and the SSID it sends with; `aprsOwnAddress()` in `aprsDecode.c`) that carries an identifier is answered with `ack` and the identifier, from the main loop (`aprsAckTick()`), once it has not been heard again for 1.5 s and the channel is clear, through `aprsSendInfoField()`. A copy heard within 10 s of the answer is not answered again; the answer is given up 15 s after the last copy, and dropped at once when the radio may not send (scanning, DMR, receive only). While the Companion holds the link (`aprsKissCompanionIsOn()`: a HELLO within 35 s) the radio leaves it to the Companion. A program on plain KISS gets the radio's answer as well as its own. Checked in PC test section 19; not yet tried on the air.
+
+**Not there, as on the handheld:** the radio does not show whether a message it sent was acknowledged. "Sent" on the page means transmitted.
 
 **The microphone fault this turned up in v1.0.** While the squelch is open, the receive capture may hold the HR-C6000's codec register (it does on every opening of the squelch until one of the two audio routes has decoded something). Going to transmit writes that register, with the microphone bit set; on its next pass the capture then put back the value it had saved during receive, with the bit clear. As the code reads, that leaves the microphone off for the whole over, whenever PTT was pressed with the squelch open before the first decode after power-on. It was found by reading and reproduced in the PC test; nobody has reported it from a radio. The capture now leaves the register alone once the radio transmits, and the message sender releases the capture before it keys.
 
@@ -142,6 +144,7 @@ An APRS message holds 67 characters of text, and every limit above comes from th
 - *In v1.2:* the manual's topic USB to a PC names the program **OpenGD77 Companion**, its name from version 1.7 (it was APRS Companion). Nothing else changed in the firmware for 1.7; the program works without it.
 - *In v1.3 (built 6 December 2026, flashed in the user's Listen build):* link version 6, for the Listen key the companion has since its version 1.9. `AUDIO on` and `AUDIO off` during a companion's session; `au` in `INFO`; and, while on, KISS frames of command `07`, fifty a second, each a number, where the sound came from (FM or a DMR call) and 160 samples of 8 kHz sound as one byte each (G.711 mu-law). FM is taken where the decoders get the receiver's audio (`tapDeliver()` in `fmAudioTap.c`) while the speaker is on for the receiver and the radio does not transmit; a DMR call where its samples go to the C6000's converter (`soundRefillData()` in `sound.c`), on a DMR channel and without the voice prompts. A queue of four frames in the new `usbAudio.c` joins the interrupts to the main loop; a frame with no room is dropped and its number goes with it. The sound ends with the session, is not sent within a second of a CPS request, and what waited while the main loop was away (the beacon's wait for a clear channel) is thrown away. Receive only. The manual's topic USB to a PC has two lines for it. **Nobody has listened to it**: what FM sounds like through the PC, which of the two audio routes it comes by, and whether making it disturbs the decoders are for the first flash to show. The agreement with the PC: the Companion's development.md, 4.7.
 - *In v1.4:* link versions 7 (`PTT`, the PC's sound transmitted on FM and DMR) and 8 (`SKIP`, `SLOT`, `num=` and `ts=` in `INFO`, `skip=` in `CHANNEL`).
+- *Built 9 December 2026, not flashed:* `SIG s=-104` before every packet to the Companion, the strongest meter reading while the packet was on the air (the Companion's development.md 4.2).
 - *In v1.5:* link version 9 (`TUNE` takes `tx=`, `rxtone=`, `txtone=`, and on DMR `cc=` and `ts=`; `CC cc=N`; `SSID ssid=N`, written to the codeplug's APRS settings; `cc=` and `ssid=` in `INFO`) and 10 (`NEWZONE`, `NEWCH`, `TGLISTS`, `EDITCH`, which write the codeplug; `CHANNEL` lines end with `rxtone= txtone=` or `cc= ts= tg= list=`). `KISS_CTL_SIZE` 112 bytes. The full agreement is section 4 of the Companion's development.md.
 
 ### Not ported
@@ -151,7 +154,6 @@ Said plainly, so nobody goes looking:
 - **RX Recorder** (the fourth row of Logs on the handheld).
 - **Sending**: answering a 5-Tone call, sending 5-Tone, sending Morse.
 - **Channel-screen extras**: the last received code and the Morse marker shown on the channel and VFO screens.
-- **Acknowledging APRS messages**: a message addressed to the radio is shown and marked, and can be answered, but is not acknowledged. The handheld does not acknowledge either.
 - **Everything else in the TA8BMO edition**: fox hunt, tone finder, colour themes, the other languages.
 
 ## Using it
