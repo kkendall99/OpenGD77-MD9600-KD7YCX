@@ -2,7 +2,11 @@
 
 Each version says what it is built on, so that a version number alone identifies the whole lineage.
 
-## Not yet released
+## v1.6 (December 2026)
+
+Built on OpenGD77 release 20240908, with features from TA8BMO Special Edition v1.2.
+
+Flashed on one MD-9600, hardware revision V5 (9 December 2026), and used with the OpenGD77 Companion 1.14 before release: the signal strength of each packet is seen on its map. Every new request from the Companion passes the PC test, which runs the radio's own code. Images for V1, V2 and V4 are built from the same source and not yet flashed by anyone. The Companion's new features (talk groups, the offset and tone, the tone scan, the signal strength) need [OpenGD77 Companion](https://github.com/kkendall99/OpenGD77-Companion) 1.14 or later (USB link version 11).
 
 **Added**
 

@@ -4,13 +4,13 @@ Custom [OpenGD77](https://www.opengd77.com) firmware for the **TYT MD-9600** mob
 
 Together with the position beacon that OpenGD77 already sends, that makes the MD-9600 a two-way APRS radio: it beacons out, and now it also listens.
 
-**New in v1.5:** the [OpenGD77 Companion](#the-opengd77-companion) can add zones and channels to the radio, and edit a channel, from the computer; tune the radio to a repeater a station names in its APRS packet, shift, tone, colour code and all; and set the DMR colour code and this station's SSID. v1.5 also fixes the radio's own location as the Companion saw it, wrong since v1.2. v1.4 added talk on the radio from the computer (the Companion's PTT key, on FM or DMR), Scan-skip and the time slot. v1.3 fixed a freeze on DMR calls that is in every earlier version: if you use DMR, please update. See the [changelog](CHANGELOG.md).
+**New in v1.6:** the radio **acknowledges APRS messages** sent to it, so the sender sees them as delivered. With the [OpenGD77 Companion](#the-opengd77-companion): **talk groups for DMR channels** set from the computer, the **offset and PL tone** shown and typed in on the Companion's display, a **PL tone scan** that finds a repeater's tone and saves it into the channel, and the **signal strength of every packet**, so the Companion's map can tell stations heard direct from those heard through a digipeater. **Connected packet** over the USB cable, for programs such as Winlink Express. v1.5 added zones and channels made and edited from the computer, repeaters tuned from the map, the colour code and the SSID. v1.4 added talk on the radio from the computer (the Companion's PTT key, on FM or DMR), Scan-skip and the time slot. v1.3 fixed a freeze on DMR calls that is in every earlier version: if you use DMR, please update. See the [changelog](CHANGELOG.md).
 
 v1.2 made the radio work with the [OpenGD77 Companion](https://github.com/kkendall99/OpenGD77-Companion), a free Windows program, over the radio's USB cable: the stations it hears on the computer's screen, APRS messages as conversations, and the radio's channels and scan worked from the computer. See [The OpenGD77 Companion](#the-opengd77-companion). v1.1 added [sending messages](#sending-messages) typed on the microphone keypad.
 
 The decoders and menus come from the [TA8BMO Special Edition](https://github.com/TA8BMO/OpenGD77-TA8BMO), which TA8BMO wrote for the MD-UV380 family of handhelds. This project ports them to the MD-9600, a different radio with a different display, front panel and audio hardware. To our knowledge it is the first time these features have run on an MD-9600.
 
-> **Status: v1.5, early.** Flashed and used on one radio, hardware revision **V5**, where APRS reception is confirmed on the air, v1.1's message sending was tested before release, v1.2's USB link was used with the OpenGD77 Companion while it was being made, v1.3's fix for DMR calls was tested before release, v1.4's PTT from the Companion put the radio on the air on FM before release, and v1.5 was flashed and used with the Companion before release. Images for revisions V1, V2 and V4 are built from the same source and have not yet been flashed by anyone. See [What is proven](#what-is-proven-and-what-is-not). Reports from other radios are very welcome.
+> **Status: v1.6, early.** Flashed and used on one radio, hardware revision **V5**, where APRS reception is confirmed on the air, v1.1's message sending was tested before release, v1.2's USB link was used with the OpenGD77 Companion while it was being made, v1.3's fix for DMR calls was tested before release, v1.4's PTT from the Companion put the radio on the air on FM before release, and v1.5 and v1.6 were flashed and used with the Companion before release. Images for revisions V1, V2 and V4 are built from the same source and have not yet been flashed by anyone. See [What is proven](#what-is-proven-and-what-is-not). Reports from other radios are very welcome.
 
 **Download:** the [latest release](https://github.com/kkendall99/OpenGD77-MD9600-KD7YCX/releases/latest) has a ready-built zip for each hardware revision. You do not need a compiler, and you do not unpack the zip: the firmware loader opens it as it is. [Installing](#installing) has the steps.
 
@@ -51,7 +51,7 @@ Nothing has to be switched on. On any FM channel, whenever the squelch is open, 
 | Out | Sends an APRS message to a callsign, a WhatsApp number or an e-mail address | TA8BMO's handheld edition, adapted. New in v1.1 |
 | Both, over USB | Passes what it decodes to a program on a computer, and transmits what the program sends | **New in v1.2** |
 
-APRS **messages** addressed to you (your callsign with the SSID the radio sends with) are shown and marked in the APRS Log. Coming in the next release: the radio acknowledges them, so the sender sees them as delivered. While the OpenGD77 Companion is connected, the Companion acknowledges them instead. It is not a digipeater or an iGate.
+APRS **messages** addressed to you (your callsign with the SSID the radio sends with) are shown and marked in the APRS Log, and the radio acknowledges them, so the sender sees them as delivered (v1.6). While the OpenGD77 Companion is connected, the Companion acknowledges them instead. It is not a digipeater or an iGate.
 
 ### Sending messages
 
@@ -87,13 +87,13 @@ The [OpenGD77 Companion](https://github.com/kkendall99/OpenGD77-Companion) is a 
 - Scan-skip: leave channels out of the radio's scan, from the computer (v1.4). This writes the channel's skip setting in the radio's codeplug, as its channel details screen does
 - New zones and channels, and changes to a channel, made on the computer and written to the radio's codeplug (v1.5). Keep a copy of your codeplug first
 - A repeater a station names in its APRS packet, put in the radio's VFO with its shift and tone, or its colour code and time slot on DMR; the DMR colour code; this station's SSID (v1.5)
-- Coming in the next release: **talk groups for DMR channels**, set from the computer. Pick the talk group a channel transmits on from its list, add talk groups with their names, rename or change them; the Companion looks after the radio's TG lists and contacts. A DMR channel now always starts on its own talk group when you come to it, on the radio too
-- Coming in the next release: **the offset and PL tone** of the VFO or channel shown on the Companion's display, typed in there, and a **PL tone scan** started from the computer that finds a repeater's tone and saves it into the channel. The radio's own Tone scan now steps through the tones only while a signal breaks the squelch
-- Coming in the next release: **the signal strength of every packet**, so the Companion's map can tell stations heard direct from those heard through a digipeater, and filter them
+- **Talk groups for DMR channels**, set from the computer (v1.6). Pick the talk group a channel transmits on from its list, add talk groups with their names, rename or change them; the Companion looks after the radio's TG lists and contacts. A DMR channel now always starts on its own talk group when you come to it, on the radio too
+- **The offset and PL tone** of the VFO or channel shown on the Companion's display, typed in there, and a **PL tone scan** started from the computer that finds a repeater's tone and saves it into the channel. The radio's own Tone scan now steps through the tones only while a signal breaks the squelch (v1.6)
+- **The signal strength of every packet**, so the Companion's map can tell stations heard direct from those heard through a digipeater, and filter them (v1.6)
 
 The radio keeps doing everything it did: it decodes, logs and beacons as before, with or without the program. Close the OpenGD77 CPS before starting the program; only one program at a time can use the cable. The download and its instructions are on the [Companion's page](https://github.com/kkendall99/OpenGD77-Companion).
 
-**Other APRS programs** can use the radio as a KISS modem over the same cable: set Options > APRS options > **USB KISS** to On. It is off unless you turn it on; the Companion does not need it. Coming in the next release: connected packet too, so programs such as **Winlink Express** (Packet WL2K over a KISS TNC) can use the radio as a 1200 baud packet modem; set their packet length to 128 or less.
+**Other APRS programs** can use the radio as a KISS modem over the same cable: set Options > APRS options > **USB KISS** to On. It is off unless you turn it on; the Companion does not need it. Since v1.6, connected packet too, so programs such as **Winlink Express** (Packet WL2K over a KISS TNC) can use the radio as a 1200 baud packet modem; set their packet length to 128 or less.
 
 ### Not included
 
@@ -110,8 +110,10 @@ These parts of TA8BMO's handheld edition are **not** in this build: the RX recor
 | Receiving DMR calls, V5 | **Tested** before v1.3 was released. Every earlier version froze on a DMR call |
 | PTT from the Companion, V5 | **Tested** before v1.4 was released: a sound file went out on FM, clean, and the build this release is made from puts the radio on the air on FM from the Companion. PTT on DMR passes the PC test and is not yet reported from a radio |
 | The USB link with the OpenGD77 Companion, V5 | **Used** with the program while v1.2 was made: it connects, and the stations, messages, channel and signal meter arrive |
-| Changing channel, the scan, Scan-skip, the time slot, the colour code, the SSID, new and edited zones and channels, and setting the mode, power, squelch, a frequency or a repeater from the Companion | Pass the PC test, which runs the radio's own code. Not yet reported from a radio |
-| USB KISS with other APRS programs | Passes the PC test. Not yet reported with a program |
+| Changing channel, the scan, Scan-skip, the time slot, the colour code, the SSID, new and edited zones and channels, talk groups, the PL tone scan, and setting the mode, power, squelch, a frequency, a repeater, the offset or the tone from the Companion | Pass the PC test, which runs the radio's own code. Not yet reported from a radio |
+| The signal strength of each packet, V5 | **Used** with the Companion before v1.6 was released: stations heard direct show their strength on its map |
+| The radio acknowledging messages, without the Companion | Passes the PC test. Not yet reported from a radio |
+| USB KISS with other APRS programs, connected packet (Winlink) | Passes the PC test. Not yet reported with a program |
 | Radio Setup, 5T Contacts, Delete Channel | Compiled and reviewed. They write the codeplug with the same routines as OpenGD77's own channel editing. Not yet reported from a radio |
 | Hardware revisions V1, V2, V4 | Built, never flashed. The receive audio route this build depends on has only been seen working on V5 |
 
@@ -124,12 +126,12 @@ This build identifies itself in three places, so that a report or a forum post c
 | Where | What it shows | Example |
 |---|---|---|
 | Menu > Firmware info | Build date and time, the source commit in brackets, the hardware revision | `20261205...`, `[ 1a2b3c4 D ]`, `HW v5 CPU:STM` |
-| Firmware info, one page down (Credits) | Edition name and version | `KD7YCX Edition v1.5` |
-| The file you flashed | Version and hardware revision | `OpenGD77-MD9600-KD7YCX-v1.5-HW_V5.zip` |
+| Firmware info, one page down (Credits) | Edition name and version | `KD7YCX Edition v1.6` |
+| The file you flashed | Version and hardware revision | `OpenGD77-MD9600-KD7YCX-v1.6-HW_V5.zip` |
 
 The seven characters in brackets are a commit in this repository: `https://github.com/kkendall99/OpenGD77-MD9600-KD7YCX/commit/1a2b3c4` shows the exact source. A `+` in the last place means the image was built from modified source. The letter after it is `D` when the DMR voice codec is present and `F` when the radio was flashed FM-only.
 
-When you refer to it, please use the full name and version: **OpenGD77-MD9600-KD7YCX v1.5**. Each release states what it is built on. v1.5 is OpenGD77 release 20240908 with features from TA8BMO Special Edition v1.2.
+When you refer to it, please use the full name and version: **OpenGD77-MD9600-KD7YCX v1.6**. Each release states what it is built on. v1.6 is OpenGD77 release 20240908 with features from TA8BMO Special Edition v1.2.
 
 How to tell it from its relatives:
 
@@ -141,7 +143,7 @@ How to tell it from its relatives:
 You install it the way you install any OpenGD77 firmware on an MD-9600. If you have never done that, read the [OpenGD77 user guide](https://github.com/LibreDMR/OpenGD77_UserGuide) first.
 
 1. **Find your hardware revision.** There are four: V1, V2, V4 and V5. A running OpenGD77 shows it under Menu > Firmware info. An image for the wrong revision will not tune correctly.
-2. **Download** the zip for your revision from the [Releases page](https://github.com/kkendall99/OpenGD77-MD9600-KD7YCX/releases). For a V5 radio that is `OpenGD77-MD9600-KD7YCX-v1.5-HW_V5.zip`. **Leave it zipped**: the firmware loader opens the zip itself.
+2. **Download** the zip for your revision from the [Releases page](https://github.com/kkendall99/OpenGD77-MD9600-KD7YCX/releases). For a V5 radio that is `OpenGD77-MD9600-KD7YCX-v1.6-HW_V5.zip`. **Leave it zipped**: the firmware loader opens the zip itself.
 3. **Save your codeplug** with the OpenGD77 CPS. Radio Setup and Delete Channel change the codeplug in the radio, and only a saved copy brings a deleted channel back.
 4. **Have the donor firmware ready.** As with every OpenGD77 build, the DMR voice codec is not in this firmware. The loader copies it from TYT's official firmware, `MD9600-CSV(2571V5)-V26.45.bin`, which you supply.
 5. **Flash** with the radio in firmware update mode. In the OpenGD77 CPS, open Extras > Firmware loader, choose the MD-9600, and select the zip you downloaded. The loader lists zip files, which is why the firmware is published as one.
@@ -151,7 +153,7 @@ You install it the way you install any OpenGD77 firmware on an MD-9600. If you h
    ```
    python3 md9600/MD9600_firmware/tools/opengd77_stm32_firmware_loader.py \
        -m MD-9600 -s "MD9600-CSV(2571V5)-V26.45.bin" \
-       -f OpenGD77-MD9600-KD7YCX-v1.5-HW_V5.bin
+       -f OpenGD77-MD9600-KD7YCX-v1.6-HW_V5.bin
    ```
 
    This build has so far only been flashed with the Python loader.
