@@ -79,6 +79,13 @@
 //  the USB interrupt to pcTx.c, which keys the radio, plays them on the beep
 //  pin and unkeys; a transmission the PC leaves on is ended there too.
 //
+//  The band scan. The companion asks for a range of frequencies to be read for
+//  signal strength, over and over (SWEEP start), for its waterfall. bandScan.c
+//  does it; the readings go out here as frames of a command of their own (9),
+//  after the radio's sound and before STAT. It ends with SWEEP stop, with the
+//  session, and by itself when the radio is wanted for something else, which
+//  the companion is told (SWEEP end and why).
+//
 //  The link is on while a program has said HELLO in the last 35 seconds (the
 //  companion repeats it every ten), or while the USB KISS setting is on. It is
 //  off in hotspot mode, and the setting's link pauses from the CPS's C 0 or
@@ -89,6 +96,7 @@
 #include "functions/aprsKissRadio.h"
 #include "functions/aprs.h"
 #include "functions/aprsDecode.h"
+#include "functions/bandScan.h"
 #include "functions/settings.h"
 #include "functions/ticks.h"
 #include "functions/trx.h"
@@ -107,6 +115,7 @@
 #define KISS_CMD_COMPANION      0x06
 #define KISS_CMD_AUDIO          0x07  // to the PC only: what the radio is playing (usbAudio.h)
 #define KISS_CMD_PC_SOUND       0x08  // from the PC only: its sound, for the transmitter (pcTx.h)
+#define KISS_CMD_SWEEP          0x09  // to the PC only: readings of the band scan (bandScan.h)
 #define KISS_CMD_RETURN         0xFF
 
 #define KISS_QUEUE_SIZE         512U  // frames from the PC waiting to go on the air
@@ -233,6 +242,7 @@ static const char       *kissAnswer;                 // "ok" or a refusal, waiti
 static const char       *kissAnswerTo;               // and the request it answers: SELECT, SCAN, MODE, POWER, SQUELCH, SLOT, TUNE, SKIP, NEWZONE, NEWCH, EDITCH, TGLISTSET, TGNAME, AUDIO or PTT
 static const char       *kissPttEnded;               // why the radio ended a transmission of the PC's by itself, to be told
 static bool               kissPttDonePending;         // kissPttDone is to be told
+static const char       *kissSweepEnded;             // why the radio ended a band scan by itself, to be told
 static pcTxReport_t       kissPttDone;                // what became of the PC's last transmission
 static uint32_t          kissStatSampleAt;
 static bool              kissStatPending;            // the companion is due a STAT
@@ -861,6 +871,63 @@ static int kissModeOf(const char *word)
 	return (kissIsWord(word, "DMR") ? KISS_MODE_DMR : -1);
 }
 
+// A channel's power as the link says it (CHANNEL's pw=, NEWCH's and EDITCH's):
+// "radio" for the radio's own setting (Master on its screen), the milliwatts
+// of one of its levels, or "+W-". As the codeplug holds it: 0, 1 to 9, 10
+// (its levels start at CODEPLUG_MIN_PER_CHANNEL_POWER, 1).
+static void kissPowerText(int power, char *text)
+{
+	int level = power - 1;
+
+	if (power == 0)
+	{
+		strcpy(text, "radio");
+	}
+	else if ((level >= 0) && (level < KISS_POWER_LEVELS))
+	{
+		snprintf(text, 8, "%u", kissPowerLevels[level]);
+	}
+	else
+	{
+		strcpy(text, "+W-");
+	}
+}
+
+// The power after " pw=", as the codeplug holds it: -1 when it is not there,
+// -2 when it is none of the words.
+static int kissPowerField(const char *text)
+{
+	const char *p = kissFieldText(text, "pw");
+	int milliwatts;
+
+	if (p == NULL)
+	{
+		return -1;
+	}
+
+	if (kissIsWord(p, "radio"))
+	{
+		return 0;
+	}
+
+	if (kissIsWord(p, "+W-"))
+	{
+		return (KISS_POWER_LEVELS + 1);
+	}
+
+	if (kissField(text, "pw", &milliwatts))
+	{
+		for (int i = 0; i < KISS_POWER_LEVELS; i++)
+		{
+			if (kissPowerLevels[i] == milliwatts)
+			{
+				return (i + 1);
+			}
+		}
+	}
+	return -2;
+}
+
 // A frame from the PC is going out or waiting to: it was written for the
 // channel as it is now.
 static bool kissFrameInHand(void)
@@ -892,6 +959,8 @@ static void kissBye(void)
 	kissPttEnded = NULL;
 	kissPttDonePending = false;
 	kissListWhat = LIST_NONE;
+	bandScanStop(NULL);
+	kissSweepEnded = NULL;
 }
 
 static void kissHandleCompanionMessage(uint32_t now)
@@ -915,6 +984,7 @@ static void kissHandleCompanionMessage(uint32_t now)
 			kissAnswer = NULL;
 			kissPttEnded = NULL;
 			kissPttDonePending = false;
+			kissSweepEnded = NULL;
 			kissListWhat = LIST_NONE;
 			kissStatDbmHeld = false;
 		}
@@ -1044,8 +1114,8 @@ static void kissHandleCompanionMessage(uint32_t now)
 		bool good;
 
 		// The New key's channel: NEWCH zone=3 rx=446150000 tx=441150000
-		// mode=FMN rxtone=1000 txtone=1000 name=T-Bird, or on DMR cc= ts= tg=
-		// list= in place of the tones. Written to the codeplug. A double click
+		// mode=FMN rxtone=1000 txtone=1000 pw=5000 name=T-Bird, or on DMR cc=
+		// ts= tg= list= in place of the tones. Written to the codeplug. A double click
 		// on a channel: EDITCH ch=43 and the same fields less the zone, the
 		// channel written again.
 		memset(&ch, 0, sizeof(ch));
@@ -1056,7 +1126,8 @@ static void kissHandleCompanionMessage(uint32_t now)
 		kissAnswerTo = (edit ? "EDITCH" : "NEWCH");
 		good = kissTakeName(text, ch.name); // first: what follows name= is the name's, whatever it holds
 		ch.mode = kissModeOf(kissFieldText(text, "mode"));
-		if ((good == false) || (ch.mode < 0) || (kissField(text, "rx", &ch.rxHz) == false) ||
+		ch.power = kissPowerField(text); // pw= (link version 12): not said, the channel's own is kept
+		if ((good == false) || (ch.mode < 0) || (ch.power < -1) || (kissField(text, "rx", &ch.rxHz) == false) ||
 				(edit ? (kissField(text, "ch", &number) == false) : (kissField(text, "zone", &ch.zone) == false)) ||
 				((kissFieldText(text, "tx") != NULL) && (kissField(text, "tx", &ch.txHz) == false)) ||
 				(kissToneField(text, "rxtone", &ch.rxTone) == false) || (kissToneField(text, "txtone", &ch.txTone) == false) ||
@@ -1303,6 +1374,73 @@ static void kissHandleCompanionMessage(uint32_t now)
 			kissAnswer = "bad request";
 		}
 	}
+	else if (kissIsWord(text, "SWEEP"))
+	{
+		const char *what = &text[5];
+
+		while (*what == ' ')
+		{
+			what++;
+		}
+
+		// The waterfall's band scan (link version 12): SWEEP start id=7
+		// lo=144000000 hi=148000000 step=12500 wide=1 wait=4 listen=1, and
+		// SWEEP stop. Every step from lo to hi is read for signal strength,
+		// wait milliseconds after tuning to it, through the 25 kHz filter
+		// (wide=1) or the 12.5 kHz one, again and again; listen=1 asks for the
+		// receiver of the band the radio is not on, when the range is on that
+		// band, so that the radio goes on hearing its channel.
+		kissAnswerTo = "SWEEP";
+		if (kissIsWord(what, "stop"))
+		{
+			bandScanStop(NULL);
+			kissSweepEnded = NULL;
+			kissAnswer = "ok";
+		}
+		else if (kissIsWord(what, "start"))
+		{
+			bandScanAsk_t ask;
+			int id = 0;
+			int lo = 0;
+			int hi = 0;
+			int step = 0;
+			int wide = 1;
+			int wait = 0;
+			int listen = 0;
+
+			kissField(text, "id", &id);
+			kissField(text, "wide", &wide);
+			kissField(text, "listen", &listen);
+			if ((kissField(text, "lo", &lo) == false) || (kissField(text, "hi", &hi) == false) || (kissField(text, "step", &step) == false) ||
+					(kissField(text, "wait", &wait) == false) || (lo <= 0) || (hi < lo) || (step <= 0) || (wait < 0) || (wait > 255))
+			{
+				kissAnswer = "bad request";
+			}
+			else if (kissFrameInHand())
+			{
+				kissAnswer = "sending"; // a frame from the PC is waiting to go out: it needs the receiver on its channel
+			}
+			else
+			{
+				const char *why;
+
+				ask.id = (uint8_t) id;
+				ask.lo = ((uint32_t) lo / 10U);
+				ask.hi = ((uint32_t) hi / 10U);
+				ask.step = ((uint32_t) step / 10U);
+				ask.wide = (wide != 0);
+				ask.waitMs = (uint8_t) wait;
+				ask.idle = (listen != 0);
+				why = bandScanStart(&ask);
+				kissSweepEnded = NULL;
+				kissAnswer = ((why != NULL) ? why : "ok");
+			}
+		}
+		else
+		{
+			kissAnswer = "bad request";
+		}
+	}
 	else if (kissIsWord(text, "SCAN"))
 	{
 		const char *what = &text[4];
@@ -1342,6 +1480,22 @@ static void kissHandleCompanionMessage(uint32_t now)
 		else if ((ask == KISS_SCAN_ASK_START) && kissFrameInHand())
 		{
 			kissAnswer = "sending"; // a frame from the PC is waiting to go out: a scanning radio would refuse it
+		}
+		else if (ask == KISS_SCAN_ASK_TONE)
+		{
+			// SCAN tone in=467725000: listen on a repeater's input (Hz).
+			int inputHz = 0;
+
+			if ((kissFieldText(text, "in") != NULL) && ((kissField(text, "in", &inputHz) == false) || (inputHz <= 0)))
+			{
+				kissAnswer = "bad request";
+			}
+			else
+			{
+				const char *why = kissRadioToneScan((uint32_t) inputHz);
+
+				kissAnswer = ((why != NULL) ? why : "ok");
+			}
 		}
 		else
 		{
@@ -1450,7 +1604,14 @@ static void kissTxTick(uint32_t now, bool linkOn)
 				break;
 			}
 
-			if (aprsRadioIsBusy() || aprsChannelIsBusy())
+			// A band scan for the PC ends here: the receiver back on the channel,
+			// and its squelch given time to say what is on it.
+			if (bandScanIsRunning())
+			{
+				bandScanStop("packet");
+			}
+
+			if (aprsRadioIsBusy() || aprsChannelIsBusy() || bandScanJustBack())
 			{
 				// Another transmission of this radio is waited out as a busy channel is.
 				uint32_t slot = ((kissSlotTimeSet ? kissSlotTime : KISS_SLOT_DEFAULT) * 10U);
@@ -1727,6 +1888,7 @@ static void kissListText(char *text, int size, int *cursor, bool *ended)
 		{
 			char rxTone[8];
 			char txTone[8];
+			char power[8];
 			char details[48];
 
 			// What the window that edits it needs (link version 10): the
@@ -1741,9 +1903,10 @@ static void kissListText(char *text, int size, int *cursor, bool *ended)
 			{
 				snprintf(details, sizeof(details), "cc=%u ts=%u tg=%lu list=%u", ch.cc, ch.slot, (unsigned long) ch.tg, ch.tgList);
 			}
-			snprintf(text, size, "CHANNEL zone=%d n=%d ch=%d rx=%lu tx=%lu mode=%s aprs=%d rxonly=%d skip=%d %s name=%s",
+			kissPowerText(ch.power, power); // link version 12
+			snprintf(text, size, "CHANNEL zone=%d n=%d ch=%d rx=%lu tx=%lu mode=%s aprs=%d rxonly=%d skip=%d pw=%s %s name=%s",
 					kissListZone, (kissListCount + 1), number, (unsigned long)(ch.rxFreq * 10U), (unsigned long)(ch.txFreq * 10U),
-					((ch.fm == false) ? "DMR" : (ch.wide ? "FM bw=25" : "FM bw=12.5")), (ch.aprs ? 1 : 0), (ch.rxOnly ? 1 : 0), (ch.skip ? 1 : 0), details, ch.name);
+					((ch.fm == false) ? "DMR" : (ch.wide ? "FM bw=25" : "FM bw=12.5")), (ch.aprs ? 1 : 0), (ch.rxOnly ? 1 : 0), (ch.skip ? 1 : 0), power, details, ch.name);
 			return;
 		}
 		snprintf(text, size, "CHANNELS done zone=%d n=%d", kissListZone, kissListCount);
@@ -1797,9 +1960,11 @@ typedef enum
 	OUT_ANSWER,
 	OUT_PTT_ENDED,
 	OUT_PTT_DONE,
+	OUT_SWEEP_ENDED,
 	OUT_INFO,
 	OUT_PACKET,
 	OUT_AUDIO,
+	OUT_SWEEP,
 	OUT_STAT,
 	OUT_LIST
 } kissOut_t;
@@ -1812,6 +1977,7 @@ static void kissUsbOut(uint32_t now)
 	int len = 0;
 	int listCursor = kissListCursor;
 	bool listEnded = false;
+	int sweepLen = 0;
 	uint8_t result;
 
 	if (kissHello && (kissTxAnswer != NULL))
@@ -1840,6 +2006,12 @@ static void kissUsbOut(uint32_t now)
 				(unsigned long) kissPttDone.gaps, (unsigned long) kissPttDone.skips, (unsigned) kissPttDone.khz);
 		len = kissFrame(out, KISS_CMD_COMPANION, (const uint8_t *) text, strlen(text));
 	}
+	else if (kissHello && (kissSweepEnded != NULL))
+	{
+		what = OUT_SWEEP_ENDED;
+		snprintf(text, sizeof(text), "SWEEP end %s", kissSweepEnded);
+		len = kissFrame(out, KISS_CMD_COMPANION, (const uint8_t *) text, strlen(text));
+	}
 	else if (kissHello && kissInfoPending)
 	{
 		what = OUT_INFO;
@@ -1865,6 +2037,12 @@ static void kissUsbOut(uint32_t now)
 		what = OUT_AUDIO;
 		len = kissFrame(out, KISS_CMD_AUDIO, (const uint8_t *) text, (int) USB_AUDIO_FRAME_SIZE);
 	}
+	else if (kissHello && (kissStatCpsQuiet == false) && ((sweepLen = bandScanPeekFrame((uint8_t *) text)) > 0))
+	{
+		// Readings of the band scan, as many as are waiting.
+		what = OUT_SWEEP;
+		len = kissFrame(out, KISS_CMD_SWEEP, (const uint8_t *) text, sweepLen);
+	}
 	else if (kissHello && kissStatPending && (kissStatCpsQuiet == false))
 	{
 		what = OUT_STAT;
@@ -1884,6 +2062,7 @@ static void kissUsbOut(uint32_t now)
 		kissAnswer = NULL;
 		kissPttEnded = NULL;
 		kissPttDonePending = false;
+		kissSweepEnded = NULL;
 		kissListWhat = LIST_NONE;
 		kissUsbWaiting = false;
 		return;
@@ -1921,6 +2100,14 @@ static void kissUsbOut(uint32_t now)
 
 		case OUT_PTT_DONE:
 			kissPttDonePending = false;
+			break;
+
+		case OUT_SWEEP_ENDED:
+			kissSweepEnded = NULL;
+			break;
+
+		case OUT_SWEEP:
+			bandScanFrameTaken(); // gone, or given up: the next readings are newer
 			break;
 
 		case OUT_INFO:
@@ -2070,6 +2257,17 @@ void aprsKissTick(void)
 	if ((kissPttDonePending == false) && pcTxTakeReport(&kissPttDone))
 	{
 		kissPttDonePending = kissHello; // told only to a companion still there
+	}
+
+	// The band scan is for the program that asked for it, and ends with its
+	// session however that ended. What the radio ended by itself is told.
+	if ((kissHello == false) || (settingsUsbMode == USB_MODE_HOTSPOT))
+	{
+		bandScanStop(NULL);
+	}
+	if (kissSweepEnded == NULL)
+	{
+		kissSweepEnded = bandScanTakeEnded();
 	}
 
 	kissTxTick(now, linkOn);

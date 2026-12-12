@@ -4,13 +4,15 @@ Custom [OpenGD77](https://www.opengd77.com) firmware for the **TYT MD-9600** mob
 
 Together with the position beacon that OpenGD77 already sends, that makes the MD-9600 a two-way APRS radio: it beacons out, and now it also listens.
 
-**New in v1.6:** the radio **acknowledges APRS messages** sent to it, so the sender sees them as delivered. With the [OpenGD77 Companion](#the-opengd77-companion): **talk groups for DMR channels** set from the computer, the **offset and PL tone** shown and typed in on the Companion's display, a **PL tone scan** that finds a repeater's tone and saves it into the channel, and the **signal strength of every packet**, so the Companion's map can tell stations heard direct from those heard through a digipeater. **Connected packet** over the USB cable, for programs such as Winlink Express. v1.5 added zones and channels made and edited from the computer, repeaters tuned from the map, the colour code and the SSID. v1.4 added talk on the radio from the computer (the Companion's PTT key, on FM or DMR), Scan-skip and the time slot. v1.3 fixed a freeze on DMR calls that is in every earlier version: if you use DMR, please update. See the [changelog](CHANGELOG.md).
+**New in v1.7:** a fix for FM stations with loud audio **dropping out for a moment on the speaker**, a fault in stock OpenGD77 for the MD-9600 as well. **Channel Watch**: the radio goes to one saved channel whenever a signal comes up on it, and comes back when it is quiet. With the [OpenGD77 Companion](#the-opengd77-companion): a **band scan** for its Waterfall page, **DCS codes** in the tone scan, the tone scan on a **repeater's input**, and each channel's **transmit power**.
+
+v1.6 made the radio **acknowledge APRS messages** sent to it, so the sender sees them as delivered. With the [OpenGD77 Companion](#the-opengd77-companion): **talk groups for DMR channels** set from the computer, the **offset and PL tone** shown and typed in on the Companion's display, a **PL tone scan** that finds a repeater's tone and saves it into the channel, and the **signal strength of every packet**, so the Companion's map can tell stations heard direct from those heard through a digipeater. **Connected packet** over the USB cable, for programs such as Winlink Express. v1.5 added zones and channels made and edited from the computer, repeaters tuned from the map, the colour code and the SSID. v1.4 added talk on the radio from the computer (the Companion's PTT key, on FM or DMR), Scan-skip and the time slot. v1.3 fixed a freeze on DMR calls that is in every earlier version: if you use DMR, please update. See the [changelog](CHANGELOG.md).
 
 v1.2 made the radio work with the [OpenGD77 Companion](https://github.com/kkendall99/OpenGD77-Companion), a free Windows program, over the radio's USB cable: the stations it hears on the computer's screen, APRS messages as conversations, and the radio's channels and scan worked from the computer. See [The OpenGD77 Companion](#the-opengd77-companion). v1.1 added [sending messages](#sending-messages) typed on the microphone keypad.
 
 The decoders and menus come from the [TA8BMO Special Edition](https://github.com/TA8BMO/OpenGD77-TA8BMO), which TA8BMO wrote for the MD-UV380 family of handhelds. This project ports them to the MD-9600, a different radio with a different display, front panel and audio hardware. To our knowledge it is the first time these features have run on an MD-9600.
 
-> **Status: v1.6, early.** Flashed and used on one radio, hardware revision **V5**, where APRS reception is confirmed on the air, v1.1's message sending was tested before release, v1.2's USB link was used with the OpenGD77 Companion while it was being made, v1.3's fix for DMR calls was tested before release, v1.4's PTT from the Companion put the radio on the air on FM before release, and v1.5 and v1.6 were flashed and used with the Companion before release. Images for revisions V1, V2 and V4 are built from the same source and have not yet been flashed by anyone. See [What is proven](#what-is-proven-and-what-is-not). Reports from other radios are very welcome.
+> **Status: v1.7, early.** Flashed and used on one radio, hardware revision **V5**, where APRS reception is confirmed on the air, v1.1's message sending was tested before release, v1.2's USB link was used with the OpenGD77 Companion while it was being made, v1.3's fix for DMR calls was tested before release, v1.4's PTT from the Companion put the radio on the air on FM before release, v1.5, v1.6 and v1.7 were flashed and used with the Companion before release, and v1.7's fix for FM dropouts was confirmed on the air. Images for revisions V1, V2 and V4 are built from the same source and have not yet been flashed by anyone. See [What is proven](#what-is-proven-and-what-is-not). Reports from other radios are very welcome.
 
 **Download:** the [latest release](https://github.com/kkendall99/OpenGD77-MD9600-KD7YCX/releases/latest) has a ready-built zip for each hardware revision. You do not need a compiler, and you do not unpack the zip: the firmware loader opens it as it is. [Installing](#installing) has the steps.
 
@@ -21,10 +23,12 @@ Three new rows at the end of the main menu, as on TA8BMO's handheld edition:
 | Menu | What is in it |
 |---|---|
 | **Logs** | **APRS Log**: the last 16 stations heard, newest first, each with distance and direction from you, and a page per station with its position, path, comment or message. **Call Log**: 5-Tone and DTMF codes heard, with time and frequency. **Morse Log**: Morse sent as a tone on FM, copied to text |
-| **User Manual** | A manual inside the radio, 23 topics, written for the MD-9600 |
+| **User Manual** | A manual inside the radio, 24 topics, written for the MD-9600 |
 | **Radio Setup** | Make channels and zones, edit zones, set the callsign, create and edit APRS settings, set a power-on password. All without a computer |
 
 Also: **Contacts > 5T Contacts** (names for 5-Tone and DTMF codes), **Channel details > Delete Channel**, and **Options > General options > 5-Tone** (CCIR, CCIR-70, ZVEI-1, ZVEI-2, PZVEI or EIA).
+
+**Channel Watch** (v1.7): one saved channel that the radio goes to whenever a signal comes up on it, from another channel, the VFO or a scan, and leaves again when it has been quiet for 10 seconds. On the channel to watch: Alarm, Up once, turn the knob to Watch:This ch, Ent. A W in the top line shows it is on. A channel on the other band (2 m watched from 70 cm, or the reverse) is watched all the time by the receiver not in use; on the same band, the radio looks while its own channel is quiet. The User Manual has a topic on it.
 
 The APRS list, as the radio draws it on its 128 × 64 display (this one is from the PC test, fed generated packets):
 
@@ -90,6 +94,8 @@ The [OpenGD77 Companion](https://github.com/kkendall99/OpenGD77-Companion) is a 
 - **Talk groups for DMR channels**, set from the computer (v1.6). Pick the talk group a channel transmits on from its list, add talk groups with their names, rename or change them; the Companion looks after the radio's TG lists and contacts. A DMR channel now always starts on its own talk group when you come to it, on the radio too
 - **The offset and PL tone** of the VFO or channel shown on the Companion's display, typed in there, and a **PL tone scan** started from the computer that finds a repeater's tone and saves it into the channel. The radio's own Tone scan now steps through the tones only while a signal breaks the squelch (v1.6)
 - **The signal strength of every packet**, so the Companion's map can tell stations heard direct from those heard through a digipeater, and filter them (v1.6)
+- **A band scan** for the Companion's Waterfall page: the radio reads a range of frequencies for signal strength as fast as its receiver allows, and the Companion draws them (v1.7)
+- **DCS codes in the tone scan**, the tone scan on a **repeater's input** (finds the tone its users send it), and each channel's **transmit power**, shown and set from the computer (v1.7)
 
 The radio keeps doing everything it did: it decodes, logs and beacons as before, with or without the program. Close the OpenGD77 CPS before starting the program; only one program at a time can use the cable. The download and its instructions are on the [Companion's page](https://github.com/kkendall99/OpenGD77-Companion).
 
@@ -112,6 +118,8 @@ These parts of TA8BMO's handheld edition are **not** in this build: the RX recor
 | The USB link with the OpenGD77 Companion, V5 | **Used** with the program while v1.2 was made: it connects, and the stations, messages, channel and signal meter arrive |
 | Changing channel, the scan, Scan-skip, the time slot, the colour code, the SSID, new and edited zones and channels, talk groups, the PL tone scan, and setting the mode, power, squelch, a frequency, a repeater, the offset or the tone from the Companion | Pass the PC test, which runs the radio's own code. Not yet reported from a radio |
 | The signal strength of each packet, V5 | **Used** with the Companion before v1.6 was released: stations heard direct show their strength on its map |
+| The FM squelch held open through loud voice peaks, V5 | **Confirmed** on the air before v1.7 was released: the dropouts are gone |
+| Channel Watch, the band scan, DCS codes in the tone scan | Pass the PC test. Not yet reported from a radio |
 | The radio acknowledging messages, without the Companion | Passes the PC test. Not yet reported from a radio |
 | USB KISS with other APRS programs, connected packet (Winlink) | Passes the PC test. Not yet reported with a program |
 | Radio Setup, 5T Contacts, Delete Channel | Compiled and reviewed. They write the codeplug with the same routines as OpenGD77's own channel editing. Not yet reported from a radio |
@@ -126,12 +134,12 @@ This build identifies itself in three places, so that a report or a forum post c
 | Where | What it shows | Example |
 |---|---|---|
 | Menu > Firmware info | Build date and time, the source commit in brackets, the hardware revision | `20261205...`, `[ 1a2b3c4 D ]`, `HW v5 CPU:STM` |
-| Firmware info, one page down (Credits) | Edition name and version | `KD7YCX Edition v1.6` |
-| The file you flashed | Version and hardware revision | `OpenGD77-MD9600-KD7YCX-v1.6-HW_V5.zip` |
+| Firmware info, one page down (Credits) | Edition name and version | `KD7YCX Edition v1.7` |
+| The file you flashed | Version and hardware revision | `OpenGD77-MD9600-KD7YCX-v1.7-HW_V5.zip` |
 
 The seven characters in brackets are a commit in this repository: `https://github.com/kkendall99/OpenGD77-MD9600-KD7YCX/commit/1a2b3c4` shows the exact source. A `+` in the last place means the image was built from modified source. The letter after it is `D` when the DMR voice codec is present and `F` when the radio was flashed FM-only.
 
-When you refer to it, please use the full name and version: **OpenGD77-MD9600-KD7YCX v1.6**. Each release states what it is built on. v1.6 is OpenGD77 release 20240908 with features from TA8BMO Special Edition v1.2.
+When you refer to it, please use the full name and version: **OpenGD77-MD9600-KD7YCX v1.7**. Each release states what it is built on. v1.7 is OpenGD77 release 20240908 with features from TA8BMO Special Edition v1.2.
 
 How to tell it from its relatives:
 
@@ -143,7 +151,7 @@ How to tell it from its relatives:
 You install it the way you install any OpenGD77 firmware on an MD-9600. If you have never done that, read the [OpenGD77 user guide](https://github.com/LibreDMR/OpenGD77_UserGuide) first.
 
 1. **Find your hardware revision.** There are four: V1, V2, V4 and V5. A running OpenGD77 shows it under Menu > Firmware info. An image for the wrong revision will not tune correctly.
-2. **Download** the zip for your revision from the [Releases page](https://github.com/kkendall99/OpenGD77-MD9600-KD7YCX/releases). For a V5 radio that is `OpenGD77-MD9600-KD7YCX-v1.6-HW_V5.zip`. **Leave it zipped**: the firmware loader opens the zip itself.
+2. **Download** the zip for your revision from the [Releases page](https://github.com/kkendall99/OpenGD77-MD9600-KD7YCX/releases). For a V5 radio that is `OpenGD77-MD9600-KD7YCX-v1.7-HW_V5.zip`. **Leave it zipped**: the firmware loader opens the zip itself.
 3. **Save your codeplug** with the OpenGD77 CPS. Radio Setup and Delete Channel change the codeplug in the radio, and only a saved copy brings a deleted channel back.
 4. **Have the donor firmware ready.** As with every OpenGD77 build, the DMR voice codec is not in this firmware. The loader copies it from TYT's official firmware, `MD9600-CSV(2571V5)-V26.45.bin`, which you supply.
 5. **Flash** with the radio in firmware update mode. In the OpenGD77 CPS, open Extras > Firmware loader, choose the MD-9600, and select the zip you downloaded. The loader lists zip files, which is why the firmware is published as one.
@@ -153,7 +161,7 @@ You install it the way you install any OpenGD77 firmware on an MD-9600. If you h
    ```
    python3 md9600/MD9600_firmware/tools/opengd77_stm32_firmware_loader.py \
        -m MD-9600 -s "MD9600-CSV(2571V5)-V26.45.bin" \
-       -f OpenGD77-MD9600-KD7YCX-v1.6-HW_V5.bin
+       -f OpenGD77-MD9600-KD7YCX-v1.7-HW_V5.bin
    ```
 
    This build has so far only been flashed with the Python loader.

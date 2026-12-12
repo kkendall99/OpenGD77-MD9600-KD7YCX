@@ -53,7 +53,13 @@ typedef struct
 	uint8_t  slot;    // 1 or 2
 	uint32_t tg;      // the talk group (or private call) of its contact, 0 for none
 	uint8_t  tgList;  // its TG list, 0 for none
+	uint8_t  power;   // as the codeplug holds it: 0 the radio's own setting (Master), 1 to 9 its levels, 10 +W-
 } kissRadioChannel_t;
+
+// The radio's power levels in milliwatts, lowest first (POWER_LEVELS in
+// uiGlobals.c). The level after these is +W-, set by hand and without a number.
+#define KISS_POWER_LEVELS 9
+extern const uint16_t kissPowerLevels[KISS_POWER_LEVELS];
 
 // How many zones the radio has, the virtual All Channels zone included: it is
 // always the last, as on the radio's zone list.
@@ -103,9 +109,12 @@ bool kissRadioToneScanning(void); // the VFO's scan for a tone (KISS_SCAN_ASK_TO
 #define KISS_SCAN_ASK_STOP      1 // end the scan and stay on the channel, as any other key does
 #define KISS_SCAN_ASK_NUISANCE  2 // leave the channel it has stopped on out of this scan and go on: the Right key
 #define KISS_SCAN_ASK_CONTINUE  3 // go on from the channel it has stopped on, which stays in the scan
-#define KISS_SCAN_ASK_TONE      4 // on the VFO, on FM: find a signal's PL tone, as the VFO quick menu's Tone scan does
+#define KISS_SCAN_ASK_TONE      4 // on FM, on the VFO or a channel: find a signal's tone, as the VFO quick menu's Tone scan does
 // NULL when done; otherwise why not, in a few words for the PC.
 const char *kissRadioScan(int ask);
+// The scan for a tone, listening on inputHz, a repeater's input, when it is
+// not 0: the tone found becomes the one sent only. As kissRadioScan().
+const char *kissRadioToneScan(uint32_t inputHz);
 
 // Changes to channel number channel (as kissRadioChannelAt() gives it) in zone
 // zone, as the knob or the zone list would, and shows the channel screen.
@@ -237,6 +246,7 @@ typedef struct
 	int  slot;    // 1 or 2
 	int  tg;      // the talk group to transmit to, 0 for none: found among the contacts, or made one
 	int  tgList;  // the TG list, 1 to KISS_RADIO_TG_LISTS, 0 for none
+	int  power;   // as kissRadioChannel_t has it; -1 not said: Master for a new channel, kept by an edit
 } kissRadioNewChannel_t;
 
 // A channel, in All Channels and in the zone asked for. Power, squelch and the
@@ -249,8 +259,8 @@ const char *kissRadioNewChannel(const kissRadioNewChannel_t *ch);
 
 // Channel number channel (1 to 1024) of the codeplug written again with what
 // ch says (its zone is not read: the channel stays in the zones it is in).
-// The rest of the channel (power, squelch, APRS, the skip flags and so on) is
-// kept. "no such channel" for one not in use; otherwise as kissRadioNewChannel(),
+// The rest of the channel (squelch, APRS, the skip flags and so on) is kept,
+// and its power when ch does not say one. "no such channel" for one not in use; otherwise as kissRadioNewChannel(),
 // less "no such zone", "zone full" and "no room".
 const char *kissRadioEditChannel(int channel, const kissRadioNewChannel_t *ch);
 

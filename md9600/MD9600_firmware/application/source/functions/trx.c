@@ -27,7 +27,10 @@
  * USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  *
  */
+#include "functions/bandScan.h"
 #include "functions/calibration.h"
+#include "functions/channelWatch.h"
+#include "interfaces/adc.h"
 #include "functions/ticks.h"
 #include "hardware/HR-C6000.h"
 #include "functions/settings.h"
@@ -149,6 +152,44 @@ static uint8_t currentCC = 1;
 
 #define CTCSS_HOLD_DELAY            6
 #define SQUELCH_CLOSE_DELAY         1
+
+// (KD7YCX) The FM squelch held open through a voice peak.
+//
+// The squelch is a noise squelch, and the stock code shuts the speaker on one
+// reading of the noise voltage over the closing level. A station whose audio
+// is near clipping swings past the edges of the IF filter on its peaks; the
+// noise voltage jumps for that moment, and the speaker was shut for 25 ms or
+// more in the middle of a word (the user's report of 11 December 2026: gone
+// with the squelch turned down to 40%, and absent from a recording made from
+// the audio ahead of the speaker's switch).
+//
+// When the noise jumps the carrier is still there, and the signal strength
+// says so: it stays where it was, where at the end of a transmission it falls
+// to what the band reads with nothing on it. So a reading over the closing
+// level does not close the squelch while
+//   - the squelch has been open and quiet for SQL_HOLD_SETTLED_LOOKS readings,
+//     on this frequency,
+//   - the station was SQL_HOLD_ABOVE_FLOOR or more over the band's strength
+//     with the squelch closed (about 15 dB: weaker than that, the strength
+//     cannot tell a carrier from none, and the squelch closes as it always did),
+//   - the strength now is within SQL_HOLD_DROP of the station's (about 10 dB),
+//   - and for no longer than SQL_HOLD_MAX_LOOKS readings on end (400 ms).
+// A station that stops sending fails the third at once, so the squelch closes
+// on it as fast as before. The strength is about two counts a dB.
+#define SQL_HOLD_SETTLED_LOOKS      4U
+#define SQL_HOLD_MAX_LOOKS          16U
+#define SQL_HOLD_ABOVE_FLOOR        30
+#define SQL_HOLD_DROP               20
+
+static uint8_t trxSqlQuietLooks;                       // quiet readings since the squelch opened (it stops counting at 255)
+static uint8_t trxSqlHoldLooks;                        // readings held on end
+static uint8_t trxSqlStation;                          // the station's strength, a mean over the quiet readings
+static uint32_t trxSqlFrequency;                       // where the squelch opened
+static uint8_t trxSqlFloor[RADIO_BANDS_TOTAL_NUM];     // a band's strength with the squelch closed
+static bool trxSqlFloorKnown[RADIO_BANDS_TOTAL_NUM];
+static bool trxSqlFreshReading;                        // the strength has been read since the floor last took it
+static uint16_t trxSqlHolds;                           // peaks held through, for the diagnostics page
+static int16_t trxSqlLastDrop;                         // how far under the station the strength was at the last reading over the closing level
 
 #define SIZE_OF_FILL_BUFFER       128 // Tested by Jose EA5SW, and it's needed, 64 makes the beeps and audio to disappear.
 
@@ -388,7 +429,100 @@ void trxReadRSSIAndNoise(bool force)
 	{
 		radioReadRSSIAndNoiseForBand(currentRadioDevice->trxCurrentBand[TRX_RX_FREQ_BAND]);
 		ticksTimerStart((ticksTimer_t *)&trxNextRssiNoiseSampleTimer, RSSI_NOISE_SAMPLE_PERIOD_PIT);
+		trxSqlFreshReading = true;
 	}
+}
+
+// (KD7YCX) The squelch has just opened: the hold starts from nothing.
+static void trxSquelchHoldBegin(void)
+{
+	trxSqlQuietLooks = 0;
+	trxSqlHoldLooks = 0;
+	trxSqlStation = radioDevices[RADIO_DEVICE_PRIMARY].trxRxSignal;
+	trxSqlFrequency = radioDevices[RADIO_DEVICE_PRIMARY].currentRxFrequency;
+}
+
+// (KD7YCX) A reading with the squelch open and the noise under the closing level.
+static void trxSquelchHoldQuietLook(void)
+{
+	trxSqlHoldLooks = 0;
+	trxSqlStation = (uint8_t) (((trxSqlStation * 3) + radioDevices[RADIO_DEVICE_PRIMARY].trxRxSignal + 2) / 4);
+	if (trxSqlQuietLooks < 255U)
+	{
+		trxSqlQuietLooks++;
+	}
+}
+
+// (KD7YCX) A reading with the squelch closed and the noise over the closing
+// level: what the band reads with nothing on it. Only from a reading taken
+// since the last one: with the receiver off to save power, and after a
+// transmission, the figure in hand is not the receiver's. Down at once, up a
+// count a reading (20 dB a second): a strong signal that does not open the
+// squelch, there for a moment, is not taken for the band with nothing on it.
+static void trxSquelchHoldClosedLook(void)
+{
+	uint8_t band = radioDevices[RADIO_DEVICE_PRIMARY].trxCurrentBand[TRX_RX_FREQ_BAND];
+
+	if (trxSqlFreshReading && (band < RADIO_BANDS_TOTAL_NUM))
+	{
+		uint8_t signal = radioDevices[RADIO_DEVICE_PRIMARY].trxRxSignal;
+
+		trxSqlFreshReading = false;
+		if ((trxSqlFloorKnown[band] == false) || (signal < trxSqlFloor[band]))
+		{
+			trxSqlFloor[band] = signal;
+			trxSqlFloorKnown[band] = true;
+		}
+		else if (signal > trxSqlFloor[band])
+		{
+			trxSqlFloor[band]++;
+		}
+	}
+}
+
+// (KD7YCX) The noise is over the closing level with the squelch open: true when
+// the carrier is still there, and the squelch is to stay open (the rule is
+// over SQL_HOLD_SETTLED_LOOKS, above).
+static bool trxSquelchHoldThroughPeak(void)
+{
+	TRXDevice_t *radio = &radioDevices[RADIO_DEVICE_PRIMARY];
+	uint8_t band = radio->trxCurrentBand[TRX_RX_FREQ_BAND];
+	int signal = radio->trxRxSignal;
+
+	if ((radio->analogSignalReceived == false) || (band >= RADIO_BANDS_TOTAL_NUM))
+	{
+		return false;
+	}
+
+	trxSqlLastDrop = (int16_t) (trxSqlStation - signal);
+
+	if ((trxSqlFloorKnown[band] == false) || (radio->currentRxFrequency != trxSqlFrequency) ||
+			(trxSqlQuietLooks < SQL_HOLD_SETTLED_LOOKS) || (trxSqlHoldLooks >= SQL_HOLD_MAX_LOOKS) ||
+			(trxSqlStation < (trxSqlFloor[band] + SQL_HOLD_ABOVE_FLOOR)) || ((signal + SQL_HOLD_DROP) < trxSqlStation))
+	{
+		return false;
+	}
+
+	if ((trxSqlHoldLooks++ == 0) && (trxSqlHolds < 0xFFFFU))
+	{
+		trxSqlHolds++;
+	}
+
+	return true;
+}
+
+// (KD7YCX) For the diagnostics page: the band's strength with the squelch
+// closed, the station's while it is open, the peaks held through since the
+// radio was switched on, and how far the strength had fallen at the last
+// reading over the closing level (a peak, or the end of the transmission).
+void trxSquelchHoldGetDiag(uint8_t *floor, uint8_t *station, uint16_t *holds, int16_t *drop)
+{
+	uint8_t band = radioDevices[RADIO_DEVICE_PRIMARY].trxCurrentBand[TRX_RX_FREQ_BAND];
+
+	*floor = ((band < RADIO_BANDS_TOTAL_NUM) ? trxSqlFloor[band] : 0);
+	*station = trxSqlStation;
+	*holds = trxSqlHolds;
+	*drop = trxSqlLastDrop;
 }
 
 bool trxCarrierDetected(RadioDevice_t deviceId)
@@ -480,6 +614,47 @@ bool trxAnalogSignalPresent(void)
 	return radioDevices[RADIO_DEVICE_PRIMARY].analogSignalReceived;
 }
 
+// (KD7YCX) The tone scan's own account of the tone detector. While a tone scan
+// runs, trxCheckAnalogSquelch() does not open the speaker on the detector's
+// word: it counts what the detector says, one reading every 25 ms while a
+// signal is above the squelch, and the scan decides (uiVFOMode.c). One reading
+// is not to be believed for a DCS code: the HR-C6000 puts every 23 bits it
+// receives through the Golay decoder, which turns any 23 bits into the nearest
+// code word, so noise, speech and a PL tone come out as the code waited for
+// now and then, for a fraction of a second. A code that is sent holds.
+static trxCssProbe_t trxCssProbe;
+
+void trxCssProbeClear(void)
+{
+	memset(&trxCssProbe, 0, sizeof(trxCssProbe));
+}
+
+void trxCssProbeGet(trxCssProbe_t *probe)
+{
+	*probe = trxCssProbe;
+}
+
+// The detector alone set to another tone or code, the squelch left as it is
+// (trxSetRxCSS() shuts it, and a weak signal then takes a while to open it
+// again), and the count begun again.
+void trxCssProbeTone(uint16_t tone)
+{
+	CodeplugCSSTypes_t type = codeplugGetCSSType(tone);
+
+	taskENTER_CRITICAL();
+	if (type == CSS_TYPE_CTCSS)
+	{
+		radioRxCTCSOn(tone * 10);
+	}
+	else if (type & CSS_TYPE_DCS)
+	{
+		radioRxDCSOn(convertCSSNative2BinaryCodedOctal(tone & ~CSS_TYPE_DCS_MASK), ((type & CSS_TYPE_DCS_INVERTED) != 0));
+	}
+	taskEXIT_CRITICAL();
+
+	trxCssProbeClear();
+}
+
 void trxTerminateCheckAnalogSquelch(RadioDevice_t deviceId)
 {
 	disableAudioAmp(AUDIO_AMP_MODE_RF);
@@ -498,7 +673,9 @@ bool trxCheckAnalogSquelch(void)
 		return false;
 	}
 
-	if (uiVFOModeSweepScanning(false) || (currentRadioDevice->currentMode == RADIO_MODE_NONE))
+	// (KD7YCX) bandScanHasReceiver(): the receiver is away scanning a band for
+	// the PC, and what it reads there is not this channel's squelch.
+	if (uiVFOModeSweepScanning(false) || bandScanHasReceiver() || (currentRadioDevice->currentMode == RADIO_MODE_NONE))
 	{
 		return false;
 	}
@@ -520,6 +697,11 @@ bool trxCheckAnalogSquelch(void)
 		}
 		if (radioDevices[RADIO_DEVICE_PRIMARY].trxRxNoise < squelch) //noise less than squelch level = signal present.
 		{
+			if (radioDevices[RADIO_DEVICE_PRIMARY].analogSignalReceived == false)
+			{
+				trxSquelchHoldBegin(); // (KD7YCX)
+			}
+
 			if ((radioDevices[RADIO_DEVICE_PRIMARY].analogSignalReceived == false) || (getAudioAmpStatus() & AUDIO_AMP_MODE_RF) == 0)            // open squelch if this is the first occurrence or if the audio amp was turned off by something else.
 			{
 				radioDevices[RADIO_DEVICE_PRIMARY].analogSignalReceived = true;
@@ -548,7 +730,12 @@ bool trxCheckAnalogSquelch(void)
 
 		if (radioDevices[RADIO_DEVICE_PRIMARY].trxRxNoise > squelch + TRX_SQUELCH_HIST)							//add hysteresis to delay squelch closing. This prevents squelch chattering.
 		{
-			if (radioDevices[RADIO_DEVICE_PRIMARY].analogSignalReceived || LedRead(LED_GREEN))
+			// (KD7YCX) Not on a voice peak of a station that is still there.
+			if (trxSquelchHoldThroughPeak())
+			{
+				// Held: nothing closes on this reading.
+			}
+			else if (radioDevices[RADIO_DEVICE_PRIMARY].analogSignalReceived || LedRead(LED_GREEN))
 			{
 				radioDevices[RADIO_DEVICE_PRIMARY].analogSignalReceived = false;
 				LedWrite(LED_GREEN, 0);
@@ -572,9 +759,43 @@ bool trxCheckAnalogSquelch(void)
 				radioDevices[RADIO_DEVICE_PRIMARY].analogTriggeredAudio = false;
 				trxCssMeasureCount = 0;
 			}
+			else
+			{
+				trxSquelchHoldClosedLook(); // (KD7YCX)
+			}
+		}
+		else if (radioDevices[RADIO_DEVICE_PRIMARY].analogSignalReceived)
+		{
+			trxSquelchHoldQuietLook(); // (KD7YCX)
 		}
 
 		bool cssFlag = (rxCSSactive ? trxCheckCSSFlag(currentChannelData->rxTone) : false);
+
+		// (KD7YCX) A tone scan: counted for it, and the speaker stays shut until
+		// the scan has made up its mind (trxCssProbeClear() above).
+		if (uiDataGlobal.Scan.toneActive && rxCSSactive)
+		{
+			if (radioDevices[RADIO_DEVICE_PRIMARY].analogSignalReceived == false)
+			{
+				trxCssProbe.gone = true;
+			}
+			else if (trxCssProbe.reads < 0xFFFF)
+			{
+				trxCssProbe.reads++;
+				if (cssFlag)
+				{
+					trxCssProbe.hits++;
+					trxCssProbe.hitRun++;
+					trxCssProbe.missRun = 0;
+				}
+				else
+				{
+					trxCssProbe.missRun++;
+					trxCssProbe.hitRun = 0;
+				}
+			}
+			cssFlag = false;
+		}
 
 		if (radioDevices[RADIO_DEVICE_PRIMARY].analogSignalReceived)
 		{
@@ -722,6 +943,15 @@ void trxSetFrequency(uint32_t fRx, uint32_t fTx, int dmrMode)
 		}
 		taskEXIT_CRITICAL();
 	}
+}
+
+// The receive and transmit frequencies the radio is set to, whether it is
+// transmitting or not: the tone scan on a repeater's input goes back to them
+// (uiVFOMode.c) (KD7YCX).
+void trxGetFrequencies(uint32_t *fRx, uint32_t *fTx)
+{
+	*fRx = currentRadioDevice->currentRxFrequency;
+	*fTx = currentRadioDevice->currentTxFrequency;
 }
 
 uint32_t trxGetFrequency(void)
@@ -1313,4 +1543,352 @@ uint8_t trxGetSignalRaw(RadioDevice_t deviceId)
 uint8_t trxGetNoiseRaw(RadioDevice_t deviceId)
 {
 	return radioDevices[deviceId].trxRxNoise;
+}
+
+// ---------------------------------------------------------------------------
+// Channel Watch (channelWatch.c, KD7YCX): the receiver's side of it.
+//
+// Nothing here changes what the radio believes it is tuned to: only the
+// hardware is moved, and put back from what trx holds. So whatever tunes the
+// radio next (a key, the scan, the PC, a transmission) finds everything as it
+// expects it.
+// ---------------------------------------------------------------------------
+
+#define WATCH_LOOK_FM_MS       40U // on the watched frequency for this long
+#define WATCH_LOOK_DMR_MS      80U // a DMR signal may be there only every other 30 ms
+#define WATCH_LOOK_FIRST_MS    24U // the synthesiser and the noise detector have settled, and the reading holds none of the old frequency (it is a mean over 8 ms)
+#define WATCH_LOOK_SAMPLE_MS   8U
+#define WATCH_IDLE_SETTLE_MS   60U
+
+// The squelch of a channel as trxCarrierDetected() works it out for the one
+// the radio is on.
+uint8_t trxWatchSquelch(bool digital, uint8_t sql, uint32_t rxFreq)
+{
+	if ((digital == false) && (sql != 0))
+	{
+		return (uint8_t) (TRX_SQUELCH_MAX - ((sql - 1) * TRX_SQUELCH_INC));
+	}
+
+	return (uint8_t) (TRX_SQUELCH_MAX - (nonVolatileSettings.squelchDefaults[(CHANNEL_WATCH_IS_VHF(rxFreq) ? RADIO_BAND_VHF : RADIO_BAND_UHF)] * TRX_SQUELCH_INC));
+}
+
+// Also as a hotspot: the PC keys the radio then, and nothing may get in the way of that.
+bool trxWatchReceiversOff(void)
+{
+	// A band scan for the PC has one of the receivers, and may have the one the watch needs: it waits.
+	return (trxTransmissionEnabled || trxIsTransmitting || bandScanIsRunning() || (settingsUsbMode == USB_MODE_HOTSPOT) || (radioDevices[RADIO_DEVICE_PRIMARY].currentMode == RADIO_MODE_NONE));
+}
+
+uint32_t trxWatchOwnFrequency(void)
+{
+	return radioDevices[RADIO_DEVICE_PRIMARY].currentRxFrequency;
+}
+
+bool trxWatchHearing(void)
+{
+	return ((getAudioAmpStatus() & AUDIO_AMP_MODE_RF) != 0);
+}
+
+bool trxWatchCarrier(void)
+{
+	return trxCarrierDetected(RADIO_DEVICE_PRIMARY);
+}
+
+// The radio's own receiver can be borrowed: nothing is coming in on its
+// channel, and nothing is playing that the main loop has to keep fed (a look
+// holds the main loop up). A scan that has stopped on something, the scan for
+// a tone and the sweep are left alone.
+bool trxWatchOwnQuiet(bool ownSignal)
+{
+	if (ownSignal || trxWatchHearing() || voicePromptsIsPlaying() || soundMelodyIsPlaying())
+	{
+		return false;
+	}
+
+	if (uiDataGlobal.Scan.toneActive || uiVFOModeSweepScanning(false) || (uiDataGlobal.Scan.active && (uiDataGlobal.Scan.state != SCAN_STATE_SCANNING)))
+	{
+		return false;
+	}
+
+	return ((radioDevices[RADIO_DEVICE_PRIMARY].currentMode != RADIO_MODE_DIGITAL) || (slotState == DMR_STATE_IDLE));
+}
+
+static uint8_t trxWatchNoise(bool vhf)
+{
+	int noise = (vhf ? adcGetVHFNoise() : adcGetUHFNoise());
+
+	return (uint8_t) ((noise > 255) ? 255 : noise);
+}
+
+// The radio's own receiver to the watched frequency, a wait for the squelch
+// voltage, and back: what a scan does on each channel, without loading one.
+// On DMR the C6000 is stood down meanwhile and set going again after, as
+// trxSetFrequency() does around a change of frequency.
+bool trxWatchLook(const channelWatchTarget_t *target, uint8_t *noise)
+{
+	TRXDevice_t *radio = &radioDevices[RADIO_DEVICE_PRIMARY];
+	bool vhf = CHANNEL_WATCH_IS_VHF(target->rxFreq);
+	int band = (vhf ? RADIO_BAND_VHF : RADIO_BAND_UHF);
+	int ownBand = radio->trxCurrentBand[TRX_RX_FREQ_BAND];
+	bool ownDigital = (radio->currentMode == RADIO_MODE_DIGITAL);
+	volatile uint16_t *tuning = (vhf ? &VHFRxTuningVolts : &UHFRxTuningVolts);
+	uint16_t ownTuning = *tuning;
+	uint32_t stay = (target->digital ? WATCH_LOOK_DMR_MS : WATCH_LOOK_FM_MS);
+	uint32_t nextSample = WATCH_LOOK_FIRST_MS;
+	uint32_t started;
+	uint32_t elapsed;
+	int low = 0;
+	bool found = false;
+
+	taskENTER_CRITICAL();
+	if (ownDigital)
+	{
+		HRC6000TerminateDigital();
+	}
+	*tuning = calibrationGetRxTuneForFrequency(target->rxFreq);
+	radioSetFrequency(target->rxFreq, false);
+	if (band != ownBand)
+	{
+		radioSetIF(band, target->wide);
+	}
+	taskEXIT_CRITICAL();
+
+	started = ticksGetMillis();
+	while ((elapsed = (ticksGetMillis() - started)) < stay)
+	{
+		if (elapsed >= nextSample)
+		{
+			nextSample += WATCH_LOOK_SAMPLE_MS;
+			*noise = trxWatchNoise(vhf);
+			if (*noise < target->squelch)
+			{
+				if (++low >= 2)
+				{
+					found = true;
+					break;
+				}
+			}
+			else
+			{
+				low = 0;
+			}
+		}
+		vTaskDelay((1 / portTICK_PERIOD_MS));
+	}
+
+	taskENTER_CRITICAL();
+	*tuning = ownTuning;
+	radioSetFrequency(radio->currentRxFrequency, false);
+	if (band != ownBand)
+	{
+		radioSetIF(ownBand, radio->currentBandWidthIs25kHz);
+	}
+	if (ownDigital)
+	{
+		HRC6000InitDigital();
+	}
+	// The radio's own squelch waits for its receiver to settle, as after any change of frequency.
+	ticksTimerStart((ticksTimer_t *)&trxNextRssiNoiseSampleTimer, RSSI_NOISE_SAMPLE_PERIOD_PIT);
+	ticksTimerStart((ticksTimer_t *)&trxNextSquelchCheckingTimer, RSSI_NOISE_SAMPLE_PERIOD_PIT);
+	taskEXIT_CRITICAL();
+
+	return found;
+}
+
+// The receiver of the band the radio is not on, set to the watched frequency.
+// It is set again whenever something has taken it: the radio tuned to that
+// band, or a transmission (which uses the DAC the VHF front end is tuned
+// with). False while it settles. Only asked while the radio receives on the
+// other band.
+bool trxWatchIdleReady(const channelWatchTarget_t *target)
+{
+	static uint32_t changesSeen;
+	static uint32_t settledAt;
+	uint32_t now = ticksGetMillis();
+
+	if (radioIdleRxFrequency() != target->rxFreq)
+	{
+		taskENTER_CRITICAL();
+		if (CHANNEL_WATCH_IS_VHF(target->rxFreq))
+		{
+			VHFRxTuningVolts = calibrationGetRxTuneForFrequency(target->rxFreq);
+		}
+		else
+		{
+			UHFRxTuningVolts = calibrationGetRxTuneForFrequency(target->rxFreq);
+		}
+		radioIdleRxSet(target->rxFreq, target->wide);
+		taskEXIT_CRITICAL();
+	}
+
+	if (radioIdleRxChanges() != changesSeen)
+	{
+		changesSeen = radioIdleRxChanges();
+		settledAt = now + WATCH_IDLE_SETTLE_MS;
+	}
+
+	return ((int32_t) (now - settledAt) >= 0);
+}
+
+uint8_t trxWatchIdleNoise(const channelWatchTarget_t *target)
+{
+	return trxWatchNoise(CHANNEL_WATCH_IS_VHF(target->rxFreq));
+}
+
+// ---------------------------------------------------------------------------
+// The band scan for the PC (bandScan.c, KD7YCX): the receiver's side of it.
+//
+// As for Channel Watch above, nothing here changes what the radio believes it
+// is tuned to. Only the hardware is moved, and at the end it is put back from
+// what trx holds at that moment, so a channel changed meanwhile is the one
+// the receiver returns to.
+// ---------------------------------------------------------------------------
+
+#define BAND_SCAN_IS_VHF(f)  ((f) < 30000000U)
+
+bool trxBandScanCanTune(uint32_t lo, uint32_t hi)
+{
+	uint32_t band = trxGetBandFromFrequency(lo);
+
+	return ((band != FREQUENCY_OUT_OF_BAND) && (trxGetBandFromFrequency(hi) == band));
+}
+
+bool trxBandScanTransmitting(void)
+{
+	return (trxTransmissionEnabled || trxIsTransmitting);
+}
+
+uint32_t trxBandScanOwnFrequency(void)
+{
+	return radioDevices[RADIO_DEVICE_PRIMARY].currentRxFrequency;
+}
+
+// The mode, and with it the filter: a change of either sets the receiver up again.
+int trxBandScanOwnMode(void)
+{
+	return ((radioDevices[RADIO_DEVICE_PRIMARY].currentMode << 1) | (radioDevices[RADIO_DEVICE_PRIMARY].currentBandWidthIs25kHz ? 1 : 0));
+}
+
+// The radio's own receiver is about to leave its channel: the speaker shut,
+// the squelch forgotten (trxCheckAnalogSquelch() stands down while
+// bandScanHasReceiver()), a DMR call ended as a change of frequency ends one,
+// and the filter the scan asked for. The other band's receiver needs none of
+// that: the first trxBandScanTune() sets it up.
+void trxBandScanBegin(bool vhf, bool wide, bool idle)
+{
+	if (rxPowerSavingIsRxOn() == false)
+	{
+		rxPowerSavingSetState(ECOPHASE_POWERSAVE_INACTIVE);
+	}
+
+	if (idle)
+	{
+		return;
+	}
+
+	taskENTER_CRITICAL();
+	if (radioDevices[RADIO_DEVICE_PRIMARY].currentMode == RADIO_MODE_DIGITAL)
+	{
+		HRC6000TerminateDigital();
+	}
+	trxTerminateCheckAnalogSquelch(RADIO_DEVICE_PRIMARY);
+	LedWrite(LED_GREEN, 0);
+	radioSetIF((vhf ? RADIO_BAND_VHF : RADIO_BAND_UHF), wide);
+	taskEXIT_CRITICAL();
+}
+
+// One frequency: the front end's tuning voltage for it, and the synthesiser.
+void trxBandScanTune(uint32_t freq, bool wide, bool idle)
+{
+	taskENTER_CRITICAL();
+	if (BAND_SCAN_IS_VHF(freq))
+	{
+		VHFRxTuningVolts = calibrationGetRxTuneForFrequency(freq);
+	}
+	else
+	{
+		UHFRxTuningVolts = calibrationGetRxTuneForFrequency(freq);
+	}
+
+	if (idle)
+	{
+		radioIdleRxTune(freq, wide);
+	}
+	else
+	{
+		radioSetFrequency(freq, false);
+	}
+	taskEXIT_CRITICAL();
+}
+
+// The newest conversion of that band's signal strength, in dBm as the radio's
+// own meter works it out (trxGetRSSIdBm()), sent as dBm + 160.
+uint8_t trxBandScanRead(bool vhf)
+{
+	int count = adcGetRSSINewest(vhf);
+	int dBm = (vhf ? (VHF_RSSI_OFFSET + (count / VHF_RSSI_DIVISOR)) : (UHF_RSSI_OFFSET + (count / UHF_RSSI_DIVISOR)));
+	int level = (dBm + BAND_SCAN_LEVEL_OFFSET);
+
+	return (uint8_t) ((level < 1) ? 1 : ((level > 255) ? 255 : level));
+}
+
+// The radio's own receiver back to where the radio is now. While it
+// transmits the hardware is the transmitter's, and trxActivateRx() puts the
+// receiver back afterwards: then only the tuning voltage it will use is put
+// right. The other band's receiver is left where it is: Channel Watch, or the
+// next scan, sets it as it needs it.
+void trxBandScanEnd(bool idle)
+{
+	TRXDevice_t *radio = &radioDevices[RADIO_DEVICE_PRIMARY];
+
+	if (idle)
+	{
+		return;
+	}
+
+	taskENTER_CRITICAL();
+	if (trxGetBandFromFrequency(radio->currentRxFrequency) != FREQUENCY_OUT_OF_BAND)
+	{
+		if (BAND_SCAN_IS_VHF(radio->currentRxFrequency))
+		{
+			VHFRxTuningVolts = calibrationGetRxTuneForFrequency(radio->currentRxFrequency);
+		}
+		else
+		{
+			UHFRxTuningVolts = calibrationGetRxTuneForFrequency(radio->currentRxFrequency);
+		}
+
+		if ((trxTransmissionEnabled || trxIsTransmitting) == false)
+		{
+			if (radio->currentMode == RADIO_MODE_DIGITAL)
+			{
+				HRC6000TerminateDigital();
+			}
+			radioSetFrequency(radio->currentRxFrequency, false);
+			radioSetIF(radio->trxCurrentBand[TRX_RX_FREQ_BAND], radio->currentBandWidthIs25kHz);
+			if (radio->currentMode == RADIO_MODE_DIGITAL)
+			{
+				HRC6000InitDigital();
+			}
+		}
+	}
+	// The radio's own squelch waits for its receiver to settle, as after any change of frequency.
+	ticksTimerStart((ticksTimer_t *)&trxNextRssiNoiseSampleTimer, RSSI_NOISE_SAMPLE_PERIOD_PIT);
+	ticksTimerStart((ticksTimer_t *)&trxNextSquelchCheckingTimer, RSSI_NOISE_SAMPLE_PERIOD_PIT);
+	taskEXIT_CRITICAL();
+}
+
+// Before a packet of the radio's own, which waits for a clear channel by the
+// green light: three looks at the squelch, 25 ms apart, so that the light
+// says what is on the channel and not what the scan left behind.
+void trxBandScanSettle(void)
+{
+	for (int i = 0; i < 3; i++)
+	{
+		vTaskDelay((RSSI_NOISE_SAMPLE_PERIOD_PIT / portTICK_PERIOD_MS));
+		if (radioDevices[RADIO_DEVICE_PRIMARY].currentMode == RADIO_MODE_ANALOG)
+		{
+			trxCheckAnalogSquelch();
+		}
+	}
 }

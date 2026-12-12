@@ -37,7 +37,10 @@
 //                  the VFO's scans: none, moving, stopped on a signal),
 //                  wide=0|1 (the width set on the radio: 12.5 or 25kHz),
 //                  touch=1|0 (a key of the radio's own pressed, which ends a
-//                  transmission of the PC's sound, or let go), tot=n (the
+//                  transmission of the PC's sound and a band scan that has
+//                  the radio's receiver, or let go), air=n,hz,dBm (a carrier
+//                  for the band scan to find, in place n of 0 to 5; hz 0
+//                  takes it away; the noise floor reads -120), tot=n (the
 //                  channel's time-out timer, in 15 seconds, 0 for none). The
 //                  zones and channels are the stand-in codeplug at the top of
 //                  test_aprs.c; its scan goes to the zone's next channel
@@ -272,6 +275,24 @@ static void rsSet(const char *kv)
 	else if (strncmp(kv, "touch=", 6) == 0)
 	{
 		(void) pcTxRadioTouched((*v == '1'), (*v == '1')); // a key of the radio's own pressed, or let go
+		if (*v == '1')
+		{
+			bandScanTouched(); // as the main loop does, before the screen gets the key
+		}
+	}
+	else if (strncmp(kv, "air=", 4) == 0)
+	{
+		// A carrier for the band scan to find: air=n,hz,dBm puts one in place
+		// n (0 to 5); hz 0 takes it away.
+		int n = 0;
+		unsigned long hz = 0;
+		int dBm = SIM_SWEEP_FLOOR;
+
+		sscanf(v, "%d,%lu,%d", &n, &hz, &dBm);
+		if ((n >= 0) && (n < SIM_SWEEP_SIGNALS))
+		{
+			simSweepAir(n, (uint32_t) hz, dBm);
+		}
 	}
 	else if (strncmp(kv, "tot=", 4) == 0)
 	{

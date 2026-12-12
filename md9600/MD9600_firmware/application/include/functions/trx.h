@@ -121,12 +121,30 @@ extern volatile uint32_t trxDMRstartTime;
 
 bool trxCarrierDetected(RadioDevice_t deviceId);
 bool trxAnalogSignalPresent(void); // FM: a signal above the squelch, as trxCheckAnalogSquelch() last found it, tone or not (KD7YCX)
+void trxSquelchHoldGetDiag(uint8_t *floor, uint8_t *station, uint16_t *holds, int16_t *drop); // the FM squelch held open through voice peaks, for the diagnostics page (KD7YCX)
+
+// (KD7YCX) What the tone detector said while a tone scan ran: one reading each
+// time the squelch is looked at (25 ms), counted only while a signal is there.
+typedef struct
+{
+	uint16_t reads;   // readings since the count was begun
+	uint16_t hits;    // of them, the detector saying it hears the tone or code set
+	uint16_t hitRun;  // the last readings in a row that said so,
+	uint16_t missRun; // or that did not
+	bool     gone;    // the signal dropped below the squelch meanwhile
+} trxCssProbe_t;
+
+void trxCssProbeClear(void);
+void trxCssProbeGet(trxCssProbe_t *probe);
+void trxCssProbeTone(uint16_t tone); // the detector alone set to another tone, the squelch not touched, the count begun again
+uint8_t trxWatchSquelch(bool digital, uint8_t sql, uint32_t rxFreq); // Channel Watch: the noise reading below which a channel has a signal (KD7YCX). The rest of trxWatch...() is in channelWatch.h
 bool trxCheckDigitalSquelch(RadioDevice_t deviceId);
 bool trxCheckAnalogSquelch(void);
 void trxResetSquelchesState(RadioDevice_t deviceId);
 int trxGetMode(void);
 bool trxGetBandwidthIs25kHz(void);
 uint32_t trxGetFrequency(void);
+void trxGetFrequencies(uint32_t *fRx, uint32_t *fTx); // receive and transmit, as trxSetFrequency() last set them (KD7YCX)
 void trxSetModeAndBandwidth(int mode, bool bandwidthIs25kHz);
 void trxSetFrequency(uint32_t fRx, uint32_t fTx, int dmrMode);
 void trxSetRX(void);

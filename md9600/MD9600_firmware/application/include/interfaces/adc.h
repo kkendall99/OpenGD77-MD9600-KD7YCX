@@ -31,6 +31,7 @@
 
 #include <FreeRTOS.h>
 #include <task.h>
+#include <stdbool.h>
 
 #define NO_ADC_CHANNEL_OVERRIDE    0
 
@@ -53,6 +54,7 @@ int adcGetMicRow(void);
 int adcGetMicCol(void);
 int adcGetVHFRSSI(void);
 int adcGetUHFRSSI(void);
+int adcGetRSSINewest(bool vhf); // (KD7YCX) the newest single conversion, on the same scale: the band scan
 int adcGetVHFNoise(void);
 int adcGetUHFNoise(void);
 

@@ -180,7 +180,8 @@ void uiVFOLoadContact(struct_codeplugContact_t *contact);
 bool uiVFOModeIsTXFocused(void);
 void uiVFOModeStopScanning(void);
 bool uiVFOModeIsScanning(void);
-bool uiVFOModeToneScanStart(void);         // the quick menu's Tone scan, PL tones only, for the USB link, on the VFO or a channel (KD7YCX)
+bool uiVFOModeToneScanStart(uint32_t inputFreq); // the quick menu's Tone scan, all tones, for the USB link, on the VFO or a channel; on a repeater's input when inputFreq is not 0 (KD7YCX)
+uint32_t uiVFOModeToneScanInput(void);     // the repeater input the tone scan listens on, 0 when none
 #define TONE_SCAN_WAITING 0                // uiVFOModeToneScanStep(): still on the same tone,
 #define TONE_SCAN_NEXT    1                // on to the next tone (draw it),
 #define TONE_SCAN_FOUND   2                // a tone heard, now sent and waited for: the scan is over
@@ -356,6 +357,7 @@ enum CHANNEL_SCREEN_QUICK_MENU_ITEMS
 	CH_SCREEN_QUICK_MENU_FILTER_DMR_TS,
 	CH_SCREEN_QUICK_MENU_TALKAROUND,
 	CH_SCREEN_QUICK_MENU_DISTANCE_SORT,
+	CH_SCREEN_QUICK_MENU_CHANNEL_WATCH, // (KD7YCX) channelWatch.c
 	NUM_CH_SCREEN_QUICK_MENU_ITEMS
 };
 

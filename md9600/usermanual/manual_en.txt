@@ -228,6 +228,7 @@ With USB KISS On, packet programs such as Winlink Express (Packet WL2K, a KISS T
 - The OpenGD77 Companion can start and stop the radio's scan of the zone it is on. When the scan stops on a channel, its Nuisance key leaves that channel out until the scan is started again, and its Continue key goes on with the channel kept in. The radio's own keys work the scan as before. While it scans the radio sends no packets from the computer.
 - The OpenGD77 Companion can set the mode (FM, FMN or DMR), the power and the squelch of what the radio is on, and tune the VFO to a frequency typed on the computer. The channels stored in the radio are not changed. It is refused while a menu is open or a number is being typed on the radio, while the radio scans, and while the monitor button is held.
 - The OpenGD77 Companion can play what the radio hears, FM or DMR, on the computer's speakers: its Listen key. The radio's own speaker plays as before, so turn the radio's volume down if the two are in one room. On a channel with a tone squelch the computer hears what the speaker does.
+- The OpenGD77 Companion's Waterfall page has the radio read a band for signals, one frequency after another. While it reads the band the radio is on, the radio hears nothing else, and any key, the knob or the PTT stops it. A packet still goes out: the scan waits for it.
 - GPS lines are not sent to the computer.
 - With USB KISS On the CPS still works. The link pauses while the CPS reads or writes.
 
@@ -389,6 +390,32 @@ A number the radio asks for when it is switched on, and before a channel is dele
 - If one is set, the old one is asked for first.
 
 Without the password the radio cannot be used. Write it down. A codeplug written with the CPS replaces it.
+
+@@ Channel Watch
+One saved channel that the radio jumps to whenever a signal comes up on it, and leaves again when it is quiet.
+
+[TURN IT ON]
+Go to the channel to watch. Press Alarm for the quick menu, then Up once to its last row, Watch. Turn the knob to This ch and press Ent. A W in the top line shows it is on.
+
+- Watch:Off: not watching. The channel stays kept.
+- Watch: and a name: watch the channel that is kept.
+- Watch:This ch: watch the channel on the screen.
+
+[WHAT IT DOES]
+When a signal comes up on the watched channel the radio goes there: from another channel, from the VFO, from a scan. The W turns black.
+
+When the channel has been quiet for 10 seconds the radio goes back to where it was. A key or the PTT starts the 10 seconds again. Change channel yourself and the radio stays where you put it.
+
+A signal without the channel's tone sends the radio back within a second. That signal is then left alone until the channel has been quiet for 10 seconds.
+
+[OTHER BAND]
+Watching a 2 m channel from 70 cm, or the other way round, the radio checks all the time, also while you listen to somebody.
+
+[SAME BAND]
+The radio can only look while its own channel is quiet. It goes over when the station you hear stops.
+
+[IT WAITS]
+While you transmit, while a screen with unfinished work is open, and as a hotspot.
 
 @@ Troubleshooting
 [NO NEW MENU ROWS]

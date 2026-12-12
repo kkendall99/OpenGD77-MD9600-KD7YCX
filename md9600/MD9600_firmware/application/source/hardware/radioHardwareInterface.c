@@ -201,6 +201,93 @@ void radioSetMode(int mode)
 	}
 }
 
+// ---------------------------------------------------------------------------
+// (KD7YCX) The receiver of the band the radio is not on, for Channel Watch
+// (channelWatch.c). Both receivers are powered whenever the radio receives,
+// each with its own synthesiser and its own noise voltage; the idle one can
+// be set to a frequency of its own. Setting it must not move the switch that
+// gives the HR-C6000's modulation to one band's VCO: that stays with the band
+// the radio is on.
+// ---------------------------------------------------------------------------
+static uint32_t radioIdleRxFreq;        // where the idle receiver was set, 0: nowhere, or taken since
+static bool radioIdleRxWide;
+static bool radioIdleRxSetting;         // radioSetFrequency() is being used for the idle receiver
+static uint32_t radioIdleRxChangeCount; // counts everything that makes the idle receiver's readings worthless for a moment
+
+#define RADIO_IDLE_RX_BAND()  ((radioIdleRxFreq < 30000000) ? RADIO_BAND_VHF : RADIO_BAND_UHF)
+
+// Called by radioSetFrequency(). The radio tuning to the band the idle
+// receiver is on takes that band's synthesiser, and a transmission takes the
+// DAC the VHF front end is tuned with: either way it has to be set again.
+static void radioIdleRxNote(uint32_t freq, bool Tx)
+{
+	if ((radioIdleRxSetting == false) && (radioIdleRxFreq != 0) && (Tx || ((freq < 30000000) == (radioIdleRxFreq < 30000000))))
+	{
+		radioIdleRxFreq = 0;
+	}
+}
+
+#if defined(MD9600_VERSION_1) || defined (MD9600_VERSION_2) || defined (MD9600_VERSION_4)
+// The IF chip of one band set up, without the reset pin (which both chips
+// share) and without moving the audio switch.
+static void radioIdleRxIF(int band, bool wide)
+{
+	IFTransfer(band, 0x08AA);
+	IFTransfer(band, (wide ? 0x02F1 : 0x02E9));
+	IFTransfer(band, 0x041D);
+	IFTransfer(band, 0x0600);
+	IFTransfer(band, 0x1601);
+	IFTransfer(band, 0x1880);
+}
+#else
+// V5: the bandwidth pin of that band's IF. PE13, PE14 and the audio switch
+// stay with the band the radio is on.
+static void radioIdleRxIF(int band, bool wide)
+{
+	HAL_GPIO_WritePin(GPIOE, ((band == RADIO_BAND_VHF) ? GPIO_PIN_11 : GPIO_PIN_12), (wide ? GPIO_PIN_SET : GPIO_PIN_RESET));
+}
+#endif
+
+uint32_t radioIdleRxFrequency(void)
+{
+	return radioIdleRxFreq;
+}
+
+uint32_t radioIdleRxChanges(void)
+{
+	return radioIdleRxChangeCount;
+}
+
+// freq is on the band the radio is not receiving on, and its front end's
+// tuning voltage is already in VHFRxTuningVolts or UHFRxTuningVolts (trx.c).
+void radioIdleRxSet(uint32_t freq, bool wide)
+{
+	radioIdleRxSetting = true;
+	radioSetFrequency(freq, false);
+	radioIdleRxSetting = false;
+
+	radioIdleRxFreq = freq;
+	radioIdleRxWide = wide;
+	radioIdleRxIF(RADIO_IDLE_RX_BAND(), wide);
+	radioIdleRxChangeCount++;
+}
+
+// The idle receiver moved to another frequency (the band scan, bandScan.c):
+// its synthesiser only, once its IF is set up for that band and that width.
+void radioIdleRxTune(uint32_t freq, bool wide)
+{
+	if ((radioIdleRxFreq == 0) || ((radioIdleRxFreq < 30000000) != (freq < 30000000)) || (radioIdleRxWide != wide))
+	{
+		radioIdleRxSet(freq, wide);
+		return;
+	}
+
+	radioIdleRxSetting = true;
+	radioSetFrequency(freq, false);
+	radioIdleRxSetting = false;
+	radioIdleRxFreq = freq;
+}
+
 #if defined(MD9600_VERSION_1) || defined (MD9600_VERSION_2) || defined (MD9600_VERSION_4)
 //this function initialises the AK2365A IF Chip in V1-V4 Radios for the specified band and bandwidth and needs to be called whenever the receiver is turned on.
 void radioSetIF(int band, bool wide)
@@ -233,6 +320,14 @@ void radioSetIF(int band, bool wide)
 	else					//UHF
 	{
 		HAL_GPIO_WritePin(U_V_AF_SW_GPIO_Port, U_V_AF_SW_Pin, GPIO_PIN_RESET);			//select the UHF IF Audio
+	}
+
+	// (KD7YCX) The reset pin above is shared by both IF chips. While the other
+	// band's receiver watches a channel (Channel Watch), its chip is set up again.
+	if ((radioIdleRxFreq != 0) && (RADIO_IDLE_RX_BAND() != band))
+	{
+		radioIdleRxIF(RADIO_IDLE_RX_BAND(), radioIdleRxWide);
+		radioIdleRxChangeCount++;
 	}
 }
 
@@ -291,6 +386,8 @@ void radioSetFrequency(uint32_t freq, bool Tx)
 	uint16_t reg8;
 	uint16_t reg9;
 
+	radioIdleRxNote(freq, Tx); // (KD7YCX) Channel Watch
+
 	if (freq < 30000000)
 	{
 		bandIsVHF = true;
@@ -344,7 +441,10 @@ void radioSetFrequency(uint32_t freq, bool Tx)
 	if (bandIsVHF)          //VHF
 	{
 		//connect the HRC6000 Mod 2 output to this VCO to set the correct frequency
-		HAL_GPIO_WritePin(U_V_MOD_SW_GPIO_Port, U_V_MOD_SW_Pin, GPIO_PIN_SET);
+		if (radioIdleRxSetting == false) // (KD7YCX) not for the idle receiver: Channel Watch
+		{
+			HAL_GPIO_WritePin(U_V_MOD_SW_GPIO_Port, U_V_MOD_SW_Pin, GPIO_PIN_SET);
+		}
 		//Select the correct VCO for Rx or Tx by setting VCOVCC_V_SW
 		if (Tx)
 		{
@@ -358,7 +458,10 @@ void radioSetFrequency(uint32_t freq, bool Tx)
 	else                       //UHF
 	{
 		//connect the HRC6000 Mod 2 output to this VCO to set the correct frequency
-		HAL_GPIO_WritePin(U_V_MOD_SW_GPIO_Port, U_V_MOD_SW_Pin, GPIO_PIN_RESET);
+		if (radioIdleRxSetting == false) // (KD7YCX) not for the idle receiver: Channel Watch
+		{
+			HAL_GPIO_WritePin(U_V_MOD_SW_GPIO_Port, U_V_MOD_SW_Pin, GPIO_PIN_RESET);
+		}
 		//Select the correct VCO for Rx or Tx by setting VCOVCC_U_SW
 		if (Tx)
 		{
@@ -458,6 +561,8 @@ void radioSetFrequency(uint32_t freq, bool Tx)
 	uint32_t reg6;
 
 
+	radioIdleRxNote(freq, Tx); // (KD7YCX) Channel Watch
+
 	if (freq < 30000000)
 	{
 		bandIsVHF = true;
@@ -520,7 +625,10 @@ void radioSetFrequency(uint32_t freq, bool Tx)
 	if (bandIsVHF)          //VHF
 	{
 		//connect the HRC6000 Mod 2 output to this VCO to set the correct frequency
-		HAL_GPIO_WritePin(U_V_MOD_SW_GPIO_Port, U_V_MOD_SW_Pin, GPIO_PIN_SET);
+		if (radioIdleRxSetting == false) // (KD7YCX) not for the idle receiver: Channel Watch
+		{
+			HAL_GPIO_WritePin(U_V_MOD_SW_GPIO_Port, U_V_MOD_SW_Pin, GPIO_PIN_SET);
+		}
 		//Select the correct VCO for Rx or Tx by setting VCOVCC_V_SW
 		if (Tx)
 		{
@@ -534,7 +642,10 @@ void radioSetFrequency(uint32_t freq, bool Tx)
 	else                       //UHF
 	{
 		//connect the HRC6000 Mod 2 output to this VCO to set the correct frequency
-		HAL_GPIO_WritePin(U_V_MOD_SW_GPIO_Port, U_V_MOD_SW_Pin, GPIO_PIN_RESET);
+		if (radioIdleRxSetting == false) // (KD7YCX) not for the idle receiver: Channel Watch
+		{
+			HAL_GPIO_WritePin(U_V_MOD_SW_GPIO_Port, U_V_MOD_SW_Pin, GPIO_PIN_RESET);
+		}
 		//Select the correct VCO for Rx or Tx by setting VCOVCC_U_SW
 		if (Tx)
 		{
@@ -678,6 +789,8 @@ void radioSetFrequency(uint32_t freq, bool Tx)
 	uint16_t reg29;
 	uint16_t reg2A;
 
+	radioIdleRxNote(freq, Tx); // (KD7YCX) Channel Watch
+
 	if (freq < 30000000)
 	{
 		bandIsVHF = true;
@@ -729,7 +842,10 @@ void radioSetFrequency(uint32_t freq, bool Tx)
 	if (bandIsVHF)          //VHF
 	{
 		//connect the HRC6000 Mod 2 output to this VCO to set the correct frequency
-		HAL_GPIO_WritePin(U_V_MOD_SW_GPIO_Port, U_V_MOD_SW_Pin, GPIO_PIN_SET);
+		if (radioIdleRxSetting == false) // (KD7YCX) not for the idle receiver: Channel Watch
+		{
+			HAL_GPIO_WritePin(U_V_MOD_SW_GPIO_Port, U_V_MOD_SW_Pin, GPIO_PIN_SET);
+		}
 		//Select the correct VCO for Rx or Tx by setting VCOVCC_V_SW
 		if (Tx)
 		{
@@ -743,7 +859,10 @@ void radioSetFrequency(uint32_t freq, bool Tx)
 	else                       //UHF
 	{
 		//connect the HRC6000 Mod 2 output to this VCO to set the correct frequency
-		HAL_GPIO_WritePin(U_V_MOD_SW_GPIO_Port, U_V_MOD_SW_Pin, GPIO_PIN_RESET);
+		if (radioIdleRxSetting == false) // (KD7YCX) not for the idle receiver: Channel Watch
+		{
+			HAL_GPIO_WritePin(U_V_MOD_SW_GPIO_Port, U_V_MOD_SW_Pin, GPIO_PIN_RESET);
+		}
 		//Select the correct VCO for Rx or Tx by setting VCO_VCC_U_SW
 		if (Tx)
 		{

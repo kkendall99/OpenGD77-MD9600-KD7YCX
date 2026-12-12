@@ -147,6 +147,27 @@ An APRS message holds 67 characters of text, and every limit above comes from th
 - *Built 9 December 2026, not flashed:* `SIG s=-104` before every packet to the Companion, the strongest meter reading while the packet was on the air (the Companion's development.md 4.2).
 - *In v1.5:* link version 9 (`TUNE` takes `tx=`, `rxtone=`, `txtone=`, and on DMR `cc=` and `ts=`; `CC cc=N`; `SSID ssid=N`, written to the codeplug's APRS settings; `cc=` and `ssid=` in `INFO`) and 10 (`NEWZONE`, `NEWCH`, `TGLISTS`, `EDITCH`, which write the codeplug; `CHANNEL` lines end with `rxtone= txtone=` or `cc= ts= tg= list=`). `KISS_CTL_SIZE` 112 bytes. The full agreement is section 4 of the Companion's development.md.
 
+### Channel Watch
+
+One saved channel that the radio goes to when a signal comes up on it, and leaves again when it has been quiet for 10 seconds (built 10 December 2026, in v1.7; flashed, not yet reported from the radio). The design is the header comment of `functions/channelWatch.c`; the user's choices are in [dev-instructions.md](dev-instructions.md), section 1.
+
+- **Turn it on:** on the channel to watch, Alarm opens the quick menu; Up once to its last row; the knob to `Watch:This ch`; Ent. `Watch:Off` stops it and keeps the channel; `Watch:` with a name watches the channel that is kept. A `W` in the header shows it is on, on black while the radio is on the watched channel because of a signal.
+- **Other band** (a 2 m channel watched from 70 cm or the reverse): the idle receiver does it, all the time, also while the radio plays FM or a DMR call.
+- **Same band:** the radio's own receiver looks every 300 ms, 40 ms at a time, only while its own channel is quiet.
+- **It waits** while the radio transmits, while a screen with unfinished work is open or digits are half typed, and as a hotspot.
+- **The diagnostics page** (Logs, APRS Log, Ent held) shows on its last line, every other two seconds while the watch is on, `WI  n 98< 60 j0 f0`: I for the idle receiver (L looks, V on the watched channel, = the radio is on it anyway, T keyed), then `h` while a signal is being left alone or `!` when the idle receiver is no longer believed, the last noise reading and the squelch it must fall below, how often the radio went over, and how often it found no carrier there.
+
+### The band scan
+
+A range of frequencies read for signal strength as fast as the receiver allows, for the Waterfall page of the OpenGD77 Companion (built 10 December 2026, link version 12, in v1.7; flashed, not yet reported from the radio). Nothing on the radio starts it and nothing is drawn on its screen: the Companion asks (`SWEEP`), and the readings go to it over USB. The design is the header comment of `functions/bandScan.c`; the request and the frames are section 4.9 of the Companion's development.md.
+
+- **What the radio does:** tunes to the first frequency, waits the time asked for (2 to 50 ms), reads the signal strength, and goes to the next, 12.5 kHz on, through its 25 kHz filter; at the end of the range it starts again.
+- **On the band the radio is on,** it uses the radio's own receiver: the speaker is shut and nothing else is heard, APRS included, until it ends.
+- **On the other band,** when the Companion's Keep listening is ticked, the idle receiver does it and the radio hears its channel as ever.
+- **It ends** when the Companion says so or goes away, on any key, the knob or the PTT at the radio, when the radio is put on another channel or starts a scan of its own, and when it transmits. For a packet (a beacon, a message, an acknowledgement, a packet from the PC) the receiver goes back to its channel first and the channel is checked for traffic as always; the Companion then starts the scan again.
+- **Channel Watch** does nothing while it runs.
+- The stock sweep on the VFO screen is as it was.
+
 ### Not ported
 
 Said plainly, so nobody goes looking:
@@ -208,6 +229,17 @@ Typing a name, frequency or code needs the keypad microphone. The front panel ha
 | Morse Log | Up / Down | Older and newer messages |
 | | Ent held, or `#` held | Delete all, after a yes/no question |
 
+### The FM squelch through voice peaks
+
+A fix to stock OpenGD77's FM squelch (11 December 2026, in v1.7). Stations whose audio was close to clipping dropped out on the speaker for a fraction of a second, mid-word, while a recording of the same station through the Companion was whole. The user had heard it for years, before this port.
+
+- **Why:** the squelch is a noise squelch. Every 25 ms it reads the receiver's noise voltage, and one reading over the closing level shut the speaker. A voice peak that swings past the edges of the IF filter raises that voltage for a moment, so the squelch took a loud word for the end of the transmission and opened again a reading or two later. Turning the squelch down to 40% made it go away on the user's radio, which confirmed the cause.
+- **Why the recording was whole:** the sound for the PC is taken from the receiver ahead of the speaker's switch, and the Companion's recorder joins across a pause shorter than 0.2 s.
+- **The fix** (`trx.c`, the rule in the comment over `SQL_HOLD_SETTLED_LOOKS`): a reading over the closing level does not shut the speaker while the signal strength says the carrier is still there. That is, while the strength is within about 10 dB of the station's, for a station about 15 dB or more over what the band reads with nothing on it, and for at most 400 ms on end. A station that stops sending loses its strength at once, so the squelch closes on it as fast as before. A weak station is treated as before.
+- **Not changed:** the squelch levels, and the PL and DCS squelch's own 150 ms allowance for a lost tone.
+- **Confirmed** by the user on V5 before v1.7 was released: no dropouts with the squelch back at its usual setting.
+- **The diagnostics page** shows it: for two seconds in eight its last line reads `Sq f58 s142 h3 d4`: the band's strength with the squelch closed (`f`), the station's (`s`), the peaks held through since switch-on (`h`), and how far the strength had fallen at the last reading that would have closed the squelch (`d`). About two counts a dB. A hold needs `s` 30 or more over `f`, and `d` 20 or less.
+
 ### The diagnostics page
 
 Logs → APRS Log, then hold Ent. (In v1.0 P4 opened it too. P4 now opens the message pages, as `*` does on the handheld.)
@@ -234,6 +266,7 @@ ok 5 bad 0 sw 0
 | `USB` | The USB link: `off`, `on` (the USB KISS setting), `PC` (the OpenGD77 Companion has said HELLO), `CPS` (paused for the CPS), `HS` (hotspot mode). Then the packets sent to the PC, last three digits. Replaced the count of frame markers (`Flg`) in v1.2, with the USB link |
 | `ok` / `bad` | Packets decoded, packets that failed their checksum |
 | `sw` | How many times Auto has changed route |
+| `Sq f s h d` | Two seconds in eight, in place of the line above (since v1.7): the FM squelch's hold through voice peaks. See [The FM squelch through voice peaks](#the-fm-squelch-through-voice-peaks) |
 
 Keys: Up / Down choose Auto, ADC or Cdc. The knob changes the codec's input (RX, MIC, B5, B4). Ent toggles Force. Back leaves, which resets the codec input and Force but keeps the route choice.
 
@@ -305,6 +338,7 @@ What the PC test cannot show: anything about the real audio on either route, rea
 8. **The USB link** (v1.2) works on the user's V5 radio with the OpenGD77 Companion (5 December 2026). Not tried: other APRS programs with the USB KISS setting, the CPS while the link is on. When the CPS sends its `C` 7 is not known, so the link's pause for the CPS also ends after 10 seconds of CPS quiet. With the zone and channel commands, the lights and meter and the scan requests, 6,716 bytes of RAM are free; stack use has never been measured. The lights and meter build runs on the user's radio (their picture of 6 December 2026 shows the panel with a channel, its frequency and the meter's figure); whether the lights follow the radio's own has not been reported. The scan worked from the PC has not been seen on a radio: its PC test runs against a stand-in scan.
 9. **Changing channel from the PC** (v1.2) has run in the PC test only against a stand-in codeplug. It is in the firmware on the user's radio, but using it has not been reported; nor has the scan, the mode, the power, the squelch or a frequency set from the PC.
 10. **The radio's sound for the Companion** (after v1.2) has run in the PC test and against the Companion's tests only. Not known until it is flashed: what FM sounds like, and which audio route it comes by (the port alternates between the two until a decode has proved one, so a listener may get a different route on alternate overs); whether the PC gets sound exactly when the speaker has it; whether 160 samples encoded in each audio interrupt, 664 bytes less main stack (6,052 free) and up to 8,100 bytes a second more over USB disturb decoding, the keys or DMR. Known: while the radio's own beacon waits for a clear channel, up to two seconds, no sound is sent.
+11. **The band scan** (10 December 2026) has run in the PC test and against the Companion's tests only. Not known until it is flashed: how short the wait can be before readings fall (the synthesiser's lock and the RSSI voltage's settling; 3 to 5 ms is an estimate from the chips' data, 5 ms is what the Companion starts with); whether a single ADC conversion is steady enough to draw; whether the readings match the radio's own meter; what the idle receiver reads; whether DMR comes back cleanly after a scan with the radio's own receiver; and anything at all on V1, V2 and V4, which have other synthesisers.
 
 ## Files changed
 

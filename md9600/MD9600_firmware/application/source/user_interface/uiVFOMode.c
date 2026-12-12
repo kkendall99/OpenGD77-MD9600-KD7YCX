@@ -65,7 +65,7 @@ static void updateQuickMenuScreen(bool isFirstRun);
 static void updateFrequency(int frequency, bool announceImmediately);
 static void stepFrequency(int increment);
 static void toneScan(void);
-static bool toneScanStart(void);
+static bool toneScanStart(bool fromTheTop);
 static void scanning(void);
 static void scanInit(void);
 static void sweepScanInit(void);
@@ -87,6 +87,24 @@ static CodeplugCSSTypes_t toneScanType = CSS_TYPE_CTCSS;
 static CodeplugCSSTypes_t toneScanCSS = CSS_TYPE_NONE; // Here, CSS_NONE means *ALL* CSS types
 static uint16_t prevCSSTone = (CODEPLUG_CSS_TONE_NONE - 1);
 static struct_codeplugChannel_t *toneScanChannelData = NULL; // the VFO's or the channel screen's: where the tone scan runs (KD7YCX)
+static uint32_t toneScanInputFreq;   // the frequency the tone scan listens on, a repeater's input; 0 for the channel's own (KD7YCX)
+static uint32_t toneScanBackRxFreq;  // the receive and transmit frequencies the radio had before, to go back to
+static uint32_t toneScanBackTxFreq;
+
+// (KD7YCX) A DCS code in the tone scan has to prove itself: toneScanDcsStep().
+// The times are readings of the tone detector, one every 25 ms while a signal
+// is above the squelch (trxCssProbe_t in trx.h). A code word takes 171 ms.
+#define TONE_SCAN_DCS_DWELL    14 // 350 ms a code is given to show itself
+#define TONE_SCAN_DCS_CONFIRM  32 // 800 ms it must then hold for,
+#define TONE_SCAN_DCS_GAP       3 // never this many readings in a row without it (a chance match lasts 100 to 170 ms, then it is gone for longer than this)
+#define TONE_SCAN_DCS_CONTROL  48 // 1.2 s another code is given to fall silent:
+#define TONE_SCAN_DCS_SILENT    6 // this many readings in a row without it, as the squelch closes on a lost code
+#define TONE_SCAN_DCS_RETURN   48 // 1.2 s for the code itself to be back,
+#define TONE_SCAN_DCS_BACK     16 // and to hold for 400 ms more: this many readings in a row
+
+enum { TONE_SCAN_SEARCH = 0, TONE_SCAN_CONFIRM, TONE_SCAN_CONTROL, TONE_SCAN_RETURN };
+static uint8_t toneScanPhase = TONE_SCAN_SEARCH;
+static bool toneScanSecondLook = false; // the code has failed to hold once and is being looked at again
 
 static vfoScreenOperationMode_t screenOperationMode[2] = { VFO_SCREEN_OPERATION_NORMAL, VFO_SCREEN_OPERATION_NORMAL };// For VFO A and B
 
@@ -496,11 +514,11 @@ void uiVFOModeUpdateScreen(int txTimeSecs)
 					{
 						if (toneScanType == CSS_TYPE_CTCSS)
 						{
-							snprintf(buffer, SCREEN_LINE_BUFFER_SIZE, "CTCSS %3d.%dHz", currentChannelData->rxTone / 10, currentChannelData->rxTone % 10);
+							snprintf(buffer, SCREEN_LINE_BUFFER_SIZE, "%sCTCSS %3d.%dHz", ((toneScanInputFreq != 0) ? "IN " : ""), currentChannelData->rxTone / 10, currentChannelData->rxTone % 10);
 						}
 						else if (toneScanType & CSS_TYPE_DCS)
 						{
-							dcsPrintf(buffer, SCREEN_LINE_BUFFER_SIZE, "DCS ", currentChannelData->rxTone);
+							dcsPrintf(buffer, SCREEN_LINE_BUFFER_SIZE, ((toneScanInputFreq != 0) ? "IN DCS " : "DCS "), currentChannelData->rxTone);
 						}
 						else
 						{
@@ -2792,7 +2810,7 @@ static void handleQuickMenuEvent(uiEvent_t *ev)
 					break;
 
 				case VFO_SCREEN_QUICK_MENU_TONE_SCAN:
-					toneScanStart();
+					toneScanStart(false);
 					break;
 
 				case VFO_SCREEN_QUICK_MENU_DUAL_SCAN:
@@ -3100,9 +3118,52 @@ bool uiVFOModeFrequencyScanningIsActiveAndEnabled(uint32_t *lowFreq, uint32_t *h
 	return ret;
 }
 
+// In the scan of every tone, a DCS code that would only repeat a bit pattern
+// already tried is passed over. An inverted code is on the air what another
+// code is upright (D023I is D047N), for all of the list but 172 and 612, so
+// the 83 inverted codes add two to try, not 83; and the list's 345 is the
+// pattern of 532 (the usual list has 346 there). Worked out from the code
+// words: Golay (23,12), generator 0xC75. A scan of one type tries all of
+// that type. (KD7YCX)
+static bool toneScanIsRepeat(void)
+{
+	uint16_t code = (currentChannelData->rxTone & ~CSS_TYPE_DCS_MASK);
+
+	if ((toneScanCSS != CSS_TYPE_NONE) || ((toneScanType & CSS_TYPE_DCS) == 0))
+	{
+		return false;
+	}
+
+	if (toneScanType & CSS_TYPE_DCS_INVERTED)
+	{
+		return ((code != 0x172) && (code != 0x612));
+	}
+
+	return (code == 0x345);
+}
+
+// On to the next tone to try, in currentChannelData->rxTone.
+static void toneScanAdvance(void)
+{
+	do
+	{
+		if (uiDataGlobal.Scan.direction == 1)
+		{
+			cssIncrement(&currentChannelData->rxTone, &scanToneIndex, 1, &toneScanType, true, (toneScanCSS != CSS_TYPE_NONE));
+		}
+		else
+		{
+			cssDecrement(&currentChannelData->rxTone, &scanToneIndex, 1, &toneScanType, true, (toneScanCSS != CSS_TYPE_NONE));
+		}
+	} while (toneScanIsRepeat());
+}
+
 // The quick menu's Tone scan: the receiver waits for each tone of the type
-// chosen in turn, and toneScan() stops on the one that opens the squelch.
-static bool toneScanStart(void)
+// chosen in turn, and uiVFOModeToneScanStep() stops on the one that is sent.
+// It begins after the tone the channel has; fromTheTop, with the first PL
+// tone whatever the channel has (the PC's scan of every tone: the PL tones
+// are the likely ones and take 8 s, the DCS codes 30 s).
+static bool toneScanStart(bool fromTheTop)
 {
 	if (trxGetMode() != RADIO_MODE_ANALOG)
 	{
@@ -3124,11 +3185,11 @@ static bool toneScanStart(void)
 	prevCSSTone = currentChannelData->rxTone;
 	toneScanChannelData = currentChannelData;
 
-	if ((currentCSSType == CSS_TYPE_NONE) || cssTypesDiffer)
+	if ((currentCSSType == CSS_TYPE_NONE) || cssTypesDiffer || fromTheTop)
 	{
 		// CSS type are different, start from index 0
 		scanToneIndex = 0;
-		if (toneScanType == CSS_TYPE_NONE)
+		if ((toneScanType == CSS_TYPE_NONE) || fromTheTop)
 		{
 			toneScanType = CSS_TYPE_CTCSS;
 		}
@@ -3140,13 +3201,17 @@ static bool toneScanStart(void)
 		scanToneIndex = cssGetToneIndex(currentChannelData->rxTone, toneScanType);
 
 		// Set the tone to the next one
-		cssIncrement(&currentChannelData->rxTone, &scanToneIndex, 1, &toneScanType, true, (toneScanCSS != CSS_TYPE_NONE));
+		uiDataGlobal.Scan.direction = 1;
+		toneScanAdvance();
 	}
 
 	disableAudioAmp(AUDIO_AMP_MODE_RF);
 	trxRxAndTxOff(true);
 	trxSetRxCSS(RADIO_DEVICE_PRIMARY, currentChannelData->rxTone);
 	trxRxOn(true);
+	trxCssProbeClear();
+	toneScanPhase = TONE_SCAN_SEARCH;
+	toneScanSecondLook = false;
 
 	uiDataGlobal.displayQSOState = QSO_DISPLAY_DEFAULT_SCREEN;
 	uiDataGlobal.Scan.toneActive = true;
@@ -3156,64 +3221,232 @@ static bool toneScanStart(void)
 	return true;
 }
 
-// The same scan from the PC's USB link, for the PL tones (CTCSS) only, which is
-// what a repeater nearly always uses; the quick menu then shows CTCSS as the
-// type of its Tone scan. It works on currentChannelData, so the channel screen
-// runs it too, on the channel it is on (uiChannelMode.c) (KD7YCX).
-bool uiVFOModeToneScanStart(void)
+// The same scan from the PC's USB link, for every tone: the 50 PL tones
+// (CTCSS), then the DCS codes, then the two inverted DCS codes that are not
+// another code upright (toneScanIsRepeat()), and round again (the quick menu's
+// "All", which it then shows as the type of its Tone scan). Until v1.7 it was
+// the PL tones only. It works on currentChannelData,
+// so the channel screen runs it too, on the channel it is on (uiChannelMode.c).
+// With inputFreq (codeplug units, 10 Hz), the receiver listens there instead,
+// a repeater's input, for the tone stations send to the repeater: the one
+// found becomes the tone sent only, the tone waited for stays as it was, and
+// the receiver goes back to where it was when the scan ends. The transmitter
+// is left as it is. (KD7YCX)
+bool uiVFOModeToneScanStart(uint32_t inputFreq)
 {
 	if (trxGetMode() != RADIO_MODE_ANALOG)
 	{
 		return false;
 	}
 
-	toneScanCSS = CSS_TYPE_CTCSS;
-	return toneScanStart();
+	toneScanCSS = CSS_TYPE_NONE; // here, all CSS types
+	if (toneScanStart(true) == false)
+	{
+		return false;
+	}
+
+	trxGetFrequencies(&toneScanBackRxFreq, &toneScanBackTxFreq);
+	if ((inputFreq != 0) && (inputFreq != toneScanBackRxFreq))
+	{
+		toneScanInputFreq = inputFreq;
+		trxSetFrequency(inputFreq, toneScanBackTxFreq, DMR_MODE_AUTO);
+	}
+	return true;
 }
 
-// One tick of the tone scan, for the screen it runs on to draw: the tone heard
-// is then the one sent and waited for, and the scan is over. The speaker opens
-// only for a signal above the squelch that sends the tone tried (trx.c), and
-// that ends the scan. The tones are tried only while such a signal is there:
-// with none, the scan waits on the tone it is on, which then gets its whole
-// time once a station keys up, so a short transmission is not spent on tones
-// tried in silence, and each one carries on from where the last left off.
-// That holds for the quick menu's Tone scan too (KD7YCX).
-int uiVFOModeToneScanStep(void)
+// The frequency the tone scan listens on when it is a repeater's input, else 0.
+uint32_t uiVFOModeToneScanInput(void)
 {
-	if (getAudioAmpStatus() & AUDIO_AMP_MODE_RF)
+	return (uiDataGlobal.Scan.toneActive ? toneScanInputFreq : 0);
+}
+
+// After a scan on a repeater's input: the receiver back where it was, unless
+// something has tuned the radio elsewhere since (KD7YCX).
+static void toneScanBackFromInput(void)
+{
+	uint32_t rx, tx;
+
+	if (toneScanInputFreq == 0)
 	{
-		currentChannelData->txTone = currentChannelData->rxTone;
-		prevCSSTone = (CODEPLUG_CSS_TONE_NONE - 1);
-		uiDataGlobal.Scan.toneActive = false;
-		return TONE_SCAN_FOUND;
+		return;
 	}
 
-	if (trxAnalogSignalPresent() == false)
+	trxGetFrequencies(&rx, &tx);
+	if (rx == toneScanInputFreq)
 	{
-		uiDataGlobal.Scan.timer.timeout = ((toneScanType == CSS_TYPE_CTCSS) ? (SCAN_TONE_INTERVAL - (scanToneIndex * 2)) : SCAN_TONE_INTERVAL);
-		return TONE_SCAN_WAITING;
+		trxSetFrequency(toneScanBackRxFreq, toneScanBackTxFreq, DMR_MODE_AUTO);
 	}
+	toneScanInputFreq = 0;
+}
 
-	if (uiDataGlobal.Scan.timer.timeout > 0)
-	{
-		uiDataGlobal.Scan.timer.timeout--;
-		return TONE_SCAN_WAITING;
-	}
+// The scan on to its next tone. A PL tone is set as it always was, which shuts
+// the squelch until the signal is seen again; a DCS code leaves it alone.
+static int toneScanNext(void)
+{
+	toneScanAdvance();
 
-	if (uiDataGlobal.Scan.direction == 1)
+	if (toneScanType & CSS_TYPE_DCS)
 	{
-		cssIncrement(&currentChannelData->rxTone, &scanToneIndex, 1, &toneScanType, true, (toneScanCSS != CSS_TYPE_NONE));
+		trxCssProbeTone(currentChannelData->rxTone);
 	}
 	else
 	{
-		cssDecrement(&currentChannelData->rxTone, &scanToneIndex, 1, &toneScanType, true, (toneScanCSS != CSS_TYPE_NONE));
+		trxRxAndTxOff(true);
+		trxSetRxCSS(RADIO_DEVICE_PRIMARY, currentChannelData->rxTone);
+		trxRxOn(true);
+		trxCssProbeClear();
 	}
-	trxRxAndTxOff(true);
-	trxSetRxCSS(RADIO_DEVICE_PRIMARY, currentChannelData->rxTone);
+
+	toneScanPhase = TONE_SCAN_SEARCH;
+	toneScanSecondLook = false;
 	uiDataGlobal.Scan.timer.timeout = ((toneScanType == CSS_TYPE_CTCSS) ? (SCAN_TONE_INTERVAL - (scanToneIndex * 2)) : SCAN_TONE_INTERVAL);
-	trxRxOn(true);
 	return TONE_SCAN_NEXT;
+}
+
+// A DCS code in the tone scan (KD7YCX). The detector saying once that it hears
+// the code means nothing: it says so by chance on any signal, several times in
+// a scan of all the codes (trxCssProbeClear() in trx.c has why), and until
+// 11 December 2026 the scan stopped on the first such word. A code is now
+// believed when three things have been seen, one after the other:
+//   it holds:           the detector goes on saying so for 800 ms, four and
+//                       a half code words;
+//   another does not:   set to the next code of the list, which no station
+//                       sending this one can match, the detector falls silent
+//                       (one that says yes to anything is not believed);
+//   it comes back:      set to the code again, the detector says so again,
+//                       for 400 ms on end.
+// A code that fails to hold is given its time once more before the scan moves
+// on: the first try may have run into the end of a transmission.
+static int toneScanDcsStep(const trxCssProbe_t *probe)
+{
+	if (probe->gone)
+	{
+		// The station has dropped out. A code that had yet to hold for its
+		// 800 ms starts again with the next transmission; one that has, and
+		// is at the check against another code or at its return, goes on with
+		// that check, so that a station making short transmissions gets
+		// there too.
+		if (toneScanPhase == TONE_SCAN_CONFIRM)
+		{
+			toneScanPhase = TONE_SCAN_SEARCH;
+		}
+		trxCssProbeClear();
+		return TONE_SCAN_WAITING;
+	}
+
+	switch (toneScanPhase)
+	{
+		case TONE_SCAN_SEARCH:
+			if (probe->hits > 0)
+			{
+				toneScanPhase = TONE_SCAN_CONFIRM;
+				trxCssProbeClear();
+			}
+			else if (probe->reads >= TONE_SCAN_DCS_DWELL)
+			{
+				return toneScanNext();
+			}
+			break;
+
+		case TONE_SCAN_CONFIRM:
+			if (probe->missRun >= TONE_SCAN_DCS_GAP)
+			{
+				if (toneScanSecondLook)
+				{
+					return toneScanNext();
+				}
+				toneScanSecondLook = true;
+				toneScanPhase = TONE_SCAN_SEARCH;
+				trxCssProbeClear();
+			}
+			else if (probe->reads >= TONE_SCAN_DCS_CONFIRM)
+			{
+				trxCssProbeTone(TRX_DCSCodes[(scanToneIndex + 1) % TRX_NUM_DCS] | toneScanType);
+				toneScanPhase = TONE_SCAN_CONTROL;
+			}
+			break;
+
+		case TONE_SCAN_CONTROL:
+			if (probe->missRun >= TONE_SCAN_DCS_SILENT)
+			{
+				trxCssProbeTone(currentChannelData->rxTone);
+				toneScanPhase = TONE_SCAN_RETURN;
+			}
+			else if (probe->reads >= TONE_SCAN_DCS_CONTROL)
+			{
+				return toneScanNext();
+			}
+			break;
+
+		default: // TONE_SCAN_RETURN
+			if (probe->hitRun >= TONE_SCAN_DCS_BACK)
+			{
+				return TONE_SCAN_FOUND;
+			}
+			if (probe->reads >= TONE_SCAN_DCS_RETURN)
+			{
+				return toneScanNext();
+			}
+			break;
+	}
+
+	return TONE_SCAN_WAITING;
+}
+
+// One tick of the tone scan, for the screen it runs on to draw: the tone heard
+// is then the one sent and waited for, and the scan is over. The speaker stays
+// shut while it runs (trx.c counts what the tone detector says instead), and
+// opens for the tone found. The tones are tried only while a signal is above
+// the squelch: with none, the scan waits on the tone it is on, which then gets
+// its whole time once a station keys up, so a short transmission is not spent
+// on tones tried in silence, and each one carries on from where the last left
+// off. A PL tone is found as it always was, on the detector's first word; a
+// DCS code has more to show (toneScanDcsStep()). That holds for the quick
+// menu's Tone scan too (KD7YCX).
+int uiVFOModeToneScanStep(void)
+{
+	trxCssProbe_t probe;
+
+	trxCssProbeGet(&probe);
+
+	if (toneScanType & CSS_TYPE_DCS)
+	{
+		int step = toneScanDcsStep(&probe);
+
+		if (step != TONE_SCAN_FOUND)
+		{
+			return step;
+		}
+	}
+	else if (probe.hits == 0)
+	{
+		if (trxAnalogSignalPresent() == false)
+		{
+			uiDataGlobal.Scan.timer.timeout = ((toneScanType == CSS_TYPE_CTCSS) ? (SCAN_TONE_INTERVAL - (scanToneIndex * 2)) : SCAN_TONE_INTERVAL);
+			return TONE_SCAN_WAITING;
+		}
+
+		if (uiDataGlobal.Scan.timer.timeout > 0)
+		{
+			uiDataGlobal.Scan.timer.timeout--;
+			return TONE_SCAN_WAITING;
+		}
+
+		return toneScanNext();
+	}
+
+	currentChannelData->txTone = currentChannelData->rxTone;
+	if (toneScanInputFreq != 0)
+	{
+		// Heard on the repeater's input: the tone to send it. What the
+		// repeater sends back is another matter: the old tone waited for.
+		currentChannelData->rxTone = prevCSSTone;
+		trxSetRxCSS(RADIO_DEVICE_PRIMARY, currentChannelData->rxTone);
+		toneScanBackFromInput();
+	}
+	prevCSSTone = (CODEPLUG_CSS_TONE_NONE - 1);
+	uiDataGlobal.Scan.toneActive = false;
+	return TONE_SCAN_FOUND;
 }
 
 // The tone scan ended before a tone was heard: the tone it had back.
@@ -3228,6 +3461,7 @@ void uiVFOModeToneScanStop(void)
 	}
 
 	trxSetRxCSS(RADIO_DEVICE_PRIMARY, data->rxTone);
+	toneScanBackFromInput();
 	uiDataGlobal.Scan.toneActive = false;
 	trxSetAnalogFilterLevel(nonVolatileSettings.analogFilterLevel);// Restore the filter setting after the tone scan
 }

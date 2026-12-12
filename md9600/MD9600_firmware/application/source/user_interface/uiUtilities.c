@@ -37,6 +37,7 @@
 #include "hardware/SPI_Flash.h"
 #include "functions/trx.h"
 #include "functions/rxPowerSaving.h"
+#include "functions/channelWatch.h"
 #if defined(PLATFORM_MD9600) || defined(PLATFORM_MD380) || defined(PLATFORM_MDUV380) || defined(PLATFORM_RT84_DM1701) || defined(PLATFORM_MD2017)
 #include "interfaces/batteryAndPowerManagement.h"
 #include "hardware/radioHardwareInterface.h"
@@ -2024,6 +2025,21 @@ void uiUtilityRenderHeader(bool isVFODualWatchScanning, bool isVFOSweepScanning)
 	{
 		displayPrintCore(((POWER_X_CENTER + (itemOffset * 2)) - ((strlen(buffer) * 6) >> 1)), DISPLAY_Y_POS_HEADER, buffer,
 				((isPerChannelPower && (nonVolatileSettings.extendedInfosOnScreen & (INFO_ON_SCREEN_PWR & INFO_ON_SCREEN_BOTH))) ? FONT_SIZE_1_BOLD : FONT_SIZE_1), TEXT_ALIGN_LEFT, false);
+	}
+
+	// (KD7YCX) Channel Watch is on: a W between the power and the colour code,
+	// on black while the radio is on the watched channel because of a signal there.
+	if (channelWatchIsOn() && (isVFOSweepScanning == false))
+	{
+		int16_t watchXPos = (75 + ((itemOffset * 5) / 2));
+		bool visiting = channelWatchIsVisiting();
+
+		if (visiting)
+		{
+			displayFillRect((watchXPos - 1), DISPLAY_Y_POS_HEADER - 1, (6 + 1), 9, false);
+		}
+
+		displayPrintCore(watchXPos, DISPLAY_Y_POS_HEADER, "W", FONT_SIZE_1, TEXT_ALIGN_LEFT, visiting);
 	}
 
 	// In hotspot mode the CC is show as part of the rest of the display and in Analog mode the CC is meaningless

@@ -44,6 +44,7 @@
 #endif
 #endif // CPU_MK22FN512VLL12
 #include "functions/aprs.h"
+#include "functions/bandScan.h" // (KD7YCX) the receiver may be away scanning a band for the PC
 #include "functions/fmAudioTap.h" // (MD-9600 port) the receive capture is there, not in fiveToneDecode.c
 #include "hardware/HR-C6000.h"
 #include "functions/satellite.h"
@@ -1033,6 +1034,7 @@ bool aprsSendInfoField(const char *info)
 
 	// Wait for the channel to be clear, as aprsBeaconingSendBeacon() does.
 	watchdogRun(false);
+	bandScanGiveBack(); // (KD7YCX) a band scan for the PC may have the receiver: back on the channel first, and its squelch true again
 
 	waitingForXmit = (APRS_ANTI_COLLISION_MS_MAX / RSSI_NOISE_SAMPLE_PERIOD_PIT);
 	while ((waitingForXmit > 0) && aprsChannelIsBusy())
@@ -1885,6 +1887,7 @@ bool aprsBeaconingSendBeacon(bool fromSatScreen)
 #endif
 
 					watchdogRun(false);
+					bandScanGiveBack(); // (KD7YCX) as in aprsSendInfoField()
 
 					// Avoid collision.
 					uint32_t waitingForXmit = (APRS_ANTI_COLLISION_MS_MAX / RSSI_NOISE_SAMPLE_PERIOD_PIT);

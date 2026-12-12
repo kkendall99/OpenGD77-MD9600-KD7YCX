@@ -154,6 +154,31 @@ int adcGetUHFRSSI(void)
 	return (avg / NUM_ADC_SAMPLES) >> 4;                   //RSSI was 8 bits on at1846s
 }
 
+// (KD7YCX) The newest single conversion of a band's signal strength, for the
+// band scan (bandScan.c), which cannot wait for the mean of eight: each input
+// is converted about once a millisecond. On the scale of adcGetVHFRSSI() and
+// adcGetUHFRSSI(), which add up seven conversions and divide by eight: the
+// radio's dBm figures were worked out from those, so the same seven eighths
+// are taken here.
+int adcGetRSSINewest(bool vhf)
+{
+	int channel = (vhf ? 4 : 5);
+	uint8_t sample;
+	int value;
+
+	__disable_irq();
+	sample = adcSampleIndex;
+	if (adcIndex <= channel)
+	{
+		// This round has not reached the input yet: the round before has it.
+		sample = (uint8_t) ((sample + NUM_ADC_SAMPLES - 1) % NUM_ADC_SAMPLES);
+	}
+	value = adcVal[channel][sample];
+	__enable_irq();
+
+	return (((value * (NUM_ADC_SAMPLES - 1)) / NUM_ADC_SAMPLES) >> 4);
+}
+
 int adcGetVHFNoise(void)
 {
 	int avg = 0;

@@ -60,7 +60,7 @@
 // talk groups (TGMEMBER) and how many channels use it (used), TGLISTSET
 // writes a list and TGNAME names a talk group (its contact), so that the PC
 // sets a channel's talk groups.
-#define APRS_KISS_LINK_VERSION 11
+#define APRS_KISS_LINK_VERSION 12
 
 // Interrupt context, from CDC_Receive_FS(), for every USB packet that is not for
 // the hotspot and does not continue a CPS request. Returns true when the packet

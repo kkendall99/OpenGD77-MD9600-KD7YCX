@@ -55,6 +55,8 @@
 #include "functions/morseDecode.h"
 #include "functions/aprsDecode.h"
 #include "functions/aprsKiss.h"
+#include "functions/bandScan.h"
+#include "functions/channelWatch.h"
 #include "functions/hangRecorder.h"
 #include "functions/pcTx.h"
 
@@ -942,6 +944,15 @@ void applicationMainTask(void)
 			}
 		}
 
+		// (KD7YCX) A band scan for the PC (bandScan.c) that has the radio's own
+		// receiver gives it back at the first key, button, turn of the knob or
+		// PTT, before the screen or the transmitter acts on it.
+		if (bandScanIsRunning() && (((key_event != EVENT_KEY_NONE) && (keys.key != 0)) || ((button_event != EVENT_BUTTON_NONE) && (buttons != BUTTON_NONE)) ||
+				(rotary_event != EVENT_ROTARY_NONE) || ((buttons & BUTTON_PTT) != 0)))
+		{
+			bandScanTouched();
+		}
+
 		bool fmHasSignal = false;
 
 		if(trxGetMode() == RADIO_MODE_ANALOG)
@@ -1380,6 +1391,8 @@ void applicationMainTask(void)
 		voxTick();
 		gpsTick();
 		aprsBeaconingTick(&ev);
+		channelWatchTick(fmHasSignal, ((ev.events & (KEY_EVENT | BUTTON_EVENT | ROTARY_EVENT)) != 0)); // (KD7YCX) Channel Watch: after the screen has had its keys, so the radio is never moved in the middle of one
+		bandScanTick(); // (KD7YCX) the band scan for the PC: the next frequency, when the last has been read
 		settingsSaveIfNeeded(false);
 
 		if (((trxTransmissionEnabled || trxIsTransmitting) == false))

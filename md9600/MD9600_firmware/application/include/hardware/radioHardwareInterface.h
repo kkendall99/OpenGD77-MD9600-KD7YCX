@@ -50,6 +50,11 @@ void radioPostinit(void);
 RadioDevice_t radioSetTRxDevice(RadioDevice_t deviceId);
 RadioDevice_t radioGetTRxDeviceId(void);
 void radioSetBandwidth(bool Is25K);
+// (KD7YCX) The receiver of the band the radio is not on (Channel Watch): radioHardwareInterface.c
+uint32_t radioIdleRxFrequency(void); // where it was set, 0 when something has taken it since
+uint32_t radioIdleRxChanges(void);   // goes up whenever its readings are worthless for a moment
+void radioIdleRxSet(uint32_t freq, bool wide);
+void radioIdleRxTune(uint32_t freq, bool wide); // the same without setting its IF up again when that is as asked: the band scan
 void radioSetCalibration(void);
 void radioSetIF(int band, bool wide);
 void radioSetMode(int mode);

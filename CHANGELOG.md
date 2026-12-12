@@ -2,6 +2,30 @@
 
 Each version says what it is built on, so that a version number alone identifies the whole lineage.
 
+## v1.7 (December 2026)
+
+Built on OpenGD77 release 20240908, with features from TA8BMO Special Edition v1.2.
+
+Flashed on one MD-9600, hardware revision V5 (11 December 2026), and used with the OpenGD77 Companion before release: the FM squelch fix below is confirmed on the air. Channel Watch and the band scan pass the PC test and are not yet reported from a radio. Images for V1, V2 and V4 are built from the same source and not yet flashed by anyone. The Companion's new features (the Waterfall page, DCS codes in the tone scan, the scan on a repeater's input, each channel's transmit power) need [OpenGD77 Companion](https://github.com/kkendall99/OpenGD77-Companion) 1.15 or later (USB link version 12).
+
+**Fixed**
+
+- FM stations whose audio is close to clipping no longer drop out for a fraction of a second on the speaker. The squelch is a noise squelch, and a loud voice peak raises the noise reading for a moment; one such reading shut the speaker in the middle of a word, and it opened again a moment later. Now a reading like that is ignored while the signal strength shows the station is still there. A station that stops transmitting closes the squelch as fast as before, and a weak station is treated as before. This fault is in stock OpenGD77 for the MD-9600 too. Turning the squelch down made it rarer, which is how it was found. For anyone who wants to look, the diagnostics page (Logs > APRS Log, hold Ent) shows the hold on its last line, two seconds in eight: `Sq f s h d`.
+
+**Added**
+
+- **Channel Watch**: one saved channel that the radio goes to whenever a signal comes up on it, from another channel, the VFO or a scan, and leaves again once it has been quiet for 10 seconds. A 2 m channel watched from 70 cm, or the other way round, is watched all the time by the receiver that is not in use, also while you listen to somebody; on the same band the radio looks while its own channel is quiet. Turn it on from the channel's quick menu (Alarm, Up once, Watch, This ch). A `W` in the top line shows it is on. New topic in the on-radio User Manual.
+- A band scan for the OpenGD77 Companion's Waterfall page (link version 12): the radio reads a range of frequencies for signal strength, one after another, as fast as its receiver allows, and sends the readings to the Companion. Nothing is drawn on the radio's screen. On the band the radio is on, the speaker is quiet while it runs; on the other band, the radio can go on hearing its channel. Any key, the knob or the PTT at the radio ends it, and a packet the radio has to send goes out on its own channel first.
+- Each channel's transmit power for the Companion, which can now show it and set it in its New and Edit window.
+- The tone scan started from the Companion can run on a repeater's input frequency: the tone the stations send the repeater is found and becomes the channel's transmit tone. The receive tone stays as it was, and the radio goes back to the repeater's output when the scan ends. The scan line on the radio's screen starts with `IN`.
+
+**Changed**
+
+- The tone scan started from the Companion tries the DCS codes too, after the PL tones. The channel screen's scan line shows a DCS code as `DCS D023N` (it showed every tone as a PL tone).
+- A DCS code in the tone scan has to prove itself before the scan stops on it. The chip that detects DCS turns any 23 bits it hears into the nearest code, so noise or speech matches the code being tried now and then for a moment, and the scan stopped on codes that were not there. A code is now taken only when it holds for about a second, is gone when the detector is set to another code, and holds again when it is set back. PL tones are found as before.
+- A DCS code sent inverted is the same on the air as another code sent the usual way (023 inverted is 047). The tone scan tries each of these once and names the usual one, which takes about half as long.
+- The tone scan started from the Companion begins with the first PL tone, whatever tone the channel had.
+
 ## v1.6 (December 2026)
 
 Built on OpenGD77 release 20240908, with features from TA8BMO Special Edition v1.2.

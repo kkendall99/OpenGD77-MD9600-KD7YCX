@@ -68,6 +68,7 @@
 #include <math.h>
 #include "functions/aprsDecode.h"
 #include "functions/aprsKiss.h"
+#include "functions/channelWatch.h"
 #include "functions/fmAudioTap.h"
 #include "functions/settings.h"
 #include "functions/sound.h"
@@ -709,6 +710,13 @@ static const char *aprsSourceName(fmAudioTapSource_t source)
 //                      with the count of HDLC flags seen.)
 //   ok / bad / sw      frames that passed their checksum, frames that did not,
 //                      and how often Auto changed route.
+//   Sq f / s / h / d   (two seconds in eight, in place of the line above) the
+//                      FM squelch's hold through voice peaks: the band's signal
+//                      strength with the squelch closed, the station's while it
+//                      is open, the peaks held through since switch-on, and how
+//                      far the strength had fallen at the last reading that
+//                      would have closed the squelch. About two counts a dB.
+//                      A hold needs s 30 or more over f, and d 20 or less.
 static void aprsDrawDiag(void)
 {
 	char buf[APRS_LINE_BUF + 16];
@@ -762,7 +770,25 @@ static void aprsDrawDiag(void)
 	}
 	aprsDrawLine(4, buf);
 
-	snprintf(buf, sizeof(buf), "ok %lu bad %lu sw %lu", (unsigned long) (good % 10000UL), (unsigned long) (bad % 10000UL), (unsigned long) (s.switches % 1000UL));
+	// (KD7YCX) While Channel Watch is on, its line takes turns with the last one, two seconds each.
+	if ((channelWatchChannel() != 0) && channelWatchIsOn() && (((ticksGetMillis() / 2000U) & 1U) != 0))
+	{
+		channelWatchDiagLine(buf);
+	}
+	else if (((ticksGetMillis() / 2000U) & 3U) == 2U)
+	{
+		// (KD7YCX) And two seconds in eight, the FM squelch's hold through voice peaks (trx.c).
+		uint8_t floor, station;
+		uint16_t holds;
+		int16_t drop;
+
+		trxSquelchHoldGetDiag(&floor, &station, &holds, &drop);
+		snprintf(buf, sizeof(buf), "Sq f%u s%u h%u d%d", (unsigned) floor, (unsigned) station, (unsigned) (holds % 1000U), (int) drop);
+	}
+	else
+	{
+		snprintf(buf, sizeof(buf), "ok %lu bad %lu sw %lu", (unsigned long) (good % 10000UL), (unsigned long) (bad % 10000UL), (unsigned long) (s.switches % 1000UL));
+	}
 	aprsDrawLine(5, buf);
 }
 

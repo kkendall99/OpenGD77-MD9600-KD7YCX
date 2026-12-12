@@ -52,6 +52,8 @@
 #include "functions/rxPowerSaving.h"
 #include "functions/satellite.h"
 #include "functions/aprsKiss.h"
+#include "functions/channelWatch.h"
+#include "functions/bandScan.h"
 #include "functions/aprsKissRadio.h"
 #include "functions/usbAudio.h"
 #include "functions/pcTx.h"
@@ -333,6 +335,7 @@ int kissRadioChannelAt(int zone, int *cursor, kissRadioChannel_t *ch) // the cur
 	ch->slot = ((c->number == 4) ? 2 : 1);
 	ch->tg = ((c->number == 4) ? 3100 : 0);
 	ch->tgList = ((c->number == 4) ? 2 : 0);
+	ch->power = ((c->number == 3) ? 8 : ((c->number == 4) ? 10 : 0)); // the repeater 25 W, the DMR channel +W-, the rest Master
 	return c->number;
 }
 
@@ -449,6 +452,12 @@ static void simScanTick(void)
 	if ((simMillis - simScanStepAt) >= SIM_SCAN_STEP_MS) { simScanStep(); }
 }
 
+const char *kissRadioToneScan(uint32_t inputHz) // as aprsKissRadio.c: the scan for a tone, perhaps on a repeater's input
+{
+	(void) inputHz;
+	return kissRadioScan(KISS_SCAN_ASK_TONE);
+}
+
 const char *kissRadioScan(int ask) // the refusals of aprsKissRadio.c, in its order
 {
 	switch (ask)
@@ -514,10 +523,224 @@ const char *kissRadioSelect(int zone, int channel)
 	return NULL;
 }
 
+// ---------------------------------------------------------------------------
+// Channel Watch (channelWatch.c, section 20): its hands on the codeplug and
+// the screens (aprsKissRadio.c on the radio) and the two receivers (trx.c),
+// with the air they listen to.
+// ---------------------------------------------------------------------------
+static uint32_t simWatchAir = 0;          // a carrier on this frequency, 0: none
+static bool     simWatchAirTone = true;   // it has the channel's tone: the speaker opens for it
+static bool     simWatchOwnBusy = false;  // something is coming in on the channel the radio is on
+static bool     simWatchIdleStuck = false; // the idle receiver shows a signal that is not there
+static bool     simWatchGone = false;     // the watched channel has been deleted
+static int      simWatchLooks = 0;        // looks made with the radio's own receiver
+static int      simWatchIdleSets = 0;     // times the idle receiver was set to the frequency
+static uint32_t simWatchIdleFreq = 0;
+static uint32_t simWatchIdleSettled = 0;
+static uint32_t simWatchVfo = 44600000;   // where the VFO is
+
+bool kissRadioCanMove(void)
+{
+	return ((trxTransmissionEnabled || (aprsTxProgress != APRS_TX_IDLE) || simMenuOpen || simTyping) == false);
+}
+
+bool kissRadioWatchTarget(int channel, channelWatchTarget_t *target)
+{
+	const simCodeplugChannel_t *c = simCodeplugFind(channel);
+
+	if ((c == NULL) || simWatchGone) { return false; }
+	target->rxFreq = c->rx;
+	target->digital = (c->fm == false);
+	target->wide = c->wide;
+	target->squelch = 60;
+	return true;
+}
+
+const char *kissRadioGoToChannel(int channel)
+{
+	int zone = SIM_ZONES; // All Channels holds every channel
+
+	for (int pass = -1; pass < SIM_ZONES; pass++)
+	{
+		int z = ((pass < 0) ? simZone : pass);
+		bool holds = (z == SIM_ZONES);
+
+		for (int i = 0; (z < SIM_ZONES) && (i < simZones[z].count); i++) { holds |= (simZones[z].channels[i] == channel); }
+		if (holds) { zone = z; break; }
+	}
+	return kissRadioSelect(zone, channel);
+}
+
+const char *kissRadioGoBack(int zone, int channel, bool scan)
+{
+	const char *refusal;
+
+	if (zone < 0)
+	{
+		if (kissRadioCanMove() == false) { return "menu open"; }
+		simInVfo = true;
+		simChannel.rxFreq = simChannel.txFreq = simWatchVfo;
+		return NULL;
+	}
+
+	refusal = kissRadioSelect(zone, channel);
+	if ((refusal == NULL) && scan) { refusal = kissRadioScan(KISS_SCAN_ASK_START); }
+	return refusal;
+}
+
+bool     trxWatchReceiversOff(void) { return (trxTransmissionEnabled || trxIsTransmitting); }
+uint32_t trxWatchOwnFrequency(void) { return simChannel.rxFreq; }
+bool     trxWatchCarrier(void)      { return ((simChannel.rxFreq == simWatchAir) || simWatchOwnBusy); }
+bool     trxWatchHearing(void)      { return ((trxWatchReceiversOff() == false) && (((simChannel.rxFreq == simWatchAir) && simWatchAirTone) || simWatchOwnBusy)); }
+bool     trxWatchOwnQuiet(bool ownSignal) { return ((ownSignal || trxWatchHearing()) == false); }
+
+bool trxWatchLook(const channelWatchTarget_t *target, uint8_t *noise)
+{
+	bool there = (target->rxFreq == simWatchAir);
+
+	simWatchLooks++;
+	simMillis += (there ? 32U : (target->digital ? 80U : 40U)); // the main loop stands still meanwhile
+	*noise = (there ? 20 : 100);
+	return there;
+}
+
+bool trxWatchIdleReady(const channelWatchTarget_t *target)
+{
+	if (simWatchIdleFreq != target->rxFreq)
+	{
+		simWatchIdleFreq = target->rxFreq;
+		simWatchIdleSets++;
+		simWatchIdleSettled = (simMillis + 60U);
+	}
+	return ((int32_t) (simMillis - simWatchIdleSettled) >= 0);
+}
+
+uint8_t trxWatchIdleNoise(const channelWatchTarget_t *target)
+{
+	return (((target->rxFreq == simWatchAir) || simWatchIdleStuck) ? 20 : 100);
+}
+
+// The main loop with nothing in it but Channel Watch, for so many milliseconds.
+static void watchRun(uint32_t ms, bool touched)
+{
+	uint32_t end = (simMillis + ms);
+
+	while ((int32_t) (end - simMillis) > 0)
+	{
+		simMillis++;
+		simPolls = 0;
+		simScanTick();
+		channelWatchTick(((trxWatchReceiversOff() == false) && ((simChannel.rxFreq == simWatchAir) || simWatchOwnBusy)), touched);
+		touched = false;
+	}
+}
+
+// The knob at the radio: a channel of the zone it is on.
+static void watchKnob(int channel)
+{
+	simInVfo = false;
+	simTuneTo(simCodeplugFind(channel));
+}
+
+// ---------------------------------------------------------------------------
+// The band scan (bandScan.c, section 21): the receivers (trx.c on the radio)
+// and the air they are tuned across. A carrier is read on the steps within
+// 7.5 kHz of it, the 25 kHz filter's half width, and the noise floor
+// everywhere else; a reading taken sooner after tuning than the receiver
+// needs reads half way, as a strength voltage that has not arrived does.
+// ---------------------------------------------------------------------------
+#define SIM_SWEEP_SIGNALS  6
+#define SIM_SWEEP_FLOOR    (-120)
+#define SIM_SWEEP_NEEDS_MS 3U
+static uint32_t simSweepAirFreq[SIM_SWEEP_SIGNALS]; // tens of hertz, 0: none
+static int      simSweepAirDbm[SIM_SWEEP_SIGNALS];
+static uint32_t simSweepTuned = 0;       // where the scanning receiver is
+static uint32_t simSweepTunedAt = 0;
+static bool     simSweepIdle = false;    // the other band's receiver is the one scanning
+static bool     simSweepWide = false;
+static bool     simSweepOwnAway = false; // the radio's own receiver is off its channel
+static int      simSweepBegins = 0;
+static int      simSweepEnds = 0;
+static int      simSweepEndsKeyed = 0;   // ended while the radio transmitted
+static int      simSweepTunes = 0;
+static int      simSweepReads = 0;
+static int      simSweepSettles = 0;
+static uint32_t simSweepLeastWait = 0;   // the shortest time from tuning to a reading
+static uint32_t simSweepBackAt = 0;      // when the radio's own receiver came back
+
+static void simSweepAir(int n, uint32_t hz, int dBm)
+{
+	simSweepAirFreq[n] = (hz / 10U);
+	simSweepAirDbm[n] = dBm;
+}
+
+bool trxBandScanCanTune(uint32_t lo, uint32_t hi)
+{
+	bool vhf = ((lo >= 12700000U) && (hi <= 17800000U));
+	bool uhf = ((lo >= 38000000U) && (hi <= 56400000U));
+
+	return (vhf || uhf);
+}
+
+bool     trxBandScanTransmitting(void)  { return (trxTransmissionEnabled || trxIsTransmitting); }
+uint32_t trxBandScanOwnFrequency(void)  { return simChannel.rxFreq; }
+int      trxBandScanOwnMode(void)       { return ((simMode << 1) | (simWide ? 1 : 0)); }
+
+void trxBandScanBegin(bool vhf, bool wide, bool idle)
+{
+	simSweepBegins++;
+	simSweepLeastWait = 0xFFFFFFFFU;
+	if (idle == false) { simSweepOwnAway = true; }
+}
+
+void trxBandScanTune(uint32_t freq, bool wide, bool idle)
+{
+	simSweepTuned = freq;
+	simSweepTunedAt = simMillis;
+	simSweepIdle = idle;
+	simSweepWide = wide;
+	simSweepTunes++;
+}
+
+uint8_t trxBandScanRead(bool vhf)
+{
+	uint32_t waited = (simMillis - simSweepTunedAt);
+	int dBm = SIM_SWEEP_FLOOR;
+
+	for (int i = 0; i < SIM_SWEEP_SIGNALS; i++)
+	{
+		uint32_t f = simSweepAirFreq[i];
+		uint32_t off = ((f > simSweepTuned) ? (f - simSweepTuned) : (simSweepTuned - f));
+
+		if ((f != 0) && (off <= (simSweepWide ? 750U : 375U)) && (simSweepAirDbm[i] > dBm)) { dBm = simSweepAirDbm[i]; }
+	}
+	if (waited < SIM_SWEEP_NEEDS_MS) { dBm = ((dBm + SIM_SWEEP_FLOOR) / 2); }
+	if (waited < simSweepLeastWait) { simSweepLeastWait = waited; }
+	simSweepReads++;
+	return (uint8_t) (dBm + BAND_SCAN_LEVEL_OFFSET);
+}
+
+void trxBandScanEnd(bool idle)
+{
+	simSweepEnds++;
+	if (trxBandScanTransmitting()) { simSweepEndsKeyed++; }
+	if (idle == false) { simSweepOwnAway = false; simSweepBackAt = simMillis; }
+}
+
+void trxBandScanSettle(void)
+{
+	simSweepSettles++;
+	simMillis += 75U; // the main loop stands still meanwhile
+}
+
+void kissRadioEndScans(void) { simScanSet(KISS_SCAN_OFF); }
+
 // The mode, the power and the squelch of the channel the radio is on, and the
 // VFO tuned by hand, as aprsKissRadio.c does them on the radio: its refusals,
 // in its order. The power is the one kissRadioMeter() reports, below.
 static int simPowerMw = 25000;
+
+const uint16_t kissPowerLevels[KISS_POWER_LEVELS] = { 100, 250, 500, 750, 1000, 5000, 10000, 25000, 40000 };
 
 int kissRadioSquelch(void) { return ((simMode == RADIO_MODE_ANALOG) ? simSquelch : 0); }
 
@@ -847,6 +1070,7 @@ bool trxCheckAnalogSquelch(void)
 	if ((simBusyChecks > 0) && (--simBusyChecks == 0)) { simChannelBusy = false; }
 	return simChannelBusy;
 }
+void trxSquelchHoldGetDiag(uint8_t *floor, uint8_t *station, uint16_t *holds, int16_t *drop) { *floor = 60; *station = 140; *holds = 3; *drop = 4; }
 void vTaskDelay(uint32_t ticks) { simMillis += ticks; }
 
 // Keying up, as trxSetTX() and HRC6000SetFMTx() do it: the codec register is
@@ -1590,6 +1814,7 @@ static void simPass(bool hasSignal)
 	memset(&loopEv, 0, sizeof(loopEv)); // PTT not pressed
 	loopEv.time = simMillis;
 	aprsBeaconingTick(&loopEv);
+	bandScanTick();
 }
 
 static void playAll(void)
@@ -2046,6 +2271,57 @@ static bool pcStatWanted = false;
 static char pcLastSig[40];
 static bool pcSigWaiting = false;
 static char pcLastPacketSig[40];
+// Readings of the band scan (command 9) are kept as the companion keeps them:
+// the newest reading of each step. Each frame must follow on from the one
+// before, into the next pass after the last step of this one; where it does
+// not, readings were lost on the way (pcSweepBreaks).
+#define PC_SWEEP_MAX 4096
+static uint8_t pcSweepLevel[PC_SWEEP_MAX]; // 0: no reading
+static int pcSweepLooks = 0;     // steps to a pass, as the PC asked
+static int pcSweepId = -1;       // of the last frame
+static int pcSweepFrames = 0;
+static int pcSweepReadings = 0;
+static int pcSweepPasses = 0;    // passes begun
+static int pcSweepBreaks = 0;
+static int pcSweepBad = 0;       // a frame that cannot be: too short, a step past the end
+static int pcSweepNextAt = -1;   // the step and the pass the next frame should begin with
+static int pcSweepNextPass = -1;
+static uint32_t pcSweepLastAt = 0;
+
+static void pcSweepReset(int looks)
+{
+	memset(pcSweepLevel, 0, sizeof(pcSweepLevel));
+	pcSweepLooks = looks;
+	pcSweepId = -1;
+	pcSweepFrames = pcSweepReadings = pcSweepPasses = pcSweepBreaks = pcSweepBad = 0;
+	pcSweepNextAt = pcSweepNextPass = -1;
+}
+
+static void pcSweepFrame(const uint8_t *data, int len)
+{
+	int at;
+	int pass;
+
+	if ((len <= BAND_SCAN_FRAME_HEAD) || (len > BAND_SCAN_FRAME_SIZE) || (pcSweepLooks <= 0)) { pcSweepBad++; return; }
+	at = ((data[2] << 8) | data[3]);
+	pass = data[1];
+	if (at >= pcSweepLooks) { pcSweepBad++; return; }
+	if ((pcSweepNextAt >= 0) && ((at != pcSweepNextAt) || (pass != pcSweepNextPass))) { pcSweepBreaks++; }
+	if (pcSweepFrames == 0) { pcSweepPasses = 1; }
+	pcSweepId = data[0];
+	pcSweepFrames++;
+	pcSweepLastAt = simMillis;
+	for (int i = BAND_SCAN_FRAME_HEAD; i < len; i++)
+	{
+		if (data[i] == 0) { pcSweepBad++; }
+		pcSweepLevel[at] = data[i];
+		pcSweepReadings++;
+		if (++at >= pcSweepLooks) { at = 0; pass = ((pass + 1) & 0xFF); pcSweepPasses++; }
+	}
+	pcSweepNextAt = at;
+	pcSweepNextPass = pass;
+}
+
 static const char *pcAwaitText(uint32_t ms)
 {
 	static char text[600];
@@ -2057,6 +2333,11 @@ static const char *pcAwaitText(uint32_t ms)
 	{
 		while (pcFrame(&cmd, data, &len))
 		{
+			if (cmd == 0x09)
+			{
+				pcSweepFrame(data, len);
+				continue;
+			}
 			if ((cmd == 0x06) && (len >= 5) && (memcmp(data, "STAT ", 5) == 0))
 			{
 				pcStats++;
@@ -2533,6 +2814,36 @@ static void playDmrCall(void)
 		}
 	}
 	for (int i = 0; i < 100; i++) { simPass(false); }
+}
+
+// The main loop for ms milliseconds with the band scan's readings collected
+// (pcAwaitText() keeps them); the first of the companion's messages on the way
+// that begins with `word`, or "". The rest are passed over.
+static const char *sweepRun(uint32_t ms, const char *word)
+{
+	static char found[96];
+	uint32_t end = (simMillis + ms);
+
+	found[0] = 0;
+	while ((int32_t)(end - simMillis) > 0)
+	{
+		const char *t = pcAwaitText(end - simMillis);
+
+		if ((found[0] == 0) && (word != NULL) && (t[0] != 0) && (strncmp(t, word, strlen(word)) == 0))
+		{
+			snprintf(found, sizeof(found), "%s", t);
+		}
+	}
+	return found;
+}
+
+static bool sweepLineSaid(int count, const char *line)
+{
+	for (int i = 0; (i < count) && (i < PC_LINES); i++)
+	{
+		if (strcmp(pcLines[i], line) == 0) { return true; }
+	}
+	return false;
 }
 
 #if defined(RADIOSIM)
@@ -3969,11 +4280,11 @@ int main(void)
 	{
 		static const char *localZone[] =
 		{
-			"CHANNEL zone=0 n=1 ch=1 rx=144390000 tx=144390000 mode=FM bw=25 aprs=1 rxonly=0 skip=0 rxtone=0 txtone=0 name=APRS",
-			"CHANNEL zone=0 n=2 ch=2 rx=146520000 tx=146520000 mode=FM bw=25 aprs=0 rxonly=0 skip=0 rxtone=0 txtone=0 name=Simplex 52",
-			"CHANNEL zone=0 n=3 ch=3 rx=147180000 tx=147780000 mode=FM bw=12.5 aprs=0 rxonly=0 skip=0 rxtone=1000 txtone=1000 name=W7MOT Rptr",
-			"CHANNEL zone=0 n=4 ch=4 rx=447500000 tx=442500000 mode=DMR aprs=0 rxonly=0 skip=0 cc=1 ts=2 tg=3100 list=2 name=BM Phoenix",
-			"CHANNEL zone=0 n=5 ch=40 rx=144520000 tx=144520000 mode=FM bw=25 aprs=0 rxonly=0 skip=0 rxtone=0 txtone=0 name=Name of sixteen!",
+			"CHANNEL zone=0 n=1 ch=1 rx=144390000 tx=144390000 mode=FM bw=25 aprs=1 rxonly=0 skip=0 pw=radio rxtone=0 txtone=0 name=APRS",
+			"CHANNEL zone=0 n=2 ch=2 rx=146520000 tx=146520000 mode=FM bw=25 aprs=0 rxonly=0 skip=0 pw=radio rxtone=0 txtone=0 name=Simplex 52",
+			"CHANNEL zone=0 n=3 ch=3 rx=147180000 tx=147780000 mode=FM bw=12.5 aprs=0 rxonly=0 skip=0 pw=25000 rxtone=1000 txtone=1000 name=W7MOT Rptr",
+			"CHANNEL zone=0 n=4 ch=4 rx=447500000 tx=442500000 mode=DMR aprs=0 rxonly=0 skip=0 pw=+W- cc=1 ts=2 tg=3100 list=2 name=BM Phoenix",
+			"CHANNEL zone=0 n=5 ch=40 rx=144520000 tx=144520000 mode=FM bw=25 aprs=0 rxonly=0 skip=0 pw=radio rxtone=0 txtone=0 name=Name of sixteen!",
 			"CHANNELS done zone=0 n=5"
 		};
 		static const int allNumbers[] = { 1, 2, 3, 4, 7, 12, 40 };
@@ -4005,7 +4316,7 @@ int main(void)
 		// --- INFO says where the radio is, and its name goes last
 		pcSay("HELLO v=2");
 		txt = pcAwaitInfo(100);
-		CHECK(strstr(txt, " v=11 ") != NULL, "INFO is not version 11: '%s'", txt);
+		CHECK(strstr(txt, " v=12 ") != NULL, "INFO is not version 12: '%s'", txt);
 		CHECK(strstr(txt, " zone=0 ch=1 num=1 sq=10 au=0 name=APRS") != NULL, "INFO does not end zone=0 ch=1 num=1 sq=10 au=0 name=APRS: '%s'", txt);
 		CHECK(strstr(txt, " lat=") == NULL, "INFO has a location the radio does not have: '%s'", txt);
 		printf("  HELLO > %s\n", txt);
@@ -4127,7 +4438,7 @@ int main(void)
 		CHECK((pcCollect("SKIP", 1000) == 1) && (strcmp(pcLines[0], "SKIP ok") == 0) && simSkip[3] && (simSkipWrites == 1), "SKIP on ch=3: '%s'", pcLines[0]);
 		pcSay("CHANNELS zone=0");
 		n = pcCollect("CHANNELS done", 2000);
-		CHECK((n == 6) && (strstr(pcLines[2], " ch=3 ") != NULL) && (strstr(pcLines[2], " rxonly=0 skip=1 rxtone=1000 txtone=1000 name=W7MOT Rptr") != NULL) && (strstr(pcLines[1], " skip=0 ") != NULL),
+		CHECK((n == 6) && (strstr(pcLines[2], " ch=3 ") != NULL) && (strstr(pcLines[2], " rxonly=0 skip=1 pw=25000 rxtone=1000 txtone=1000 name=W7MOT Rptr") != NULL) && (strstr(pcLines[1], " skip=0 ") != NULL),
 				"CHANNELS after SKIP on ch=3: '%s'", pcLines[(n > 2) ? 2 : 0]);
 		pcSay("SKIP on ch=3");
 		CHECK((pcCollect("SKIP", 1000) == 1) && (strcmp(pcLines[0], "SKIP ok") == 0) && (simSkipWrites == 1), "SKIP on a channel skipped already wrote again: '%s'", pcLines[0]);
@@ -4227,7 +4538,7 @@ int main(void)
 		pcStatWanted = true;
 		txt = pcAwaitText(100);
 		pcStatWanted = false;
-		CHECK(strncmp(txt, "INFO v=11 ", 10) == 0, "the first thing after HELLO was '%s', expected INFO v=11", txt);
+		CHECK(strncmp(txt, "INFO v=12 ", 10) == 0, "the first thing after HELLO was '%s', expected INFO v=12", txt);
 		txt = pcAwaitStat(250);
 		CHECK(strcmp(txt, "STAT rx=0 tx=0 s=-121 pw=25000 scan=0") == 0, "the first STAT: '%s'", txt);
 		printf("  HELLO > INFO > %s, %ums after HELLO\n", txt, (unsigned)(simMillis - at));
@@ -4785,7 +5096,7 @@ int main(void)
 		// --- INFO says the link's version and the squelch of an FM channel
 		pcSay("HELLO v=1");
 		txt = pcAwaitInfo(100);
-		CHECK(strncmp(txt, "INFO v=11 ", 10) == 0, "the link's version in INFO: '%s'", txt);
+		CHECK(strncmp(txt, "INFO v=12 ", 10) == 0, "the link's version in INFO: '%s'", txt);
 		CHECK(strstr(txt, " zone=0 ch=1 num=1 sq=10 au=0 name=APRS") != NULL, "the squelch in INFO, before the sound and the name: '%s'", txt);
 		pcWatch(300);
 
@@ -5025,6 +5336,15 @@ int main(void)
 		txt = pcAsk("EDITCH ch=4 rx=447500000 tx=442500000 mode=DMR cc=3 ts=1 tg=31 list=5 name=BM Phoenix", "EDITCH");
 		CHECK((strcmp(txt, "EDITCH ok") == 0) && (simEditChannels == 2) && (simEditNumber == 4) && (simEditChannel.cc == 3) &&
 				(simEditChannel.slot == 1) && (simEditChannel.tg == 31) && (simEditChannel.tgList == 5), "EDITCH on DMR: '%s'", txt);
+		CHECK((simNewChannel.power == -1) && (simEditChannel.power == -1), "NEWCH and EDITCH with no pw=: the power not said, %d %d", simNewChannel.power, simEditChannel.power);
+		txt = pcAsk("EDITCH ch=3 rx=147180000 tx=147780000 mode=FM rxtone=1000 txtone=1000 pw=5000 name=W7MOT Rptr", "EDITCH");
+		CHECK((strcmp(txt, "EDITCH ok") == 0) && (simEditChannel.power == 6), "EDITCH pw=5000 is level 6: '%s' %d", txt, simEditChannel.power);
+		txt = pcAsk("EDITCH ch=3 rx=147180000 tx=147780000 mode=FM pw=radio name=W7MOT Rptr", "EDITCH");
+		CHECK((strcmp(txt, "EDITCH ok") == 0) && (simEditChannel.power == 0), "EDITCH pw=radio is Master: '%s' %d", txt, simEditChannel.power);
+		txt = pcAsk("NEWCH zone=0 rx=146520000 mode=FM pw=+W- name=Loud", "NEWCH");
+		CHECK((strcmp(txt, "NEWCH ok") == 0) && (simNewChannel.power == 10), "NEWCH pw=+W- is 10: '%s' %d", txt, simNewChannel.power);
+		txt = pcAsk("NEWCH zone=0 rx=146520000 mode=FM pw=2000 name=Two watts", "NEWCH");
+		CHECK(strcmp(txt, "NEWCH no bad request") == 0, "NEWCH with a power the radio has no level for: '%s'", txt);
 		txt = pcAsk("EDITCH ch=5 rx=146520000 mode=FM name=Gone", "EDITCH");
 		CHECK(strcmp(txt, "EDITCH no no such channel") == 0, "EDITCH of a channel not in use: '%s'", txt);
 		txt = pcAsk("EDITCH rx=146520000 mode=FM name=Which", "EDITCH");
@@ -5032,7 +5352,7 @@ int main(void)
 
 		simMenuOpen = true;
 		txt = pcAsk("NEWCH zone=0 rx=146520000 mode=FM name=Menu", "NEWCH");
-		CHECK((strcmp(txt, "NEWCH no menu open") == 0) && (simNewChannels == 3), "NEWCH with a menu open: '%s'", txt);
+		CHECK((strcmp(txt, "NEWCH no menu open") == 0) && (simNewChannels == 4), "NEWCH with a menu open: '%s'", txt);
 		simMenuOpen = false;
 		pcSay("TGLISTS");
 		{
@@ -5631,7 +5951,7 @@ int main(void)
 		pcForget();
 		pcSay("HELLO v=1");
 		txt = pcAwaitInfo(100);
-		CHECK(strstr(txt, " v=11 ") != NULL, "INFO does not say link version 11: '%s'", txt);
+		CHECK(strstr(txt, " v=12 ") != NULL, "INFO does not say link version 12: '%s'", txt);
 		simMode = RADIO_MODE_ANALOG;
 		simChannelBusy = false;
 
@@ -5972,6 +6292,406 @@ int main(void)
 		for (int i = 0; i < 300; i++) { simPass(false); }
 		pcForget();
 		simAprsConfigCount = 0;
+		printf("  %s\n", ((failures > failuresBefore) ? "FAILED" : "ok"));
+	}
+
+	printf("\n20. Channel Watch: the radio goes to a saved channel when a signal comes up on it\n");
+	{
+		int failuresBefore = failures;
+		int selects;
+		int looks;
+		char line[CHANNEL_WATCH_DIAG_SIZE];
+		const uint32_t f52 = 14652000; // channel 2, Simplex 52
+
+		simScanSet(KISS_SCAN_OFF);
+		simMenuOpen = simTyping = false;
+		simZone = 0;
+		watchKnob(4); // a 70cm DMR channel: the watched channel is on the other band
+		nonVolatileSettings.UNUSED_2 = 0;
+
+		// --- Off: nothing moves
+		simWatchAir = f52;
+		watchRun(1500, false);
+		CHECK((simChannelNumber == 4) && (channelWatchIsOn() == false) && (simWatchLooks == 0), "the radio moved, or looked, with Channel Watch off");
+		simWatchAir = 0;
+
+		// --- On, other band: the idle receiver sees it, the radio's own is never borrowed
+		channelWatchSet(2, true);
+		CHECK(channelWatchIsOn() && (channelWatchChannel() == 2) && ((uint16_t) nonVolatileSettings.UNUSED_2 == 0xAC01U), "the watched channel was not kept: %04X", (unsigned) (uint16_t) nonVolatileSettings.UNUSED_2);
+		simWatchOwnBusy = true; // a DMR call is being heard on the radio's own channel all the while
+		watchRun(3000, false);
+		CHECK((simChannelNumber == 4) && (simWatchLooks == 0) && (simWatchIdleSets == 1), "quiet watched channel: on %d, %d looks, idle receiver set %d times", simChannelNumber, simWatchLooks, simWatchIdleSets);
+		simWatchAir = f52;
+		watchRun(200, false);
+		CHECK((simChannelNumber == 2) && channelWatchIsVisiting() && (simWatchLooks == 0), "a signal on the other band did not bring the radio over while it was receiving: on %d, %d looks", simChannelNumber, simWatchLooks);
+		simWatchOwnBusy = false;
+		channelWatchDiagLine(line);
+		printf("  diagnostics line: '%s'\n", line);
+		CHECK((strlen(line) <= 21) && (strncmp(line, "WV", 2) == 0), "the diagnostics line is '%s'", line);
+
+		// --- It stays while there is something to hear, and for 10 s after, then goes back
+		watchRun(5000, false);
+		simWatchAir = 0;
+		watchRun(9800, false);
+		CHECK((simChannelNumber == 2) && channelWatchIsVisiting(), "the radio left the watched channel before it had been quiet for 10 s");
+		watchRun(400, false);
+		CHECK((simChannelNumber == 4) && (simZone == 0) && (channelWatchIsVisiting() == false), "the radio did not go back after 10 s of quiet: on %d", simChannelNumber);
+
+		// --- A key on the watched channel starts the 10 s again; so does transmitting there
+		simWatchAir = f52;
+		watchRun(200, false);
+		simWatchAir = 0;
+		watchRun(8000, false);
+		watchRun(1, true);
+		watchRun(8000, false);
+		CHECK(simChannelNumber == 2, "a key on the watched channel did not keep the radio there");
+		trxTransmissionEnabled = trxIsTransmitting = true;
+		watchRun(4000, false);
+		trxTransmissionEnabled = trxIsTransmitting = false;
+		watchRun(9000, false);
+		CHECK(simChannelNumber == 2, "an over on the watched channel did not keep the radio there");
+		watchRun(1500, false);
+		CHECK(simChannelNumber == 4, "the radio did not go back after the over");
+
+		// --- Same band: looks, and only while the radio's own channel is quiet
+		watchKnob(3); // 2m, as the watched channel is
+		looks = simWatchLooks;
+		watchRun(3000, false);
+		CHECK(((simWatchLooks - looks) >= 6) && ((simWatchLooks - looks) <= 10) && (simChannelNumber == 3), "same band, quiet: %d looks in 3 s", (simWatchLooks - looks));
+		simWatchOwnBusy = true;
+		watchRun(400, false);
+		looks = simWatchLooks;
+		simWatchAir = f52;
+		watchRun(5000, false);
+		CHECK(((simWatchLooks - looks) == 0) && (simChannelNumber == 3), "same band: the receiver was borrowed (%d looks) while the radio was receiving", (simWatchLooks - looks));
+		simWatchOwnBusy = false;
+		watchRun(800, false);
+		CHECK((simChannelNumber == 2) && channelWatchIsVisiting(), "same band: the radio did not go over once its own channel was quiet");
+		simWatchAir = 0;
+		watchRun(10500, false);
+		CHECK(simChannelNumber == 3, "same band: the radio did not go back");
+
+		// --- A carrier without the channel's tone: over, back within a second, and left alone while it lasts
+		selects = simSelects;
+		simWatchAirTone = false;
+		simWatchAir = f52;
+		watchRun(450, false);
+		CHECK(simChannelNumber == 2, "the radio did not go to look at a carrier");
+		watchRun(800, false);
+		CHECK((simChannelNumber == 3) && ((simSelects - selects) == 2), "a carrier with the wrong tone did not send the radio back: on %d after %d moves", simChannelNumber, (simSelects - selects));
+		watchRun(20000, false);
+		CHECK((simSelects - selects) == 2, "the radio kept going over to a carrier it cannot hear: %d moves", (simSelects - selects));
+		simWatchAir = 0; // an over ends, and 4 s later the next begins: still left alone
+		watchRun(4000, false);
+		simWatchAir = f52;
+		watchRun(3000, false);
+		CHECK((simSelects - selects) == 2, "the next over of the same conversation pulled the radio across");
+		simWatchAir = 0; // quiet for more than 10 s: the next signal counts again
+		watchRun(11000, false);
+		simWatchAirTone = true;
+		simWatchAir = f52;
+		watchRun(500, false);
+		CHECK(simChannelNumber == 2, "after 10 s of quiet a new signal did not bring the radio over");
+
+		// --- Somebody turns the knob away while it is busy: it is not pulled back
+		watchKnob(3);
+		selects = simSelects;
+		watchRun(6000, false);
+		CHECK((simChannelNumber == 3) && (simSelects == selects) && (channelWatchIsVisiting() == false), "the radio was pulled back to a channel the user had just left");
+		simWatchAir = 0;
+		watchRun(11000, false);
+
+		// --- Never from under somebody: a menu with work in it, digits half typed, the transmitter
+		simMenuOpen = true;
+		simWatchAir = f52;
+		looks = simWatchLooks;
+		watchRun(3000, false);
+		CHECK((simChannelNumber == 3) && (simWatchLooks == looks), "the radio moved, or looked, with a menu open that holds work");
+		simMenuOpen = false;
+		simTyping = true;
+		watchRun(1000, false);
+		CHECK(simChannelNumber == 3, "the radio moved while digits were being typed");
+		simTyping = false;
+		trxTransmissionEnabled = trxIsTransmitting = true;
+		watchRun(3000, false);
+		CHECK(simChannelNumber == 3, "the radio moved while it was transmitting");
+		trxTransmissionEnabled = trxIsTransmitting = false;
+		watchRun(800, false);
+		CHECK(simChannelNumber == 2, "the radio did not go over when the transmission ended");
+		simWatchAir = 0;
+		watchRun(10500, false);
+
+		// --- From the VFO, and back to it; from a scan, which starts again
+		simInVfo = true;
+		simChannel.rxFreq = simChannel.txFreq = simWatchVfo; // 446 MHz: the other band
+		simWatchAir = f52;
+		watchRun(300, false);
+		CHECK((simInVfo == false) && (simChannelNumber == 2), "the radio did not leave the VFO for the watched channel");
+		simWatchAir = 0;
+		watchRun(10500, false);
+		CHECK(simInVfo && (simChannel.rxFreq == simWatchVfo), "the radio did not go back to the VFO");
+		simInVfo = false;
+		simZone = 1;
+		watchKnob(7);
+		kissRadioScan(KISS_SCAN_ASK_START);
+		CHECK(simScan != KISS_SCAN_OFF, "the scan did not start");
+		simWatchAir = f52;
+		watchRun(600, false);
+		CHECK((simChannelNumber == 2) && (simZone == 0) && (simScan == KISS_SCAN_OFF), "the radio did not leave the scan for the watched channel: on %d, zone %d", simChannelNumber, simZone);
+		simWatchAir = 0;
+		watchRun(10500, false);
+		CHECK((simZone == 1) && (simScan != KISS_SCAN_OFF), "the scan did not start again in its zone: zone %d, scan %d", simZone, simScan);
+		simScanSet(KISS_SCAN_OFF);
+		simZone = 0;
+
+		// --- An idle receiver that shows what is not there: three times, then it is not believed, and looks take over
+		watchKnob(4);
+		channelWatchSet(2, true);
+		selects = simSelects;
+		looks = simWatchLooks;
+		simWatchIdleStuck = true;
+		watchRun(60000, false);
+		CHECK(((simSelects - selects) == 6) && (simChannelNumber == 4), "a stuck idle receiver moved the radio %d times (3 visits and back are 6)", (simSelects - selects));
+		CHECK((simWatchLooks - looks) > 20, "looks did not take over from an idle receiver that is not believed: %d", (simWatchLooks - looks));
+		channelWatchDiagLine(line);
+		CHECK((strncmp(line, "WL!", 3) == 0) && (strstr(line, "f3") != NULL), "the diagnostics line does not show it: '%s'", line);
+		simWatchAir = f52; // and the looks still find a real signal
+		watchRun(600, false);
+		CHECK(simChannelNumber == 2, "with the idle receiver not believed, a real signal did not bring the radio over");
+		simWatchAir = 0;
+		simWatchIdleStuck = false;
+		watchRun(10500, false);
+
+		// --- The channel deleted from the codeplug: no watch, and nothing moves; turned off: the channel is kept
+		simWatchGone = true;
+		watchRun(2500, false);
+		CHECK(channelWatchIsOn() == false, "a deleted channel is still being watched");
+		simWatchGone = false;
+		watchRun(2500, false);
+		CHECK(channelWatchIsOn(), "the channel came back and is not watched");
+		channelWatchSet(channelWatchChannel(), false);
+		simWatchAir = f52;
+		watchRun(1500, false);
+		CHECK((channelWatchIsOn() == false) && (channelWatchChannel() == 2) && (simChannelNumber == 4) && ((uint16_t) nonVolatileSettings.UNUSED_2 == 0xA801U), "turned off: on %d, kept %04X", simChannelNumber, (unsigned) (uint16_t) nonVolatileSettings.UNUSED_2);
+		simWatchAir = 0;
+		nonVolatileSettings.UNUSED_2 = 0;
+		watchKnob(1);
+		printf("  %s\n", ((failures > failuresBefore) ? "FAILED" : "ok"));
+	}
+
+	printf("\n21. The band scan for the companion's waterfall: SWEEP, and readings of every step\n");
+	{
+		int failuresBefore = failures;
+		const char *start = "SWEEP start id=7 lo=144000000 hi=148000000 step=12500 wide=1 wait=4";
+		const int looks = 321; // 144 to 148 MHz in steps of 12.5 kHz, both ends read
+		const char *txt;
+		int missing = 0;
+		int n;
+		int ends;
+		int tunes;
+		int frames;
+		int stats;
+		int keyUps;
+		uint8_t always = 255;
+		uint8_t usual = 63;
+
+		simScanSet(KISS_SCAN_OFF);
+		simMenuOpen = simTyping = false;
+		simInVfo = false;
+		simZone = 0;
+		watchKnob(2); // Simplex 52, on 2 m: the range is on the band the radio is on
+		simSweepAir(0, 146520000U, -70); // between two steps, 5 kHz from one and 7.5 kHz from the other
+		simSweepAir(1, 147000000U, -95); // on a step
+		simSweepAir(2, 446000000U, -60);
+		pcForget();
+
+		// --- Only for a companion that has said HELLO
+		pcSay(start);
+		txt = sweepRun(100, "SWEEP");
+		CHECK((txt[0] == 0) && (bandScanIsRunning() == false), "without HELLO, SWEEP was answered ('%s') or obeyed", txt);
+		pcSay("HELLO v=1");
+		pcAwaitInfo(100);
+
+		// --- What is refused, and why
+		pcSay("SWEEP start id=7 lo=144000000 hi=148000000 step=12500");
+		txt = sweepRun(50, "SWEEP");
+		CHECK(strcmp(txt, "SWEEP no bad request") == 0, "SWEEP with no wait: '%s'", txt);
+		pcSay("SWEEP start id=7 lo=144000000 hi=148000000 step=12500 wait=1");
+		txt = sweepRun(50, "SWEEP");
+		CHECK(strcmp(txt, "SWEEP no bad request") == 0, "SWEEP with a wait shorter than a conversion: '%s'", txt);
+		pcSay("SWEEP start id=7 lo=148000000 hi=144000000 step=12500 wait=4");
+		txt = sweepRun(50, "SWEEP");
+		CHECK(strcmp(txt, "SWEEP no bad request") == 0, "SWEEP backwards: '%s'", txt);
+		pcSay("SWEEP go");
+		txt = sweepRun(50, "SWEEP");
+		CHECK(strcmp(txt, "SWEEP no bad request") == 0, "SWEEP go: '%s'", txt);
+		pcSay("SWEEP start id=7 lo=200000000 hi=210000000 step=12500 wait=4");
+		txt = sweepRun(50, "SWEEP");
+		CHECK(strcmp(txt, "SWEEP no out of band") == 0, "SWEEP between the bands: '%s'", txt);
+		pcSay("SWEEP start id=7 lo=144000000 hi=446000000 step=12500 wait=4");
+		txt = sweepRun(50, "SWEEP");
+		CHECK(strcmp(txt, "SWEEP no out of band") == 0, "SWEEP across both bands: '%s'", txt);
+		pcSay("SWEEP start id=7 lo=400000000 hi=520000000 step=1000 wait=4");
+		txt = sweepRun(50, "SWEEP");
+		CHECK(strcmp(txt, "SWEEP no too wide") == 0, "SWEEP of 120,001 steps: '%s'", txt);
+		simMenuOpen = true;
+		pcSay(start);
+		txt = sweepRun(50, "SWEEP");
+		CHECK(strcmp(txt, "SWEEP no menu open") == 0, "SWEEP with Radio Setup open: '%s'", txt);
+		simMenuOpen = false;
+		trxTransmissionEnabled = true;
+		pcSay(start);
+		txt = sweepRun(50, "SWEEP");
+		CHECK(strcmp(txt, "SWEEP no transmitting") == 0, "SWEEP while the radio transmits: '%s'", txt);
+		trxTransmissionEnabled = false;
+		CHECK((simSweepBegins == 0) && (simSweepTunes == 0) && (bandScanIsRunning() == false), "a refused scan touched the receiver: %d begins, %d tunes", simSweepBegins, simSweepTunes);
+
+		// --- It runs: every step read, in order, each after its wait, pass after pass
+		pcSweepReset(looks);
+		simScanIsVfo = true;
+		simScanSet(KISS_SCAN_MOVING); // a scan of the radio's own would take the receiver back with every step
+		pcSay(start);
+		txt = sweepRun(50, "SWEEP");
+		CHECK((strcmp(txt, "SWEEP ok") == 0) && bandScanIsRunning() && bandScanHasReceiver() && simSweepOwnAway && (simSweepIdle == false) && simSweepWide,
+				"SWEEP start: '%s', running %d, own receiver away %d, idle %d, wide %d", txt, bandScanIsRunning(), simSweepOwnAway, simSweepIdle, simSweepWide);
+		CHECK(simScan == KISS_SCAN_OFF, "the radio's own scan was left running under the band scan");
+		simScanIsVfo = false;
+		stats = pcStats;
+		sweepRun(3000, NULL);
+		for (int i = 0; i < looks; i++) { missing += ((pcSweepLevel[i] == 0) ? 1 : 0); }
+		CHECK(missing == 0, "%d of %d steps were never read", missing, looks);
+		CHECK((pcSweepLevel[0] == 40) && (pcSweepLevel[200] == 40) && (pcSweepLevel[201] == 90) && (pcSweepLevel[202] == 90) && (pcSweepLevel[203] == 40) && (pcSweepLevel[240] == 65) && (pcSweepLevel[320] == 40),
+				"the readings are not the air's: %d %d %d %d %d %d %d", pcSweepLevel[0], pcSweepLevel[200], pcSweepLevel[201], pcSweepLevel[202], pcSweepLevel[203], pcSweepLevel[240], pcSweepLevel[320]);
+		CHECK((pcSweepId == 7) && (pcSweepBad == 0) && (pcSweepBreaks == 0), "the frames: id %d, %d that cannot be, %d that did not follow on", pcSweepId, pcSweepBad, pcSweepBreaks);
+		CHECK(simSweepLeastWait >= 4U, "a reading was taken %u ms after tuning; 4 were asked for", (unsigned) simSweepLeastWait);
+		CHECK((pcSweepReadings >= 700) && (pcSweepReadings <= 760) && (pcSweepPasses >= 3), "3 s at 4 ms a step: %d readings, %d passes begun", pcSweepReadings, pcSweepPasses);
+		CHECK((pcStats - stats) >= 3, "the lights and the meter stopped coming during the scan: %d STAT in 3 s", (pcStats - stats));
+		CHECK((simChannelNumber == 2) && (simChannel.rxFreq == 14652000U), "the scan moved the radio: channel %d", simChannelNumber);
+
+		// --- Stop: the receiver back, and nothing more
+		ends = simSweepEnds;
+		pcSay("SWEEP stop");
+		txt = sweepRun(50, "SWEEP");
+		CHECK((strcmp(txt, "SWEEP ok") == 0) && (bandScanIsRunning() == false) && (simSweepOwnAway == false) && (simSweepEnds == (ends + 1)), "SWEEP stop: '%s', receiver away %d", txt, simSweepOwnAway);
+		frames = pcSweepFrames;
+		tunes = simSweepTunes;
+		txt = sweepRun(300, "SWEEP");
+		CHECK((pcSweepFrames == frames) && (simSweepTunes == tunes) && (txt[0] == 0), "after the stop: %d frames, %d tunes, '%s'", (pcSweepFrames - frames), (simSweepTunes - tunes), txt);
+
+		// --- A key at the radio: it is given back, and the PC is told
+		pcSay(start);
+		sweepRun(200, NULL);
+		bandScanTouched();
+		txt = sweepRun(50, "SWEEP end");
+		CHECK((strcmp(txt, "SWEEP end key") == 0) && (bandScanIsRunning() == false) && (simSweepOwnAway == false), "a key during the scan: '%s', receiver away %d", txt, simSweepOwnAway);
+
+		// --- The PC moves the radio itself
+		pcSay(start);
+		sweepRun(200, NULL);
+		pcSay("SELECT zone=0 ch=3");
+		n = pcCollect("SWEEP end", 300);
+		CHECK(sweepLineSaid(n, "SELECT ok") && sweepLineSaid(n, "SWEEP end moved") && (simChannelNumber == 3) && (simSweepOwnAway == false), "SELECT during the scan: on %d, receiver away %d, %d lines", simChannelNumber, simSweepOwnAway, n);
+		watchKnob(2);
+
+		// --- The PTT: the transmitter has the radio, and the scan is over
+		pcSay(start);
+		sweepRun(200, NULL);
+		trxTransmissionEnabled = true;
+		txt = sweepRun(20, "SWEEP end");
+		CHECK((strcmp(txt, "SWEEP end tx") == 0) && (simSweepEndsKeyed == 1) && (bandScanIsRunning() == false), "the PTT during the scan: '%s'", txt);
+		trxTransmissionEnabled = false;
+
+		// --- One of the radio's own scans starts
+		pcSay(start);
+		sweepRun(200, NULL);
+		simScanIsVfo = true;
+		simScanSet(KISS_SCAN_MOVING);
+		txt = sweepRun(20, "SWEEP end");
+		CHECK(strcmp(txt, "SWEEP end scanning") == 0, "a scan of the radio's own during the band scan: '%s'", txt);
+		simScanSet(KISS_SCAN_OFF);
+		simScanIsVfo = false;
+
+		// --- A frame from the PC: the receiver back on the channel first, and
+		// time for its squelch before the channel is taken to be clear
+		watchKnob(1); // APRS
+		pcSendKiss(0x02, &always, 1); // persistence 255: it transmits in the first slot it may
+		pcSay(start);
+		sweepRun(200, NULL);
+		ends = simSweepEnds;
+		keyUps = simKeyUps;
+		audioLen = 0;
+		pcSendFrame("KK7TST", "APOG77", NULL, ">while the waterfall runs");
+		for (int i = 0; (i < 3000) && (simKeyUps == keyUps); i++) { simPass(false); }
+		CHECK((simKeyUps == (keyUps + 1)) && (simSweepEnds == (ends + 1)) && (bandScanIsRunning() == false), "a frame from the PC during the scan: keyed %d, scan ended %d", (simKeyUps - keyUps), (simSweepEnds - ends));
+		CHECK((simMillis - simSweepBackAt) >= 60U, "the frame went out %u ms after the receiver came back to the channel", (unsigned) (simMillis - simSweepBackAt));
+		n = pcCollect("TX ", 6000);
+		CHECK(sweepLineSaid(n, "SWEEP end packet") && sweepLineSaid(n, "TX ok"), "the PC was not told both: %d lines, last '%s'", n, ((n > 0) ? pcLines[((n < PC_LINES) ? n : PC_LINES) - 1] : ""));
+		pcSendKiss(0x02, &usual, 1);
+
+		// --- A packet of the radio's own (its beacon, a message): the same,
+		// waited for on the spot, since that code waits for a clear channel itself
+		simAprsConfigCount = 1;
+		pcSay(start);
+		sweepRun(200, NULL);
+		n = simSweepSettles;
+		CHECK(aprsSendInfoField(":W7ABC    :from the radio{1") && (simSweepSettles == (n + 1)) && (bandScanIsRunning() == false) && (simSweepOwnAway == false),
+				"a packet of the radio's own during the scan: settles %d, running %d, refusal '%s'", (simSweepSettles - n), bandScanIsRunning(), ((aprsSendInfoFieldRefusal() != NULL) ? aprsSendInfoFieldRefusal() : ""));
+		finishTransmission();
+		txt = sweepRun(100, "SWEEP end");
+		CHECK(strcmp(txt, "SWEEP end packet") == 0, "after the radio's own packet: '%s'", txt);
+		simAprsConfigCount = 0;
+
+		// --- The other band's receiver: the radio goes on listening, and its keys are its own
+		watchKnob(4); // 70 cm
+		pcSweepReset(looks);
+		ends = simSweepEnds;
+		pcSay("SWEEP start id=9 lo=144000000 hi=148000000 step=12500 wide=1 wait=4 listen=1");
+		txt = sweepRun(50, "SWEEP");
+		CHECK((strcmp(txt, "SWEEP ok") == 0) && bandScanIsRunning() && (bandScanHasReceiver() == false) && (simSweepOwnAway == false) && simSweepIdle, "listen=1 on the other band: '%s', own receiver away %d, idle %d", txt, simSweepOwnAway, simSweepIdle);
+		sweepRun(1500, NULL);
+		bandScanTouched();
+		txt = sweepRun(300, "SWEEP end");
+		CHECK((txt[0] == 0) && bandScanIsRunning() && (pcSweepLevel[202] == 90) && (pcSweepId == 9), "a key ended a scan that leaves the radio its receiver: '%s'", txt);
+		watchKnob(2); // the radio comes to the band being scanned: one receiver for both
+		txt = sweepRun(50, "SWEEP end");
+		CHECK((strcmp(txt, "SWEEP end moved") == 0) && (bandScanIsRunning() == false), "the radio came to the scanned band: '%s'", txt);
+		pcSay("SWEEP start id=9 lo=144000000 hi=148000000 step=12500 wide=1 wait=4 listen=1");
+		txt = sweepRun(50, "SWEEP");
+		CHECK((strcmp(txt, "SWEEP ok") == 0) && bandScanHasReceiver() && simSweepOwnAway && (simSweepIdle == false), "listen=1 on the radio's own band did not take its own receiver: '%s'", txt);
+
+		// --- A PC that stops collecting: what waits is kept, the rest is lost, and it carries on after
+		pcSweepReset(looks);
+		simPcReading = false;
+		for (int i = 0; i < 3000; i++) { simPass(false); }
+		CHECK(bandScanIsRunning(), "the scan ended because the PC was not collecting");
+		simPcReading = true;
+		sweepRun(1500, NULL);
+		CHECK((pcSweepBad == 0) && (pcSweepFrames > 10) && (pcSweepBreaks <= 2), "after the PC came back: %d frames, %d that cannot be, %d breaks", pcSweepFrames, pcSweepBad, pcSweepBreaks);
+
+		// --- A new request replaces the scan that is running
+		pcSweepReset(81);
+		pcSay("SWEEP start id=10 lo=146000000 hi=147000000 step=12500 wide=0 wait=2");
+		txt = sweepRun(50, "SWEEP");
+		CHECK(strcmp(txt, "SWEEP ok") == 0, "a second SWEEP start: '%s'", txt);
+		sweepRun(400, NULL);
+		CHECK((pcSweepId == 10) && (pcSweepBad == 0) && (simSweepWide == false) && (pcSweepPasses >= 2), "the second scan: id %d, %d that cannot be, %d passes", pcSweepId, pcSweepBad, pcSweepPasses);
+
+		// --- It ends with the session, and nobody is told
+		pcSay("BYE");
+		for (int i = 0; i < 100; i++) { simPass(false); }
+		pcForget();
+		for (int i = 0; i < 300; i++) { simPass(false); }
+		CHECK((bandScanIsRunning() == false) && (simSweepOwnAway == false) && (simPcInLen == pcRead), "after BYE: running %d, receiver away %d, %d bytes sent", bandScanIsRunning(), simSweepOwnAway, (simPcInLen - pcRead));
+		pcSay("HELLO v=1");
+		pcAwaitInfo(100);
+		pcSay(start);
+		txt = sweepRun(50, "SWEEP");
+		for (int i = 0; i < 36000; i++) { simPass(false); } // 35 s without another HELLO
+		CHECK((strcmp(txt, "SWEEP ok") == 0) && (bandScanIsRunning() == false) && (simSweepOwnAway == false), "the scan outlived its session: '%s', running %d", txt, bandScanIsRunning());
+
+		for (int i = 0; i < SIM_SWEEP_SIGNALS; i++) { simSweepAirFreq[i] = 0; }
+		pcForget();
+		watchKnob(1);
 		printf("  %s\n", ((failures > failuresBefore) ? "FAILED" : "ok"));
 	}
 

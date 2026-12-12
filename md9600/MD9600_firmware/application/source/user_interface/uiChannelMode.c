@@ -32,6 +32,7 @@
 #include "user_interface/uiLocalisation.h"
 #include "functions/voicePrompts.h"
 #include "functions/rxPowerSaving.h"
+#include "functions/channelWatch.h"
 #include "hardware/radioHardwareInterface.h"
 
 
@@ -97,6 +98,7 @@ static void handleDownKey(uiEvent_t *ev);
 static void handleEvent(uiEvent_t *ev);
 
 static void updateQuickMenuScreen(bool isFirstRun);
+static void quickMenuWatchStart(void); // (KD7YCX) Channel Watch
 static void handleQuickMenuEvent(uiEvent_t *ev);
 
 static void scanning(void);
@@ -887,8 +889,18 @@ void uiChannelModeUpdateScreen(int txTimeSecs)
 			}
 			else if (uiDataGlobal.Scan.toneActive && (uiDataGlobal.displayChannelSettings == false))
 			{
-				// The tone the scan is trying, as the VFO shows it (KD7YCX)
-				snprintf(buffer, SCREEN_LINE_BUFFER_SIZE, "CTCSS %3d.%dHz", currentChannelData->rxTone / 10, currentChannelData->rxTone % 10);
+				// The tone the scan is trying, as the VFO shows it: a PL tone or a DCS code (KD7YCX)
+				// IN before it while the scan listens on the repeater's input.
+				bool input = (uiVFOModeToneScanInput() != 0);
+
+				if (codeplugGetCSSType(currentChannelData->rxTone) & CSS_TYPE_DCS)
+				{
+					dcsPrintf(buffer, SCREEN_LINE_BUFFER_SIZE, (input ? "IN DCS " : "DCS "), currentChannelData->rxTone);
+				}
+				else
+				{
+					snprintf(buffer, SCREEN_LINE_BUFFER_SIZE, "%sCTCSS %3d.%dHz", (input ? "IN " : ""), currentChannelData->rxTone / 10, currentChannelData->rxTone % 10);
+				}
 				uiUtilityDisplayInformation(buffer, DISPLAY_INFO_CONTACT, -1);
 			}
 
@@ -1833,6 +1845,7 @@ menuStatus_t uiChannelModeQuickMenu(uiEvent_t *ev, bool isFirstRun)
 		uiDataGlobal.QuickMenu.tmpAnalogFilterLevel = nonVolatileSettings.analogFilterLevel;
 		uiDataGlobal.QuickMenu.tmpTalkaround = uiDataGlobal.talkaround;
 		uiDataGlobal.QuickMenu.tmpSortOrderIsDistance = settingsIsOptionBitSet(BIT_SORT_CHANNEL_DISTANCE);
+		quickMenuWatchStart();
 
 		menuDataGlobal.numItems = NUM_CH_SCREEN_QUICK_MENU_ITEMS;
 
@@ -1899,6 +1912,55 @@ static bool validateOverwriteChannel(void)
 	}
 
 	return true;
+}
+
+// (KD7YCX) Channel Watch's row of the quick menu (channelWatch.c): off, the
+// channel that is kept when that is another than the one on the screen, or
+// this channel. As with the rows above it, Green makes it so.
+enum { QUICK_MENU_WATCH_OFF = 0, QUICK_MENU_WATCH_KEPT, QUICK_MENU_WATCH_THIS };
+#define QUICK_MENU_WATCH_NAME_LENGTH 10 // what fits after "Watch:"
+static uint8_t quickMenuWatch;
+static uint8_t quickMenuWatchWas;
+static char quickMenuWatchKeptName[QUICK_MENU_WATCH_NAME_LENGTH + 1];
+
+static void quickMenuWatchStart(void)
+{
+	int kept = channelWatchChannel();
+	bool thisOne = (kept == uiDataGlobal.currentSelectedChannelNumber);
+
+	quickMenuWatchKeptName[0] = 0;
+	if ((kept != 0) && (thisOne == false) && codeplugAllChannelsIndexIsInUse(kept))
+	{
+		struct_codeplugChannel_t data;
+		char name[17] = { 0 };
+
+		codeplugChannelGetDataForIndex(kept, &data);
+		codeplugUtilConvertBufToString(data.name, name, 16);
+		memcpy(quickMenuWatchKeptName, name, QUICK_MENU_WATCH_NAME_LENGTH);
+		quickMenuWatchKeptName[QUICK_MENU_WATCH_NAME_LENGTH] = 0;
+	}
+
+	quickMenuWatch = (channelWatchIsOn() ? (thisOne ? QUICK_MENU_WATCH_THIS : QUICK_MENU_WATCH_KEPT) : QUICK_MENU_WATCH_OFF);
+	if ((quickMenuWatch == QUICK_MENU_WATCH_KEPT) && (quickMenuWatchKeptName[0] == 0))
+	{
+		quickMenuWatch = QUICK_MENU_WATCH_OFF;
+	}
+	quickMenuWatchWas = quickMenuWatch;
+}
+
+static void quickMenuWatchStep(int by)
+{
+	int choice = (int) quickMenuWatch + by;
+
+	if ((choice == QUICK_MENU_WATCH_KEPT) && (quickMenuWatchKeptName[0] == 0))
+	{
+		choice += by; // no other channel is kept
+	}
+
+	if ((choice >= QUICK_MENU_WATCH_OFF) && (choice <= QUICK_MENU_WATCH_THIS))
+	{
+		quickMenuWatch = (uint8_t) choice;
+	}
 }
 
 static void updateQuickMenuScreen(bool isFirstRun)
@@ -1976,6 +2038,10 @@ static void updateQuickMenuScreen(bool isFirstRun)
 				case CH_SCREEN_QUICK_MENU_DISTANCE_SORT:
 					leftSide = currentLanguage->distance_sort;
 					rightSideConst = (CODEPLUG_ZONE_IS_ALLCHANNELS(currentZone)) ? currentLanguage->n_a : (uiDataGlobal.QuickMenu.tmpSortOrderIsDistance ? currentLanguage->on : currentLanguage->off);
+					break;
+				case CH_SCREEN_QUICK_MENU_CHANNEL_WATCH: // (KD7YCX)
+					snprintf(rightSideVar, SCREEN_LINE_BUFFER_SIZE, "Watch:%s", ((quickMenuWatch == QUICK_MENU_WATCH_OFF) ? "Off" :
+							((quickMenuWatch == QUICK_MENU_WATCH_THIS) ? "This ch" : quickMenuWatchKeptName)));
 					break;
 				default:
 					buf[0] = 0;
@@ -2215,6 +2281,20 @@ static void handleQuickMenuEvent(uiEvent_t *ev)
 						codeplugSetLastUsedChannelInZone(currentZone.NOT_IN_CODEPLUGDATA_indexNumber, 0);
 						currentChannelData->rxFreq = 0; // force reload of zone
 					}
+
+					// (KD7YCX) Channel Watch
+					if (quickMenuWatch != quickMenuWatchWas)
+					{
+						if (quickMenuWatch == QUICK_MENU_WATCH_THIS)
+						{
+							channelWatchSet(uiDataGlobal.currentSelectedChannelNumber, true);
+						}
+						else
+						{
+							channelWatchSet(channelWatchChannel(), (quickMenuWatch == QUICK_MENU_WATCH_KEPT));
+						}
+						quickMenuWatchWas = quickMenuWatch;
+					}
 					break;
 			}
 
@@ -2300,6 +2380,9 @@ static void handleQuickMenuEvent(uiEvent_t *ev)
 						}
 					}
 					break;
+				case CH_SCREEN_QUICK_MENU_CHANNEL_WATCH: // (KD7YCX)
+					quickMenuWatchStep(1);
+					break;
 			}
 
 			if (executingQuickKey) // Instantly apply new setting
@@ -2365,6 +2448,9 @@ static void handleQuickMenuEvent(uiEvent_t *ev)
 							//currentChannelData->rxFreq = 0;// force reload of zone
 						}
 					}
+					break;
+				case CH_SCREEN_QUICK_MENU_CHANNEL_WATCH: // (KD7YCX)
+					quickMenuWatchStep(-1);
 					break;
 			}
 

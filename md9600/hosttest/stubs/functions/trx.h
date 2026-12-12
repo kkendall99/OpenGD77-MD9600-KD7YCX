@@ -18,4 +18,5 @@ void trxDTMFoff(bool enableMic);
 void trxSelectVoiceChannel(uint8_t channel);
 bool trxCheckFrequencyInAmateurBand(uint32_t frequency);
 bool trxCheckAnalogSquelch(void);
+void trxSquelchHoldGetDiag(uint8_t *floor, uint8_t *station, uint16_t *holds, int16_t *drop);
 #endif
