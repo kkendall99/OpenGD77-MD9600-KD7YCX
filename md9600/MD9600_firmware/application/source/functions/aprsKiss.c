@@ -97,6 +97,7 @@
 #include "functions/aprs.h"
 #include "functions/aprsDecode.h"
 #include "functions/bandScan.h"
+#include "functions/channelWatch.h"
 #include "functions/settings.h"
 #include "functions/ticks.h"
 #include "functions/trx.h"
@@ -237,6 +238,9 @@ static uint32_t          kissInfoTx;                 // the frequency it transmi
 static uint16_t          kissInfoRxTone;             // its tones, as the codeplug holds them
 static uint16_t          kissInfoTxTone;
 static bool              kissInfoToneScan;           // the VFO's scan for a tone is running
+static int16_t           kissInfoWatch;              // Channel Watch's channel, less than 0 when it is off; 0: none
+static uint8_t           kissInfoWatchScan;          // and its tone scans wanted
+static const char       *kissInfoWatchWhy;           // why the last would not start, NULL: it did
 static uint8_t           kissScanSeen;               // the scan as the last look for a new INFO found it
 static const char       *kissAnswer;                 // "ok" or a refusal, waiting to go to the companion,
 static const char       *kissAnswerTo;               // and the request it answers: SELECT, SCAN, MODE, POWER, SQUELCH, SLOT, TUNE, SKIP, NEWZONE, NEWCH, EDITCH, TGLISTSET, TGNAME, AUDIO or PTT
@@ -696,6 +700,15 @@ void aprsKissOfferDecoded(const uint8_t *frame, int len, uint32_t endedAt)
 	kissHeldDbm = (int16_t) kissMeterPeak((endedAt - onAir), endedAt);
 }
 
+// Channel Watch as INFO says it: the channel kept, made negative when the
+// watch is off; 0 when no channel is kept.
+static int16_t kissWatchNow(void)
+{
+	int channel = channelWatchChannel();
+
+	return (int16_t) (channelWatchWanted() ? channel : -channel);
+}
+
 // The channel and sender as INFO reports them, read when INFO is due.
 static void kissInfoSnapshot(void)
 {
@@ -712,6 +725,9 @@ static void kissInfoSnapshot(void)
 	kissInfoSlot = (uint8_t) kissRadioSlot();
 	kissInfoColour = (int8_t) kissRadioColourCode();
 	kissInfoShown = (int16_t) kissRadioChannelShown();
+	kissInfoWatch = kissWatchNow();
+	kissInfoWatchScan = channelWatchScanWanted();
+	kissInfoWatchWhy = channelWatchScanWhy();
 	kissRadioWhere(&kissInfoZone, &kissInfoChannel, kissInfoName);
 	kissInfoPending = true;
 }
@@ -1324,6 +1340,31 @@ static void kissHandleCompanionMessage(uint32_t now)
 			kissAnswer = ((why != NULL) ? why : "ok");
 		}
 	}
+	else if (kissIsWord(text, "WATCH"))
+	{
+		const char *what = &text[5];
+		int channel;
+		int scan = -1;
+
+		while (*what == ' ')
+		{
+			what++;
+		}
+
+		// Channel Watch: WATCH on ch=12, WATCH off ch=12. Kept in the radio's
+		// settings; INFO follows, and says it. scan= the tone scans wanted:
+		// 1 the output's, 2 the input's, 3 both, 0 none; left out, as they were.
+		kissAnswerTo = "WATCH";
+		if (((kissIsWord(what, "on") == false) && (kissIsWord(what, "off") == false)) || (kissField(text, "ch", &channel) == false) ||
+				(kissField(text, "scan", &scan) && ((scan < 0) || (scan > 3))))
+		{
+			kissAnswer = "bad request";
+		}
+		else
+		{
+			kissAnswerWith(kissRadioSetWatch(channel, (what[1] == 'n'), scan));
+		}
+	}
 	else if (kissIsWord(text, "AUDIO"))
 	{
 		const char *what = &text[5];
@@ -1814,6 +1855,27 @@ static int kissInfoText(char *text, int size)
 		}
 	}
 
+	// Channel Watch: the channel kept, and whether the watch is on.
+	if ((kissInfoWatch != 0) && (n < (size - 24)))
+	{
+		n += snprintf(&text[n], (size_t)(size - n), " watch=%d watchon=%d", (int) ((kissInfoWatch > 0) ? kissInfoWatch : -kissInfoWatch), ((kissInfoWatch > 0) ? 1 : 0));
+		if ((kissInfoWatchScan != 0) && (n < (size - 12)))
+		{
+			n += snprintf(&text[n], (size_t)(size - n), " watchscan=%u", (unsigned) kissInfoWatchScan);
+		}
+
+		// Why a scan would not start, a word with _ for spaces ("menu_open").
+		if ((kissInfoWatchScan != 0) && (kissInfoWatchWhy != NULL) && (n < (size - 34)))
+		{
+			n += snprintf(&text[n], (size_t)(size - n), " watchwhy=");
+			for (const char *c = kissInfoWatchWhy; (*c != 0) && (n < (size - 2)); c++)
+			{
+				text[n++] = (char) ((*c == ' ') ? '_' : *c);
+			}
+			text[n] = 0;
+		}
+	}
+
 	if (kissRadioLocation(&lat, &lon) && (n < (size - 40)))
 	{
 		n += snprintf(&text[n], (size_t)(size - n), " lat=");
@@ -2294,7 +2356,7 @@ void aprsKissTick(void)
 					(currentChannelData->txFreq != kissInfoTx) || (currentChannelData->rxTone != kissInfoRxTone) || (currentChannelData->txTone != kissInfoTxTone) ||
 					(kissRadioToneScanning() != kissInfoToneScan) ||
 					(kissRadioWide() != kissInfoWide) || (kissRadioSquelch() != kissInfoSquelch) ||
-					(kissRadioSlot() != kissInfoSlot) || (kissRadioColourCode() != kissInfoColour) || (kissRadioChannelShown() != kissInfoShown) ||
+					(kissRadioSlot() != kissInfoSlot) || (kissRadioColourCode() != kissInfoColour) || (kissRadioChannelShown() != kissInfoShown) || (kissWatchNow() != kissInfoWatch) || (channelWatchScanWanted() != kissInfoWatchScan) || (channelWatchScanWhy() != kissInfoWatchWhy) ||
 					(zone != kissInfoZone) || (channel != kissInfoChannel) || (strcmp(name, kissInfoName) != 0))
 			{
 				kissInfoSnapshot();

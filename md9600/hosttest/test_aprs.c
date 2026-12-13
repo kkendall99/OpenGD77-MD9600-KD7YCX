@@ -387,7 +387,20 @@ static int      simScanStarts = 0;    // scans started and stopped for the PC
 static int      simScanStops = 0;
 
 int kissRadioScanState(void) { return simScan; }
-bool kissRadioToneScanning(void) { return false; } // the VFO's tone scan is not simulated
+static bool     simToneScan = false;      // Channel Watch's tone scan runs (section 20); otherwise the tone scan is not simulated
+static bool     simToneInput = false;     // on the repeater's input
+static uint16_t simToneAt = 0xFFFF;       // the tone it tries: here 1, 2, 3, ... for the tones of the list
+static uint16_t simToneFrom = 0;          // the tone it was last started from
+static uint16_t simToneOfStation = 0;     // the tone the repeater sends on the watched channel's output
+static uint16_t simToneOfInput = 0;       // the tone the stations send it on its input
+static uint32_t simToneDwell = 0;         // the milliseconds of signal the tone being tried has had
+static uint8_t  simToneFound = 0;         // tones found and written
+static uint16_t simToneRx = 0xFFFF;       // the watched channel's tones as written
+static uint16_t simToneTx = 0xFFFF;
+static bool     simInputAir = false;      // a station near enough is heard on the input
+static int      simToneStarts = 0;
+static const char *simToneRefuse = NULL;  // the tone scan refuses to start, with this
+bool kissRadioToneScanning(void) { return simToneScan; }
 
 static void simScanSet(int state)
 {
@@ -463,12 +476,13 @@ const char *kissRadioScan(int ask) // the refusals of aprsKissRadio.c, in its or
 	switch (ask)
 	{
 		case KISS_SCAN_ASK_START:
+		case KISS_SCAN_ASK_RESUME:
 			if (trxTransmissionEnabled || (aprsTxProgress != APRS_TX_IDLE)) { return "transmitting"; }
 			if (simScan != KISS_SCAN_OFF) { return NULL; }
 			if (simMenuOpen) { return "menu open"; }
 			if (simInVfo) { return "VFO mode"; }
 			if (simZoneChannelCount(simZone) < 2) { return "too few channels"; }
-			simScanNuisances = 0;
+			if (ask == KISS_SCAN_ASK_START) { simScanNuisances = 0; }
 			simScanIsVfo = false;
 			simScanStepAt = simMillis;
 			simScanSet(KISS_SCAN_MOVING);
@@ -516,6 +530,7 @@ const char *kissRadioSelect(int zone, int channel)
 	if ((c == NULL) || ((zone < SIM_ZONES) && (inZone == false))) { return "no such channel"; }
 
 	simScanSet(KISS_SCAN_OFF); // any key on the radio would stop a scan; so does this
+	simToneScan = false;
 	simZone = zone;
 	simInVfo = false;
 	simTuneTo(c);
@@ -534,6 +549,8 @@ static bool     simWatchOwnBusy = false;  // something is coming in on the chann
 static bool     simWatchIdleStuck = false; // the idle receiver shows a signal that is not there
 static bool     simWatchGone = false;     // the watched channel has been deleted
 static int      simWatchLooks = 0;        // looks made with the radio's own receiver
+static int      simWatchBusyLooks = 0;    // of them, those made while the speaker was open: each takes the audio for its moment
+#define SIM_WATCH_INPUT 14778000U         // the input of the repeater watched in section 20 (channel 3)
 static int      simWatchIdleSets = 0;     // times the idle receiver was set to the frequency
 static uint32_t simWatchIdleFreq = 0;
 static uint32_t simWatchIdleSettled = 0;
@@ -550,9 +567,12 @@ bool kissRadioWatchTarget(int channel, channelWatchTarget_t *target)
 
 	if ((c == NULL) || simWatchGone) { return false; }
 	target->rxFreq = c->rx;
+	target->txFreq = c->tx;
 	target->digital = (c->fm == false);
 	target->wide = c->wide;
 	target->squelch = 60;
+	target->hasInput = (c->tx != c->rx);
+	target->inputSquelch = 60;
 	return true;
 }
 
@@ -584,21 +604,33 @@ const char *kissRadioGoBack(int zone, int channel, bool scan)
 	}
 
 	refusal = kissRadioSelect(zone, channel);
-	if ((refusal == NULL) && scan) { refusal = kissRadioScan(KISS_SCAN_ASK_START); }
+	if ((refusal == NULL) && scan) { refusal = kissRadioScan(KISS_SCAN_ASK_RESUME); }
 	return refusal;
 }
 
 bool     trxWatchReceiversOff(void) { return (trxTransmissionEnabled || trxIsTransmitting); }
 uint32_t trxWatchOwnFrequency(void) { return simChannel.rxFreq; }
-bool     trxWatchCarrier(void)      { return ((simChannel.rxFreq == simWatchAir) || simWatchOwnBusy); }
-bool     trxWatchHearing(void)      { return ((trxWatchReceiversOff() == false) && (((simChannel.rxFreq == simWatchAir) && simWatchAirTone) || simWatchOwnBusy)); }
+// A carrier where the receiver is: on the repeater's input while the tone scan listens there.
+static bool simWatchHere(void)
+{
+	if (simToneScan && simToneInput) { return (simInputAir || ((simChannel.txFreq == simWatchAir) && (simChannel.txFreq != simChannel.rxFreq))); }
+	return ((simChannel.rxFreq == simWatchAir) || simWatchOwnBusy);
+}
+bool     trxWatchCarrier(void)      { return simWatchHere(); }
+bool     trxWatchSignal(void)       { return simWatchHere(); }
+// The speaker is shut while a tone scan runs.
+bool     trxWatchHearing(void)      { return ((trxWatchReceiversOff() == false) && (simToneScan == false) && (((simChannel.rxFreq == simWatchAir) && simWatchAirTone) || simWatchOwnBusy)); }
 bool     trxWatchOwnQuiet(bool ownSignal) { return ((ownSignal || trxWatchHearing()) == false); }
+bool     trxWatchOwnFree(void)      { return (simToneScan == false); }
+// A carrier on a frequency: the one on the air, or the station near enough on the repeater's input.
+static bool simWatchOn(uint32_t freq) { return ((freq == simWatchAir) || (simInputAir && (freq == SIM_WATCH_INPUT))); }
 
 bool trxWatchLook(const channelWatchTarget_t *target, uint8_t *noise)
 {
-	bool there = (target->rxFreq == simWatchAir);
+	bool there = simWatchOn(target->rxFreq);
 
 	simWatchLooks++;
+	if (trxWatchHearing()) { simWatchBusyLooks++; }
 	simMillis += (there ? 32U : (target->digital ? 80U : 40U)); // the main loop stands still meanwhile
 	*noise = (there ? 20 : 100);
 	return there;
@@ -617,7 +649,7 @@ bool trxWatchIdleReady(const channelWatchTarget_t *target)
 
 uint8_t trxWatchIdleNoise(const channelWatchTarget_t *target)
 {
-	return (((target->rxFreq == simWatchAir) || simWatchIdleStuck) ? 20 : 100);
+	return ((simWatchOn(target->rxFreq) || simWatchIdleStuck) ? 20 : 100);
 }
 
 // The main loop with nothing in it but Channel Watch, for so many milliseconds.
@@ -630,7 +662,30 @@ static void watchRun(uint32_t ms, bool touched)
 		simMillis++;
 		simPolls = 0;
 		simScanTick();
-		channelWatchTick(((trxWatchReceiversOff() == false) && ((simChannel.rxFreq == simWatchAir) || simWatchOwnBusy)), touched);
+		if (simToneScan && trxWatchSignal())
+		{
+			// As uiVFOModeToneScanStep(): a tone is tried only while a signal is there, where the scan listens, 150 ms each.
+			if (simToneAt == (simToneInput ? simToneOfInput : simToneOfStation))
+			{
+				simToneScan = false; // heard: written to the channel
+				simToneFound++;
+				if (simToneInput)
+				{
+					simToneTx = simToneAt;
+				}
+				else
+				{
+					simToneRx = simToneAt;
+					simWatchAirTone = true; // whose speaker now opens for the station
+				}
+			}
+			else if (++simToneDwell >= 150)
+			{
+				simToneDwell = 0;
+				simToneAt = (uint16_t) ((simToneAt % 154) + 1); // round the list again
+			}
+		}
+		channelWatchTick(((trxWatchReceiversOff() == false) && simWatchHere()), touched);
 		touched = false;
 	}
 }
@@ -853,6 +908,38 @@ const char *kissRadioSetSkip(int channel, bool skip)
 	return NULL;
 }
 
+// Channel Watch set by the PC, as aprsKissRadio.c sets it on the radio.
+const char *kissRadioSetWatch(int channel, bool on, int scan)
+{
+	channelWatchTarget_t target;
+
+	if ((channel < 1) || (channel > 1024) || (simCodeplugFind(channel) == NULL)) { return "no such channel"; }
+	if ((on || (scan > 0)) && (kissRadioWatchTarget(channel, &target) == false)) { return "out of band"; }
+	if ((scan > 0) && target.digital) { return "not FM"; }
+	if ((scan & CHANNEL_WATCH_SCAN_IN) && (scan > 0) && (target.txFreq == target.rxFreq)) { return "no input"; }
+	channelWatchSet(channel, on);
+	if (scan >= 0) { channelWatchScanSet((uint8_t) scan); }
+	return NULL;
+}
+
+// The tone scan on the channel the radio is on, as Channel Watch starts it:
+// from the first tone, or carried on from fromTone; on the input when inputHz.
+const char *kissRadioWatchToneScan(uint32_t inputHz, uint16_t fromTone)
+{
+	if (simToneRefuse != NULL) { return simToneRefuse; }
+	simToneInput = (inputHz != 0);
+	simToneFrom = fromTone;
+	simToneAt = ((fromTone == 0xFFFF) ? 1 : fromTone);
+	simToneDwell = 0;
+	simToneScan = true;
+	simToneStarts++;
+	return NULL;
+}
+
+uint16_t kissRadioToneScanAt(void)     { return (simToneScan ? simToneAt : 0xFFFF); }
+uint8_t  kissRadioToneScanFound(void)  { return simToneFound; }
+void     kissRadioWatchToneScanEnd(void) { simToneScan = false; }
+
 // The radio's tones, as kissRadioHasTone() in aprsKissRadio.c finds them in
 // trx.c's tables: here only the few the tests use, and DCS 023.
 static bool simHasTone(int tone)
@@ -1070,7 +1157,7 @@ bool trxCheckAnalogSquelch(void)
 	if ((simBusyChecks > 0) && (--simBusyChecks == 0)) { simChannelBusy = false; }
 	return simChannelBusy;
 }
-void trxSquelchHoldGetDiag(uint8_t *floor, uint8_t *station, uint16_t *holds, int16_t *drop) { *floor = 60; *station = 140; *holds = 3; *drop = 4; }
+void trxSquelchHoldGetDiag(uint8_t *floor, uint8_t *station, uint16_t *holds, uint16_t *dropouts, char *why, int16_t *drop) { *floor = 60; *station = 140; *holds = 3; *dropouts = 1; *why = 'd'; *drop = 44; }
 void vTaskDelay(uint32_t ticks) { simMillis += ticks; }
 
 // Keying up, as trxSetTX() and HRC6000SetFMTx() do it: the codec register is
@@ -4316,7 +4403,7 @@ int main(void)
 		// --- INFO says where the radio is, and its name goes last
 		pcSay("HELLO v=2");
 		txt = pcAwaitInfo(100);
-		CHECK(strstr(txt, " v=12 ") != NULL, "INFO is not version 12: '%s'", txt);
+		CHECK(strstr(txt, " v=13 ") != NULL, "INFO is not version 13: '%s'", txt);
 		CHECK(strstr(txt, " zone=0 ch=1 num=1 sq=10 au=0 name=APRS") != NULL, "INFO does not end zone=0 ch=1 num=1 sq=10 au=0 name=APRS: '%s'", txt);
 		CHECK(strstr(txt, " lat=") == NULL, "INFO has a location the radio does not have: '%s'", txt);
 		printf("  HELLO > %s\n", txt);
@@ -4455,6 +4542,33 @@ int main(void)
 		CHECK((pcCollect("SKIP", 1000) == 1) && (strcmp(pcLines[0], "SKIP no menu open") == 0) && !simSkip[3], "SKIP with a channel's details open: '%s'", pcLines[0]);
 		simMenuOpen = false;
 
+		// --- WATCH: Channel Watch's channel and whether it is on, which INFO then says; off keeps the channel
+		pcSay("WATCH on ch=3");
+		CHECK((pcCollect("WATCH", 1000) == 1) && (strcmp(pcLines[0], "WATCH ok") == 0) && channelWatchWanted() && (channelWatchChannel() == 3), "WATCH on ch=3: '%s'", pcLines[0]);
+		txt = pcAwaitInfo(100);
+		CHECK(strstr(txt, " watch=3 watchon=1 ") != NULL, "INFO after WATCH on ch=3: '%s'", txt);
+		pcSay("WATCH off ch=3");
+		CHECK((pcCollect("WATCH", 1000) == 1) && (strcmp(pcLines[0], "WATCH ok") == 0) && (channelWatchWanted() == false) && (channelWatchChannel() == 3), "WATCH off ch=3: '%s'", pcLines[0]);
+		txt = pcAwaitInfo(100);
+		CHECK(strstr(txt, " watch=3 watchon=0 ") != NULL, "INFO after WATCH off ch=3: '%s'", txt);
+		pcSay("WATCH on ch=3 scan=3");
+		CHECK((pcCollect("WATCH", 1000) == 1) && (strcmp(pcLines[0], "WATCH ok") == 0) && (channelWatchScanWanted() == 3), "WATCH on ch=3 scan=3: '%s'", pcLines[0]);
+		txt = pcAwaitInfo(100);
+		CHECK(strstr(txt, " watch=3 watchon=1 watchscan=3") != NULL, "INFO after WATCH scan=3: '%s'", txt);
+		pcSay("WATCH on ch=3 scan=4");
+		CHECK((pcCollect("WATCH", 1000) == 1) && (strcmp(pcLines[0], "WATCH no bad request") == 0), "WATCH scan=4: '%s'", pcLines[0]);
+		pcSay("WATCH on ch=3 scan=0");
+		CHECK((pcCollect("WATCH", 1000) == 1) && (channelWatchScanWanted() == 0), "WATCH scan=0: '%s'", pcLines[0]);
+		txt = pcAwaitInfo(100);
+		CHECK(strstr(txt, "watchscan") == NULL, "INFO after WATCH scan=0: '%s'", txt);
+		pcSay("WATCH on ch=5");
+		CHECK((pcCollect("WATCH", 1000) == 1) && (strcmp(pcLines[0], "WATCH no no such channel") == 0) && (channelWatchChannel() == 3), "WATCH of a channel there is not: '%s'", pcLines[0]);
+		pcSay("WATCH ch=3");
+		CHECK((pcCollect("WATCH", 1000) == 1) && (strcmp(pcLines[0], "WATCH no bad request") == 0), "WATCH without on or off: '%s'", pcLines[0]);
+		channelWatchSet(0, false);
+		txt = pcAwaitInfo(1500);
+		CHECK(strstr(txt, " watch=") == NULL, "INFO still says a watched channel: '%s'", txt);
+
 		// A frame from the PC waiting for the channel would go out on the new one.
 		pcSay("SELECT zone=0 ch=1");
 		pcCollect("SELECT", 1000);
@@ -4538,7 +4652,7 @@ int main(void)
 		pcStatWanted = true;
 		txt = pcAwaitText(100);
 		pcStatWanted = false;
-		CHECK(strncmp(txt, "INFO v=12 ", 10) == 0, "the first thing after HELLO was '%s', expected INFO v=12", txt);
+		CHECK(strncmp(txt, "INFO v=13 ", 10) == 0, "the first thing after HELLO was '%s', expected INFO v=13", txt);
 		txt = pcAwaitStat(250);
 		CHECK(strcmp(txt, "STAT rx=0 tx=0 s=-121 pw=25000 scan=0") == 0, "the first STAT: '%s'", txt);
 		printf("  HELLO > INFO > %s, %ums after HELLO\n", txt, (unsigned)(simMillis - at));
@@ -5096,7 +5210,7 @@ int main(void)
 		// --- INFO says the link's version and the squelch of an FM channel
 		pcSay("HELLO v=1");
 		txt = pcAwaitInfo(100);
-		CHECK(strncmp(txt, "INFO v=12 ", 10) == 0, "the link's version in INFO: '%s'", txt);
+		CHECK(strncmp(txt, "INFO v=13 ", 10) == 0, "the link's version in INFO: '%s'", txt);
 		CHECK(strstr(txt, " zone=0 ch=1 num=1 sq=10 au=0 name=APRS") != NULL, "the squelch in INFO, before the sound and the name: '%s'", txt);
 		pcWatch(300);
 
@@ -5951,7 +6065,7 @@ int main(void)
 		pcForget();
 		pcSay("HELLO v=1");
 		txt = pcAwaitInfo(100);
-		CHECK(strstr(txt, " v=12 ") != NULL, "INFO does not say link version 12: '%s'", txt);
+		CHECK(strstr(txt, " v=13 ") != NULL, "INFO does not say link version 13: '%s'", txt);
 		simMode = RADIO_MODE_ANALOG;
 		simChannelBusy = false;
 
@@ -6300,6 +6414,7 @@ int main(void)
 		int failuresBefore = failures;
 		int selects;
 		int looks;
+		int starts;
 		char line[CHANNEL_WATCH_DIAG_SIZE];
 		const uint32_t f52 = 14652000; // channel 2, Simplex 52
 
@@ -6461,6 +6576,209 @@ int main(void)
 		simWatchAir = 0;
 		simWatchIdleStuck = false;
 		watchRun(10500, false);
+
+		// --- The tone scans: nothing until a station comes up; then tones tried on each visit, carried on from the last, until heard
+		{
+			uint16_t reached;
+			const uint32_t f78 = 14718000; // channel 3, W7MOT Rptr: output 147.18, input 147.78
+
+			watchKnob(4); // 70cm DMR: the watched channel on the other band
+			channelWatchSet(3, true);
+			simWatchAirTone = false; // the repeater's tone is not the channel's: the speaker stays shut
+			simToneOfStation = 30;   // far down the list: 4.5 s of signal to reach it
+			simToneOfInput = 12;
+			simInputAir = false;
+			CHECK((kissRadioSetWatch(3, true, 3) == NULL) && (channelWatchScanWanted() == 3), "both scans were not set");
+			CHECK(((uint16_t) nonVolatileSettings.UNUSED_2 & 0x1800U) == 0x1000U, "the scans are not kept in the settings: %04X", (unsigned) (uint16_t) nonVolatileSettings.UNUSED_2);
+			watchRun(3000, false);
+			CHECK((simChannelNumber == 4) && (simToneScan == false), "a tone scan began with nobody on the air: on %d", simChannelNumber);
+			simWatchAir = f78; // an over of 1.5 s, heard through the repeater only
+			watchRun(1500, false);
+			CHECK((simChannelNumber == 3) && simToneScan && !simToneInput && (simToneFrom == 0xFFFF) && channelWatchIsVisiting(), "a station did not bring the radio over to scan the output: on %d, scanning %d", simChannelNumber, simToneScan);
+			simWatchAir = 0;
+			watchRun(9000, false);
+			CHECK((simChannelNumber == 3) && simToneScan, "the radio left during the 10 s after an over it could not hear");
+			watchRun(1500, false);
+			reached = simToneAt;
+			CHECK((simChannelNumber == 4) && (simToneScan == false) && (channelWatchScanWanted() == 3) && (reached > 5), "after 10 s of quiet: on %d, wanted %d, tone %u", simChannelNumber, channelWatchScanWanted(), (unsigned) reached);
+			CHECK(kissRadioSetWatch(3, true, 3) == NULL, "the window saved again was refused"); // as Save to radio again: no new start
+			simWatchAir = f78;
+			watchRun(1500, false);
+			CHECK((simChannelNumber == 3) && simToneScan && (simToneFrom == reached), "the next visit did not carry on from tone %u: from %u", (unsigned) reached, (unsigned) simToneFrom);
+			watchRun(3000, false);
+			CHECK((simToneRx == 30) && (channelWatchScanWanted() == CHANNEL_WATCH_SCAN_IN), "the output's tone was not found, or the input's is not still wanted: rx %u, wanted %d", (unsigned) simToneRx, channelWatchScanWanted());
+			// The station is too far away to be heard on the input: nothing happens at all. The radio plays the repeater, the scan still wanted.
+			selects = simSelects;
+			starts = simToneStarts;
+			looks = simWatchBusyLooks;
+			watchRun(66000, false);
+			CHECK((simChannelNumber == 3) && (simToneScan == false) && (simToneStarts == starts) && (simSelects == selects) && trxWatchHearing() && (channelWatchScanWanted() == CHANNEL_WATCH_SCAN_IN) && (simToneTx == 0xFFFF),
+					"with nobody heard on the input something happened: on %d after %d moves, scanning %d after %d starts, hearing %d, wanted %d, tx %u", simChannelNumber, (simSelects - selects), simToneScan, (simToneStarts - starts), trxWatchHearing(), channelWatchScanWanted(), (unsigned) simToneTx);
+			CHECK(((simWatchBusyLooks - looks) >= 28) && ((simWatchBusyLooks - looks) <= 34), "while the repeater was heard its input was looked at %d times in 66 s, not every 2 s", (simWatchBusyLooks - looks));
+			simInputAir = true; // a station near enough keys up, the repeater still heard: its scan has a signal to work with
+			for (int i = 0; (i < 2100) && (simToneScan == false); i++) { watchRun(1, false); }
+			CHECK(simToneScan && simToneInput && (simToneFrom == 0xFFFF) && (simChannelNumber == 3), "a station on the input did not start the input's scan within 2 s: scanning %d on the input %d", simToneScan, simToneInput);
+			watchRun(600, false);
+			reached = simToneAt;
+			simInputAir = false; // it stops before its tone has come round: the scan is put aside, where it had got to, and the repeater is heard again
+			watchRun(1400, false);
+			CHECK(simToneScan && (simToneAt == reached), "a tone was tried, or the scan put aside at once, with the input just gone quiet: scanning %d at %u, was %u", simToneScan, (unsigned) simToneAt, (unsigned) reached);
+			watchRun(300, false);
+			CHECK((simToneScan == false) && trxWatchHearing() && (simChannelNumber == 3) && (channelWatchScanWanted() == CHANNEL_WATCH_SCAN_IN) && (reached > 2) && (reached < 12),
+					"the input gone quiet: scanning %d, hearing %d, on %d, wanted %d, reached %u", simToneScan, trxWatchHearing(), simChannelNumber, channelWatchScanWanted(), (unsigned) reached);
+			starts = simToneStarts;
+			watchRun(20000, false);
+			CHECK((simToneStarts == starts) && (simToneTx == 0xFFFF), "the input's scan ran again with nobody on the input");
+			simInputAir = true; // and the next station on the input carries on from there
+			for (int i = 0; (i < 2100) && (simToneScan == false); i++) { watchRun(1, false); }
+			CHECK(simToneScan && simToneInput && (simToneFrom == reached), "the next station on the input did not carry on from tone %u: scanning %d from %u", (unsigned) reached, simToneScan, (unsigned) simToneFrom);
+			watchRun(3000, false);
+			CHECK((simToneTx == 12) && (channelWatchScanWanted() == 0) && (simToneScan == false), "the input's tone was not found: tx %u, wanted %d", (unsigned) simToneTx, channelWatchScanWanted());
+			CHECK(((uint16_t) nonVolatileSettings.UNUSED_2 & 0x1800U) == 0x0800U, "the scans done are still kept in the settings: %04X", (unsigned) (uint16_t) nonVolatileSettings.UNUSED_2);
+			simInputAir = false;
+			simWatchAir = 0;
+			watchRun(10500, false);
+			CHECK(simChannelNumber == 4, "the radio did not go back after the tones were found");
+
+			// Both wanted, and the station is near enough: the input goes first, then the output
+			simWatchAirTone = false;
+			simToneOfStation = 6;
+			simToneOfInput = 4;
+			simToneRx = simToneTx = 0xFFFF;
+			kissRadioSetWatch(3, true, 3);
+			simInputAir = true;
+			simWatchAir = f78;
+			for (int i = 0; (i < 900) && (simToneScan == false); i++) { watchRun(1, false); }
+			CHECK((simChannelNumber == 3) && simToneScan && simToneInput, "both wanted, a station on both: the input's scan did not go first: on %d, scanning %d on the input %d", simChannelNumber, simToneScan, simToneInput);
+			watchRun(3000, false);
+			CHECK((simToneTx == 4) && (simToneRx == 6) && (channelWatchScanWanted() == 0), "both wanted, a station on both: tx %u, rx %u, wanted %d", (unsigned) simToneTx, (unsigned) simToneRx, channelWatchScanWanted());
+			simInputAir = false;
+			simWatchAir = 0;
+			watchRun(10500, false);
+			CHECK(simChannelNumber == 4, "the radio did not go back after both tones were found");
+
+			// On the channel already: the scan starts with a signal there, and is put aside after a quiet while
+			watchKnob(3);
+			simWatchAirTone = false;
+			simToneOfStation = 40;
+			kissRadioSetWatch(3, true, CHANNEL_WATCH_SCAN_OUT);
+			watchRun(2000, false);
+			CHECK(simToneScan == false, "on the channel already, the scan began with nobody on the air");
+			simWatchAir = f78;
+			watchRun(1000, false);
+			CHECK(simToneScan && !simToneInput && (simChannelNumber == 3), "on the channel already, a station did not start the scan");
+			simWatchAir = 0;
+			watchRun(10500, false);
+			CHECK((simToneScan == false) && (channelWatchScanWanted() == CHANNEL_WATCH_SCAN_OUT), "on the channel already, the scan was not put aside after a quiet while");
+			reached = simToneAt;
+
+			// A scan that will not start is tried again, still wanted, and why is told
+			simToneRefuse = "menu open";
+			simWatchAir = f78;
+			watchRun(2500, false);
+			CHECK((simToneScan == false) && (channelWatchScanWanted() == CHANNEL_WATCH_SCAN_OUT) && (channelWatchScanWhy() != NULL) && (strcmp(channelWatchScanWhy(), "menu open") == 0), "a refused start gave the scan up, or did not say why");
+			simToneRefuse = NULL;
+			watchRun(1200, false);
+			CHECK(simToneScan && (channelWatchScanWhy() == NULL), "the scan was not tried again once it could start");
+
+			// A key at the radio puts it aside, still wanted; unticked, it ends
+			simToneScan = false; // as the screen does on a key
+			watchRun(1, true);
+			watchRun(3000, false);
+			CHECK((simToneScan == false) && (channelWatchScanWanted() == CHANNEL_WATCH_SCAN_OUT), "after a key the scan started again at once, or was given up");
+			kissRadioSetWatch(3, true, 0);
+			CHECK((channelWatchScanWanted() == 0) && (simToneScan == false), "unticked, the scan is still wanted");
+			simWatchAir = 0;
+			watchRun(11000, false);
+			CHECK(strcmp(kissRadioSetWatch(4, true, 1), "not FM") == 0, "a tone scan was set on a DMR channel");
+			CHECK(strcmp(kissRadioSetWatch(2, true, 2), "no input") == 0, "an input scan was set on a simplex channel");
+			kissRadioSetWatch(3, true, 3);
+			channelWatchSet(2, true);
+			CHECK(channelWatchScanWanted() == 0, "another channel watched kept the scans");
+			simWatchAirTone = true;
+			watchKnob(4);
+		}
+
+		// --- A repeater's input is watched as its output is: a station heard there brings the radio over
+		{
+			const uint32_t f78in = 14778000; // channel 3, W7MOT Rptr: the stations send on 147.78
+
+			watchKnob(4); // 70cm: both frequencies for the idle receiver, a while on each
+			channelWatchSet(3, true);
+			watchRun(3000, false);
+			CHECK((simChannelNumber == 4) && (simWatchIdleFreq != 0), "a quiet repeater channel moved the radio: on %d", simChannelNumber);
+			selects = simSelects;
+			simWatchAir = f78in;
+			watchRun(600, false);
+			CHECK((simChannelNumber == 3) && channelWatchIsVisiting(), "other band: a station on the input did not bring the radio over: on %d", simChannelNumber);
+			watchRun(15000, false);
+			CHECK((simChannelNumber == 3) && ((simSelects - selects) == 1), "other band: the radio left while the input was busy: on %d after %d moves", simChannelNumber, (simSelects - selects));
+			simWatchAir = 0;
+			watchRun(9500, false);
+			CHECK(simChannelNumber == 3, "the radio left before the input had been quiet for 10 s");
+			watchRun(1200, false);
+			CHECK(simChannelNumber == 4, "the radio did not go back 10 s after the input went quiet: on %d", simChannelNumber);
+
+			watchKnob(2); // 2m simplex: both by looks, every other one to each
+			simWatchAir = f78in;
+			watchRun(900, false);
+			CHECK((simChannelNumber == 3) && channelWatchIsVisiting(), "same band: a station on the input did not bring the radio over: on %d", simChannelNumber);
+			simWatchAir = 0;
+			watchRun(11000, false);
+			CHECK(simChannelNumber == 2, "same band: the radio did not go back after the input went quiet: on %d", simChannelNumber);
+			simWatchAir = 14718000; // and the output is still seen, with the looks shared
+			watchRun(900, false);
+			CHECK(simChannelNumber == 3, "same band: with an input to watch as well, the output was not seen");
+			simWatchAir = 0;
+			watchRun(11000, false);
+
+			// The station gone by the time the radio is there, and nothing on the output: back within a second, no 10 s stay
+			selects = simSelects;
+			simWatchAir = f78in;
+			for (int i = 0; (i < 1500) && (simChannelNumber != 3); i++) { watchRun(1, false); }
+			CHECK(simChannelNumber == 3, "the radio did not go to look at the input's signal");
+			simWatchAir = 0;
+			watchRun(1000, false);
+			CHECK((simChannelNumber == 2) && ((simSelects - selects) == 2), "a visit for an input that had gone quiet lasted: on %d after %d moves", simChannelNumber, (simSelects - selects));
+			watchRun(11000, false);
+
+			// A carrier on the output without the channel's tone still sends the radio back, with the input busy or not
+			simWatchAirTone = false;
+			simWatchAir = 14718000;
+			watchRun(600, false);
+			watchRun(800, false);
+			CHECK(simChannelNumber == 2, "wrong tone on the output: the radio stayed on the repeater's channel");
+			simWatchAir = 0;
+			simWatchAirTone = true;
+			watchRun(11000, false);
+
+			// The input's scan wanted: the station on the input starts it, heard through the repeater or not
+			simToneOfInput = 9;
+			simToneTx = 0xFFFF;
+			kissRadioSetWatch(3, true, CHANNEL_WATCH_SCAN_IN);
+			simWatchAir = f78in;
+			watchRun(900, false);
+			CHECK((simChannelNumber == 3) && simToneScan && simToneInput, "a station on the input did not start the input's scan: on %d, scanning %d", simChannelNumber, simToneScan);
+			watchRun(2500, false);
+			CHECK((simToneTx == 9) && (channelWatchScanWanted() == 0), "the input's tone was not found from a station on the input: tx %u, wanted %d", (unsigned) simToneTx, channelWatchScanWanted());
+			simWatchAir = 0;
+			watchRun(11000, false);
+			CHECK(simChannelNumber == 2, "the radio did not go back after the input's tone was found: on %d", simChannelNumber);
+
+			// On the channel already: the same
+			watchKnob(3);
+			simToneOfInput = 11;
+			kissRadioSetWatch(3, true, CHANNEL_WATCH_SCAN_IN);
+			watchRun(2000, false);
+			CHECK(simToneScan == false, "on the channel already, the input's scan began with nobody on the air");
+			simWatchAir = f78in;
+			watchRun(3500, false);
+			CHECK((simToneTx == 11) && (channelWatchScanWanted() == 0) && (simChannelNumber == 3), "on the channel already, a station on the input did not get its tone found: tx %u", (unsigned) simToneTx);
+			simWatchAir = 0;
+			watchRun(11000, false);
+			channelWatchSet(2, true);
+			watchKnob(4);
+		}
 
 		// --- The channel deleted from the codeplug: no watch, and nothing moves; turned off: the channel is kept
 		simWatchGone = true;

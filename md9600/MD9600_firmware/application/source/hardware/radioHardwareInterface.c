@@ -1180,6 +1180,19 @@ void radioAudioAmp(bool on)
 	}
 }
 
+// (KD7YCX) The FM audio shut off from the volume control, and let through
+// again, while the speaker is open for it: Channel Watch's look at a
+// repeater's input takes the receiver off the channel for a moment
+// (trxWatchLook()), and what it would hear there is noise. Nothing else is
+// touched, and nothing is let through that was not open before.
+void radioFMAudioHush(bool hush)
+{
+	if (ampIsOn && audioPathFromFM)
+	{
+		HAL_GPIO_WritePin(FM_MUTE_GPIO_Port, FM_MUTE_Pin, (hush ? GPIO_PIN_RESET : GPIO_PIN_SET));
+	}
+}
+
 void radioSetAudioPath(bool fromFM)
 {
 	audioPathFromFM = fromFM;

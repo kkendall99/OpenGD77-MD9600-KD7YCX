@@ -2,6 +2,27 @@
 
 Each version says what it is built on, so that a version number alone identifies the whole lineage.
 
+## v1.8 (December 2026)
+
+Built on OpenGD77 release 20240908, with features from TA8BMO Special Edition v1.2.
+
+Flashed on one MD-9600, hardware revision V5, and tested there with the OpenGD77 Companion before release (13 December 2026). Images for V1, V2 and V4 are built from the same source and not yet flashed by anyone. The Companion's Channel Watch window needs [OpenGD77 Companion](https://github.com/kkendall99/OpenGD77-Companion) 1.16 or later (USB link version 13).
+
+**Fixed**
+
+- Strong FM stations with very loud audio could still drop out for a moment on the speaker after v1.7's fix. The squelch now holds through such a peak for up to 3 seconds on end while the signal strength is within about 10 dB of the station's (it was 400 ms), holds for up to 400 ms when the strength reads further down than that but still well over the band's own, and is ready to hold 50 ms after the squelch opens (it was 100 ms). A station that stops transmitting closes the squelch as before, now and then one reading (25 ms) later.
+- A zone scan that Channel Watch took the radio out of starts again with the channels you had taken out of it with Right still out. Before, they were back in the scan after every visit to the watched channel.
+
+**Added**
+
+- Channel Watch watches a repeater's input as well as its output. A station heard on either sends the radio to the watched channel, and the radio stays while either is busy and 10 seconds more. On the channel the radio listens to the output, as always. A simplex channel is watched as before.
+- Channel Watch for the OpenGD77 Companion (link version 13): the Companion can choose the watched channel and turn the watch on and off, and the radio tells it which channel is kept and whether the watch is on, also after a change made in the radio's quick menu.
+- Tone scans for the watched channel, set with two ticks in the Companion's Channel Watch window: one finds the tone the repeater sends (the channel's receive tone), the other the tone its users send it, heard on the input (the channel's transmit tone). A tick stays wanted until its tone is heard; then the tone is written to the channel and the tick is dropped. The radio tries tones only while a station is on the frequency it is listening on, and carries on from the tone it had reached, never from the top. With nothing to hear it waits. A key at the radio, or STOP in the Companion, puts the scan aside until the next station. FM channels only; the input's scan needs a channel with an offset.
+
+**Changed**
+
+- The squelch line of the diagnostics page (Logs > APRS Log, hold Ent; two seconds in eight) now reads `Sq58/142 h3 x1d44`: the band's strength with the squelch closed and the station's, the peaks held through since switch-on, and the dropouts counted since then, with the reason for the last one and how far under the station's the strength then was. [docs/aprs_port.md](docs/aprs_port.md) has the letters.
+
 ## v1.7 (December 2026)
 
 Built on OpenGD77 release 20240908, with features from TA8BMO Special Edition v1.2.

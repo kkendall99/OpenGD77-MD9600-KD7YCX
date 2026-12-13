@@ -409,6 +409,8 @@ const char *kissRadioSelect(int zone, int channel)
 }
 
 static uint32_t kissToneScanInput; // SCAN tone in=: the repeater input the tone scan listens on, codeplug units; 0 for the channel's own
+static uint16_t kissToneScanFrom = CODEPLUG_CSS_TONE_NONE; // Channel Watch's: the tone to carry on from,
+static bool     kissToneScanKeepTx = false;                // and on the output, the transmit tone kept
 
 // The PC's Scan, Nuisance and Continue buttons. The scan is the channel
 // screen's own, worked as its keys work it (uiChannelMode.c): the zone the
@@ -424,6 +426,7 @@ const char *kissRadioScan(int ask)
 	switch (ask)
 	{
 		case KISS_SCAN_ASK_START:
+		case KISS_SCAN_ASK_RESUME:
 			if (trxTransmissionEnabled || (aprsTxProgress != APRS_TX_IDLE))
 			{
 				return "transmitting";
@@ -451,11 +454,12 @@ const char *kissRadioScan(int ask)
 				menuSystemPopAllAndDisplaySpecificRootMenu(UI_CHANNEL_MODE, true);
 			}
 
-			return (uiChannelModeScanStart() ? NULL : "too few channels");
+			return (uiChannelModeScanStart(ask == KISS_SCAN_ASK_RESUME) ? NULL : "too few channels");
 
 		case KISS_SCAN_ASK_STOP:
 			if (scanning)
 			{
+				channelWatchScanPause(); // one of Channel Watch's: until the next time
 				if (vfo)
 				{
 					// The VFO's own stop draws the VFO screen. With another
@@ -547,7 +551,7 @@ const char *kissRadioScan(int ask)
 				menuSystemPopAllAndDisplaySpecificRootMenu(menuSystemGetRootMenuNumber(), true);
 			}
 
-			return (uiVFOModeToneScanStart(kissToneScanInput) ? NULL : "not FM");
+			return (uiVFOModeToneScanStart(kissToneScanInput, kissToneScanFrom, kissToneScanKeepTx) ? NULL : "not FM");
 
 		case KISS_SCAN_ASK_NUISANCE:
 		case KISS_SCAN_ASK_CONTINUE:
@@ -588,6 +592,38 @@ const char *kissRadioToneScan(uint32_t inputHz)
 	why = kissRadioScan(KISS_SCAN_ASK_TONE);
 	kissToneScanInput = 0;
 	return why;
+}
+
+// Channel Watch's tone scan (channelWatch.c), on the watched channel the radio
+// has just gone to: the PC's, carried on from the tone the last visit reached.
+const char *kissRadioWatchToneScan(uint32_t inputHz, uint16_t fromTone)
+{
+	const char *why;
+
+	kissToneScanFrom = fromTone;
+	kissToneScanKeepTx = (inputHz == 0); // the output's tone is the receive tone: the transmit tone typed stays
+	why = kissRadioToneScan(inputHz);
+	kissToneScanFrom = CODEPLUG_CSS_TONE_NONE;
+	kissToneScanKeepTx = false;
+	return why;
+}
+
+uint16_t kissRadioToneScanAt(void)
+{
+	return uiVFOModeToneScanAt();
+}
+
+uint8_t kissRadioToneScanFound(void)
+{
+	return uiVFOModeToneScanFoundCount();
+}
+
+void kissRadioWatchToneScanEnd(void)
+{
+	if (kissRadioToneScanning())
+	{
+		kissRadioStopAnyScan();
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -1774,6 +1810,49 @@ void kissRadioEndScans(void)
 	kissRadioStopAnyScan();
 }
 
+const char *kissRadioSetWatch(int channel, bool on, int scan)
+{
+	channelWatchTarget_t target;
+
+	if ((channel < CODEPLUG_CHANNELS_MIN) || (channel > CODEPLUG_CHANNELS_MAX) || (codeplugAllChannelsIndexIsInUse(channel) == false))
+	{
+		return "no such channel";
+	}
+
+	if ((on || (scan > 0)) && (kissRadioWatchTarget(channel, &target) == false))
+	{
+		return "out of band";
+	}
+
+	if (scan > 0)
+	{
+		if (target.digital)
+		{
+			return "not FM";
+		}
+
+		if (scan & CHANNEL_WATCH_SCAN_IN)
+		{
+			if (target.txFreq == target.rxFreq)
+			{
+				return "no input";
+			}
+
+			if (trxGetBandFromFrequency(target.txFreq) == FREQUENCY_OUT_OF_BAND)
+			{
+				return "input out of band";
+			}
+		}
+	}
+
+	channelWatchSet(channel, on);
+	if (scan >= 0)
+	{
+		channelWatchScanSet((uint8_t) scan);
+	}
+	return NULL;
+}
+
 // The receive side of a channel, read from the codeplug as it is now.
 bool kissRadioWatchTarget(int channel, channelWatchTarget_t *target)
 {
@@ -1791,9 +1870,12 @@ bool kissRadioWatchTarget(int channel, channelWatchTarget_t *target)
 	}
 
 	target->rxFreq = data.rxFreq;
+	target->txFreq = data.txFreq;
 	target->digital = (data.chMode == RADIO_MODE_DIGITAL);
 	target->wide = (codeplugChannelGetFlag(&data, CHANNEL_FLAG_BW_25K) != 0);
 	target->squelch = trxWatchSquelch(target->digital, data.sql, data.rxFreq);
+	target->hasInput = ((data.txFreq != data.rxFreq) && (trxGetBandFromFrequency(data.txFreq) != FREQUENCY_OUT_OF_BAND));
+	target->inputSquelch = trxWatchSquelch(target->digital, data.sql, data.txFreq);
 	return true;
 }
 
@@ -1845,7 +1927,7 @@ const char *kissRadioGoToChannel(int channel)
 
 // Back to where the radio was before it went to the watched channel: the VFO
 // (zone -1), or a channel, with the zone's scan started again if one was
-// running.
+// running, the channels left out of it (the Right key) still out.
 const char *kissRadioGoBack(int zone, int channel, bool scan)
 {
 	const char *refusal;
@@ -1865,7 +1947,7 @@ const char *kissRadioGoBack(int zone, int channel, bool scan)
 	refusal = kissRadioSelect(zone, channel);
 	if ((refusal == NULL) && scan)
 	{
-		refusal = kissRadioScan(KISS_SCAN_ASK_START);
+		refusal = kissRadioScan(KISS_SCAN_ASK_RESUME);
 	}
 
 	return refusal;

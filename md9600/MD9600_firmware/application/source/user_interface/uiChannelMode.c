@@ -102,7 +102,7 @@ static void quickMenuWatchStart(void); // (KD7YCX) Channel Watch
 static void handleQuickMenuEvent(uiEvent_t *ev);
 
 static void scanning(void);
-static void scanStart(bool longPressBeep);
+static void scanStart(bool longPressBeep, bool keepLeftOut);
 static void scanSearchForNextChannel(void);
 static void scanApplyNextChannel(void);
 static void scanStop(bool loadChannel);
@@ -248,7 +248,7 @@ menuStatus_t uiChannelMode(uiEvent_t *ev, bool isFirstRun)
 		// Scan On Boot is enabled, but has to be run only once.
 		if (settingsIsOptionBitSet(BIT_SCAN_ON_BOOT_ENABLED) && (scobAlreadyTriggered == false))
 		{
-			scanStart(false);
+			scanStart(false, false);
 		}
 
 		// Disable ScOB for this session, and also prevent false triggering (like exiting the Options screen)
@@ -993,7 +993,7 @@ static void handleEvent(uiEvent_t *ev)
 			directChannelNumber = 0;
 			if (uiDataGlobal.Scan.active == false)
 			{
-				scanStart(false);
+				scanStart(false, false);
 			}
 			return;
 		}
@@ -1554,7 +1554,7 @@ static void handleEvent(uiEvent_t *ev)
 		{
 			if (uiDataGlobal.Scan.active == false)
 			{
-				scanStart(true);
+				scanStart(true, false);
 #if defined(PLATFORM_MD380) || defined(PLATFORM_MDUV380) || defined(PLATFORM_RT84_DM1701) || defined(PLATFORM_MD2017)
 				return;
 #endif
@@ -2480,7 +2480,7 @@ static void handleQuickMenuEvent(uiEvent_t *ev)
 }
 
 //Scan Mode
-static void scanStart(bool longPressBeep)
+static void scanStart(bool longPressBeep, bool keepLeftOut)
 {
 	// At least two channels are needed to run a scan process.
 	if (canCurrentZoneBeScanned(&uiDataGlobal.Scan.availableChannelsCount) == false)
@@ -2498,16 +2498,25 @@ static void scanStart(bool longPressBeep)
 	uiDataGlobal.Scan.direction = 1;
 	uiDataGlobal.talkaround = false;
 
-	// Clear all nuisance delete channels at start of scanning
-	for (int i = 0; i < MAX_ZONE_SCAN_NUISANCE_CHANNELS; i++)
+	// Clear all nuisance delete channels at start of scanning. Kept when the
+	// scan is started again after Channel Watch had the radio away (KD7YCX):
+	// with only one channel left, it goes there and stops, as it would have.
+	if (keepLeftOut)
 	{
-		uiDataGlobal.Scan.nuisanceDelete[i] = -1;
+		uiDataGlobal.Scan.lastIteration = (uiDataGlobal.Scan.nuisanceDeleteIndex >= (uiDataGlobal.Scan.availableChannelsCount - 1));
 	}
-	uiDataGlobal.Scan.nuisanceDeleteIndex = 0;
+	else
+	{
+		for (int i = 0; i < MAX_ZONE_SCAN_NUISANCE_CHANNELS; i++)
+		{
+			uiDataGlobal.Scan.nuisanceDelete[i] = -1;
+		}
+		uiDataGlobal.Scan.nuisanceDeleteIndex = 0;
+		uiDataGlobal.Scan.lastIteration = false;
+	}
 
 	uiDataGlobal.Scan.active = true;
 	uiDataGlobal.Scan.state = SCAN_STATE_SCANNING;
-	uiDataGlobal.Scan.lastIteration = false;
 
 	uiDataGlobal.Scan.stepTimeMilliseconds = settingsGetScanStepTimeMilliseconds();
 
@@ -2844,11 +2853,12 @@ bool uiChannelModeIsEnteringNumber(void)
 
 // Starts a scan of the current zone, as Up held does. False when the zone cannot
 // be scanned: that takes two channels that are not marked to be skipped.
-bool uiChannelModeScanStart(void)
+// keepLeftOut: the channels left out of the last scan stay out.
+bool uiChannelModeScanStart(bool keepLeftOut)
 {
 	if (uiDataGlobal.Scan.active == false)
 	{
-		scanStart(false);
+		scanStart(false, keepLeftOut);
 	}
 
 	return uiDataGlobal.Scan.active;
@@ -3609,7 +3619,7 @@ static void handleEventForGD77S(uiEvent_t *ev)
 					}
 					else
 					{
-						scanStart(false);
+						scanStart(false, false);
 					}
 
 					voicePromptsInit();

@@ -90,6 +90,8 @@ static struct_codeplugChannel_t *toneScanChannelData = NULL; // the VFO's or the
 static uint32_t toneScanInputFreq;   // the frequency the tone scan listens on, a repeater's input; 0 for the channel's own (KD7YCX)
 static uint32_t toneScanBackRxFreq;  // the receive and transmit frequencies the radio had before, to go back to
 static uint32_t toneScanBackTxFreq;
+static bool     toneScanKeepTx;      // the tone found becomes the receive tone only, unless the transmit tone is none (Channel Watch's output scan) (KD7YCX)
+static uint8_t  toneScanFoundCount;  // tones found, counted round: Channel Watch tells a scan that found from one ended otherwise
 
 // (KD7YCX) A DCS code in the tone scan has to prove itself: toneScanDcsStep().
 // The times are readings of the tone detector, one every 25 ms while a signal
@@ -3231,9 +3233,14 @@ static bool toneScanStart(bool fromTheTop)
 // a repeater's input, for the tone stations send to the repeater: the one
 // found becomes the tone sent only, the tone waited for stays as it was, and
 // the receiver goes back to where it was when the scan ends. The transmitter
-// is left as it is. (KD7YCX)
-bool uiVFOModeToneScanStart(uint32_t inputFreq)
+// is left as it is. With fromTone, it carries on from that tone instead of
+// the first: Channel Watch's scan, which tries tones only while it visits the
+// watched channel, picks up where the last visit left off. keepTxTone: the
+// tone found is waited for, and sent only when the channel sends none. (KD7YCX)
+bool uiVFOModeToneScanStart(uint32_t inputFreq, uint16_t fromTone, bool keepTxTone)
 {
+	CodeplugCSSTypes_t fromType = codeplugGetCSSType(fromTone);
+
 	if (trxGetMode() != RADIO_MODE_ANALOG)
 	{
 		return false;
@@ -3244,6 +3251,26 @@ bool uiVFOModeToneScanStart(uint32_t inputFreq)
 	{
 		return false;
 	}
+	toneScanKeepTx = keepTxTone;
+
+	if (fromType != CSS_TYPE_NONE)
+	{
+		toneScanType = fromType;
+		scanToneIndex = cssGetToneIndex(fromTone, fromType);
+		currentChannelData->rxTone = fromTone;
+		if (fromType & CSS_TYPE_DCS)
+		{
+			trxCssProbeTone(fromTone); // as toneScanNext() sets a code
+		}
+		else
+		{
+			trxRxAndTxOff(true);
+			trxSetRxCSS(RADIO_DEVICE_PRIMARY, fromTone);
+			trxRxOn(true);
+			trxCssProbeClear();
+		}
+		uiDataGlobal.Scan.timer.timeout = ((fromType == CSS_TYPE_CTCSS) ? (SCAN_TONE_INTERVAL - (scanToneIndex * 2)) : SCAN_TONE_INTERVAL);
+	}
 
 	trxGetFrequencies(&toneScanBackRxFreq, &toneScanBackTxFreq);
 	if ((inputFreq != 0) && (inputFreq != toneScanBackRxFreq))
@@ -3252,6 +3279,17 @@ bool uiVFOModeToneScanStart(uint32_t inputFreq)
 		trxSetFrequency(inputFreq, toneScanBackTxFreq, DMR_MODE_AUTO);
 	}
 	return true;
+}
+
+// The tone the scan is trying now, CODEPLUG_CSS_TONE_NONE when none runs (KD7YCX).
+uint16_t uiVFOModeToneScanAt(void)
+{
+	return (uiDataGlobal.Scan.toneActive ? currentChannelData->rxTone : CODEPLUG_CSS_TONE_NONE);
+}
+
+uint8_t uiVFOModeToneScanFoundCount(void)
+{
+	return toneScanFoundCount;
 }
 
 // The frequency the tone scan listens on when it is a repeater's input, else 0.
@@ -3435,7 +3473,12 @@ int uiVFOModeToneScanStep(void)
 		return toneScanNext();
 	}
 
-	currentChannelData->txTone = currentChannelData->rxTone;
+	if ((toneScanInputFreq != 0) || (toneScanKeepTx == false) || (codeplugGetCSSType(currentChannelData->txTone) == CSS_TYPE_NONE))
+	{
+		currentChannelData->txTone = currentChannelData->rxTone;
+	}
+	toneScanKeepTx = false;
+	toneScanFoundCount++;
 	if (toneScanInputFreq != 0)
 	{
 		// Heard on the repeater's input: the tone to send it. What the

@@ -180,7 +180,9 @@ void uiVFOLoadContact(struct_codeplugContact_t *contact);
 bool uiVFOModeIsTXFocused(void);
 void uiVFOModeStopScanning(void);
 bool uiVFOModeIsScanning(void);
-bool uiVFOModeToneScanStart(uint32_t inputFreq); // the quick menu's Tone scan, all tones, for the USB link, on the VFO or a channel; on a repeater's input when inputFreq is not 0 (KD7YCX)
+bool uiVFOModeToneScanStart(uint32_t inputFreq, uint16_t fromTone, bool keepTxTone); // the quick menu's Tone scan, all tones, for the USB link, on the VFO or a channel; on a repeater's input when inputFreq is not 0; from fromTone on, unless CODEPLUG_CSS_TONE_NONE; keepTxTone: the tone found is the receive tone only, unless none is sent (KD7YCX)
+uint16_t uiVFOModeToneScanAt(void);       // the tone the scan is trying, CODEPLUG_CSS_TONE_NONE when none runs
+uint8_t  uiVFOModeToneScanFoundCount(void); // tones the scan has found, counted round
 uint32_t uiVFOModeToneScanInput(void);     // the repeater input the tone scan listens on, 0 when none
 #define TONE_SCAN_WAITING 0                // uiVFOModeToneScanStep(): still on the same tone,
 #define TONE_SCAN_NEXT    1                // on to the next tone (draw it),
@@ -194,7 +196,7 @@ bool uiVFOModeFrequencyScanningIsActiveAndEnabled(uint32_t *lowFreq, uint32_t *h
 void uiChannelModeStopScanning(void);
 bool uiChannelModeIsScanning(void);
 bool uiChannelModeIsEnteringNumber(void);   // a channel number half typed, for the USB link (KD7YCX)
-bool uiChannelModeScanStart(void);          // the scan as the keys work it, for the USB link (KD7YCX)
+bool uiChannelModeScanStart(bool keepLeftOut); // the scan as the keys work it, for the USB link (KD7YCX)
 void uiChannelModeScanStop(void);
 bool uiChannelModeScanMoveOn(bool nuisance);
 void uiChannelModeScanSkipChanged(int channel, bool skip); // a channel's skip flags set from the USB link (KD7YCX)

@@ -121,7 +121,7 @@ extern volatile uint32_t trxDMRstartTime;
 
 bool trxCarrierDetected(RadioDevice_t deviceId);
 bool trxAnalogSignalPresent(void); // FM: a signal above the squelch, as trxCheckAnalogSquelch() last found it, tone or not (KD7YCX)
-void trxSquelchHoldGetDiag(uint8_t *floor, uint8_t *station, uint16_t *holds, int16_t *drop); // the FM squelch held open through voice peaks, for the diagnostics page (KD7YCX)
+void trxSquelchHoldGetDiag(uint8_t *floor, uint8_t *station, uint16_t *holds, uint16_t *dropouts, char *why, int16_t *drop); // the FM squelch held open through voice peaks, for the diagnostics page (KD7YCX)
 
 // (KD7YCX) What the tone detector said while a tone scan ran: one reading each
 // time the squelch is looked at (25 ms), counted only while a signal is there.

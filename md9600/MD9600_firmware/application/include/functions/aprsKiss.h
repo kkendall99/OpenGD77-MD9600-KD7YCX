@@ -59,8 +59,12 @@
 // the TG lists a new DMR channel may use. 11: TGLISTS also sends each list's
 // talk groups (TGMEMBER) and how many channels use it (used), TGLISTSET
 // writes a list and TGNAME names a talk group (its contact), so that the PC
-// sets a channel's talk groups.
-#define APRS_KISS_LINK_VERSION 12
+// sets a channel's talk groups. 12: SWEEP (the band scan, readings in
+// command 09), SCAN tone in= (on a repeater's input), and CHANNEL, NEWCH and
+// EDITCH say a channel's transmit power (pw). 13: WATCH sets Channel Watch's
+// channel and whether it is on (channelWatch.c), and the tone scans wanted
+// (scan), and INFO says them (watch, watchon, watchscan, watchwhy).
+#define APRS_KISS_LINK_VERSION 13
 
 // Interrupt context, from CDC_Receive_FS(), for every USB packet that is not for
 // the hotspot and does not continue a CPS request. Returns true when the packet

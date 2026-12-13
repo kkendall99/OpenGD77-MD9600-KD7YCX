@@ -148,6 +148,7 @@ static volatile ticksTimer_t trxNextRssiNoiseSampleTimer = { 0, 0 };
 static volatile ticksTimer_t trxNextSquelchCheckingTimer = { 0, 0 };
 
 static uint8_t trxCssMeasureCount = 0;
+static uint8_t trxWatchToneGrace = 0; // (KD7YCX) squelch readings for which a tone not heard is not counted: trxWatchLook() had the receiver a moment ago
 static uint8_t currentCC = 1;
 
 #define CTCSS_HOLD_DELAY            6
@@ -164,25 +165,43 @@ static uint8_t currentCC = 1;
 // the audio ahead of the speaker's switch).
 //
 // When the noise jumps the carrier is still there, and the signal strength
-// says so: it stays where it was, where at the end of a transmission it falls
-// to what the band reads with nothing on it. So a reading over the closing
-// level does not close the squelch while
+// says so, where at the end of a transmission it falls to what the band reads
+// with nothing on it. So a reading over the closing level does not close the
+// squelch while
 //   - the squelch has been open and quiet for SQL_HOLD_SETTLED_LOOKS readings,
 //     on this frequency,
 //   - the station was SQL_HOLD_ABOVE_FLOOR or more over the band's strength
 //     with the squelch closed (about 15 dB: weaker than that, the strength
 //     cannot tell a carrier from none, and the squelch closes as it always did),
-//   - the strength now is within SQL_HOLD_DROP of the station's (about 10 dB),
-//   - and for no longer than SQL_HOLD_MAX_LOOKS readings on end (400 ms).
-// A station that stops sending fails the third at once, so the squelch closes
-// on it as fast as before. The strength is about two counts a dB.
-#define SQL_HOLD_SETTLED_LOOKS      4U
-#define SQL_HOLD_MAX_LOOKS          16U
+//   - and the strength now is either
+//       within SQL_HOLD_DROP of the station's (about 10 dB), the carrier as it
+//       was: for SQL_HOLD_MAX_LOOKS readings on end (3 s), or
+//       further down than that but still SQL_HOLD_GONE or more over the band's
+//       strength with the squelch closed (about 10 dB), a carrier that is
+//       weakened and not gone: for SQL_HOLD_DEEP_MAX_LOOKS such readings on
+//       end (400 ms).
+// A station that stops sending falls to the band's own strength, so the
+// squelch closes on it as before; where a reading catches the strength on its
+// way down, one reading (25 ms) later. The strength is about two counts a dB.
+//
+// As released in v1.7 the rule had only the first of the two, for 400 ms, after
+// four quiet readings. The user, the day after: 95% fixed, and strong stations
+// with very loud audio still drop out. Such a station holds the noise up for
+// longer than 400 ms on end, takes more than 10 dB off its own strength on a
+// peak (its energy is outside the filter), and may be loud from its first
+// syllable; which of the three it was has not been read on the radio, so all
+// three are covered, and what is left is counted (trxSquelchHoldBegin()).
+#define SQL_HOLD_SETTLED_LOOKS      2U
+#define SQL_HOLD_MAX_LOOKS          120U
+#define SQL_HOLD_DEEP_MAX_LOOKS     16U
 #define SQL_HOLD_ABOVE_FLOOR        30
 #define SQL_HOLD_DROP               20
+#define SQL_HOLD_GONE               20
+#define SQL_DROPOUT_MS              500U   // shut and open again within this, on one frequency: a dropout, for the diagnostics page
 
 static uint8_t trxSqlQuietLooks;                       // quiet readings since the squelch opened (it stops counting at 255)
 static uint8_t trxSqlHoldLooks;                        // readings held on end
+static uint8_t trxSqlDeepLooks;                        // the latest of those on end with the strength well under the station's
 static uint8_t trxSqlStation;                          // the station's strength, a mean over the quiet readings
 static uint32_t trxSqlFrequency;                       // where the squelch opened
 static uint8_t trxSqlFloor[RADIO_BANDS_TOTAL_NUM];     // a band's strength with the squelch closed
@@ -190,6 +209,12 @@ static bool trxSqlFloorKnown[RADIO_BANDS_TOTAL_NUM];
 static bool trxSqlFreshReading;                        // the strength has been read since the floor last took it
 static uint16_t trxSqlHolds;                           // peaks held through, for the diagnostics page
 static int16_t trxSqlLastDrop;                         // how far under the station the strength was at the last reading over the closing level
+static char trxSqlWhy;                                 // and why that reading was not held: u, w, g, d or l (trxSquelchHoldThroughPeak())
+static bool trxSqlClosedKnown;                         // the squelch has closed on an open station, and not opened since
+static uint32_t trxSqlClosedAt;                        // when
+static uint16_t trxSqlDropouts;                        // dropouts, for the diagnostics page
+static char trxSqlDropoutWhy;                          // the last one: trxSqlWhy at its close
+static int16_t trxSqlDropoutDrop;                      // and trxSqlLastDrop
 
 #define SIZE_OF_FILL_BUFFER       128 // Tested by Jose EA5SW, and it's needed, 64 makes the beeps and audio to disappear.
 
@@ -434,18 +459,48 @@ void trxReadRSSIAndNoise(bool force)
 }
 
 // (KD7YCX) The squelch has just opened: the hold starts from nothing.
+//
+// Open again within SQL_DROPOUT_MS of closing, on the same frequency, is what
+// the ear calls a dropout, whatever shut the speaker: counted, with the reason
+// the hold gave at the close, so that the diagnostics page says what is left
+// of the fault without anybody having to catch it happening.
 static void trxSquelchHoldBegin(void)
 {
+	uint32_t frequency = radioDevices[RADIO_DEVICE_PRIMARY].currentRxFrequency;
+
+	if (trxSqlClosedKnown && (frequency == trxSqlFrequency) && ((ticksGetMillis() - trxSqlClosedAt) <= SQL_DROPOUT_MS))
+	{
+		if (trxSqlDropouts < 0xFFFFU)
+		{
+			trxSqlDropouts++;
+		}
+		trxSqlDropoutWhy = trxSqlWhy;
+		trxSqlDropoutDrop = trxSqlLastDrop;
+	}
+	trxSqlClosedKnown = false;
+
 	trxSqlQuietLooks = 0;
 	trxSqlHoldLooks = 0;
+	trxSqlDeepLooks = 0;
 	trxSqlStation = radioDevices[RADIO_DEVICE_PRIMARY].trxRxSignal;
-	trxSqlFrequency = radioDevices[RADIO_DEVICE_PRIMARY].currentRxFrequency;
+	trxSqlFrequency = frequency;
+}
+
+// (KD7YCX) The squelch closes on a station it was open for: kept for
+// trxSquelchHoldBegin(). trxSqlWhy and trxSqlLastDrop are this reading's, and
+// stay so until the squelch is open again: trxSquelchHoldThroughPeak() does
+// not touch them with the squelch closed.
+static void trxSquelchHoldClosed(void)
+{
+	trxSqlClosedKnown = true;
+	trxSqlClosedAt = ticksGetMillis();
 }
 
 // (KD7YCX) A reading with the squelch open and the noise under the closing level.
 static void trxSquelchHoldQuietLook(void)
 {
 	trxSqlHoldLooks = 0;
+	trxSqlDeepLooks = 0;
 	trxSqlStation = (uint8_t) (((trxSqlStation * 3) + radioDevices[RADIO_DEVICE_PRIMARY].trxRxSignal + 2) / 4);
 	if (trxSqlQuietLooks < 255U)
 	{
@@ -482,7 +537,13 @@ static void trxSquelchHoldClosedLook(void)
 
 // (KD7YCX) The noise is over the closing level with the squelch open: true when
 // the carrier is still there, and the squelch is to stay open (the rule is
-// over SQL_HOLD_SETTLED_LOOKS, above).
+// over SQL_HOLD_SETTLED_LOOKS, above). When it is not, trxSqlWhy says why:
+//   u  the hold was not ready (too soon after opening, another frequency, the
+//      band's own strength not read yet),
+//   w  the station is too weak for the strength to tell,
+//   g  the strength is down at the band's own: gone,
+//   d  the strength was well down for SQL_HOLD_DEEP_MAX_LOOKS readings on end,
+//   l  held for SQL_HOLD_MAX_LOOKS readings on end.
 static bool trxSquelchHoldThroughPeak(void)
 {
 	TRXDevice_t *radio = &radioDevices[RADIO_DEVICE_PRIMARY];
@@ -496,10 +557,40 @@ static bool trxSquelchHoldThroughPeak(void)
 
 	trxSqlLastDrop = (int16_t) (trxSqlStation - signal);
 
-	if ((trxSqlFloorKnown[band] == false) || (radio->currentRxFrequency != trxSqlFrequency) ||
-			(trxSqlQuietLooks < SQL_HOLD_SETTLED_LOOKS) || (trxSqlHoldLooks >= SQL_HOLD_MAX_LOOKS) ||
-			(trxSqlStation < (trxSqlFloor[band] + SQL_HOLD_ABOVE_FLOOR)) || ((signal + SQL_HOLD_DROP) < trxSqlStation))
+	if ((trxSqlFloorKnown[band] == false) || (radio->currentRxFrequency != trxSqlFrequency) || (trxSqlQuietLooks < SQL_HOLD_SETTLED_LOOKS))
 	{
+		trxSqlWhy = 'u';
+		return false;
+	}
+
+	if (trxSqlStation < (trxSqlFloor[band] + SQL_HOLD_ABOVE_FLOOR))
+	{
+		trxSqlWhy = 'w';
+		return false;
+	}
+
+	if ((signal + SQL_HOLD_DROP) >= trxSqlStation)
+	{
+		trxSqlDeepLooks = 0; // the carrier as it was
+	}
+	else if (signal < (trxSqlFloor[band] + SQL_HOLD_GONE))
+	{
+		trxSqlWhy = 'g';
+		return false;
+	}
+	else if (trxSqlDeepLooks >= SQL_HOLD_DEEP_MAX_LOOKS)
+	{
+		trxSqlWhy = 'd';
+		return false;
+	}
+	else
+	{
+		trxSqlDeepLooks++; // weakened, not gone
+	}
+
+	if (trxSqlHoldLooks >= SQL_HOLD_MAX_LOOKS)
+	{
+		trxSqlWhy = 'l';
 		return false;
 	}
 
@@ -513,16 +604,19 @@ static bool trxSquelchHoldThroughPeak(void)
 
 // (KD7YCX) For the diagnostics page: the band's strength with the squelch
 // closed, the station's while it is open, the peaks held through since the
-// radio was switched on, and how far the strength had fallen at the last
-// reading over the closing level (a peak, or the end of the transmission).
-void trxSquelchHoldGetDiag(uint8_t *floor, uint8_t *station, uint16_t *holds, int16_t *drop)
+// radio was switched on, the dropouts since then (trxSquelchHoldBegin()), and
+// of the last of them why the hold let the squelch close ('-' before the
+// first) and how far under the station's the strength then was.
+void trxSquelchHoldGetDiag(uint8_t *floor, uint8_t *station, uint16_t *holds, uint16_t *dropouts, char *why, int16_t *drop)
 {
 	uint8_t band = radioDevices[RADIO_DEVICE_PRIMARY].trxCurrentBand[TRX_RX_FREQ_BAND];
 
 	*floor = ((band < RADIO_BANDS_TOTAL_NUM) ? trxSqlFloor[band] : 0);
 	*station = trxSqlStation;
 	*holds = trxSqlHolds;
-	*drop = trxSqlLastDrop;
+	*dropouts = trxSqlDropouts;
+	*why = ((trxSqlDropouts != 0) ? trxSqlDropoutWhy : '-');
+	*drop = trxSqlDropoutDrop;
 }
 
 bool trxCarrierDetected(RadioDevice_t deviceId)
@@ -737,6 +831,11 @@ bool trxCheckAnalogSquelch(void)
 			}
 			else if (radioDevices[RADIO_DEVICE_PRIMARY].analogSignalReceived || LedRead(LED_GREEN))
 			{
+				if (radioDevices[RADIO_DEVICE_PRIMARY].analogSignalReceived)
+				{
+					trxSquelchHoldClosed(); // (KD7YCX)
+				}
+
 				radioDevices[RADIO_DEVICE_PRIMARY].analogSignalReceived = false;
 				LedWrite(LED_GREEN, 0);
 
@@ -819,7 +918,16 @@ bool trxCheckAnalogSquelch(void)
 			{
 				if (rxCSSactive && (cssFlag == false)) // CSS disappeared.
 				{
-					trxCssMeasureCount++;
+					// (KD7YCX) Unless the receiver was away for a look at the repeater's input
+					// a moment ago: the detector has the tone to find again, and has a while for it.
+					if (trxWatchToneGrace != 0)
+					{
+						trxWatchToneGrace--;
+					}
+					else
+					{
+						trxCssMeasureCount++;
+					}
 					// If using CTCSS or DCS and signal isn't lost, allow some loss of tone / code.
 					// Note:
 					//    It's not unusual to have the CSS detection failing (CTCSS, depending of the sub-tone) if
@@ -1558,6 +1666,8 @@ uint8_t trxGetNoiseRaw(RadioDevice_t deviceId)
 #define WATCH_LOOK_DMR_MS      80U // a DMR signal may be there only every other 30 ms
 #define WATCH_LOOK_FIRST_MS    24U // the synthesiser and the noise detector have settled, and the reading holds none of the old frequency (it is a mean over 8 ms)
 #define WATCH_LOOK_SAMPLE_MS   8U
+#define WATCH_LOOK_BACK_MS     12U // made while the speaker is open: back on the channel this long before the audio is let through again
+#define WATCH_LOOK_TONE_GRACE  10  // and the tone detector has this many squelch readings (250 ms) to find the channel's tone again
 #define WATCH_IDLE_SETTLE_MS   60U
 
 // The squelch of a channel as trxCarrierDetected() works it out for the one
@@ -1594,13 +1704,25 @@ bool trxWatchCarrier(void)
 	return trxCarrierDetected(RADIO_DEVICE_PRIMARY);
 }
 
+bool trxWatchSignal(void)
+{
+	return trxAnalogSignalPresent();
+}
+
 // The radio's own receiver can be borrowed: nothing is coming in on its
 // channel, and nothing is playing that the main loop has to keep fed (a look
 // holds the main loop up). A scan that has stopped on something, the scan for
 // a tone and the sweep are left alone.
 bool trxWatchOwnQuiet(bool ownSignal)
 {
-	if (ownSignal || trxWatchHearing() || voicePromptsIsPlaying() || soundMelodyIsPlaying())
+	return ((ownSignal == false) && (trxWatchHearing() == false) && trxWatchOwnFree());
+}
+
+// The same, whether or not something is coming in: a look made while the
+// speaker is open takes the audio for as long as it lasts (trxWatchLook()).
+bool trxWatchOwnFree(void)
+{
+	if (voicePromptsIsPlaying() || soundMelodyIsPlaying())
 	{
 		return false;
 	}
@@ -1624,6 +1746,10 @@ static uint8_t trxWatchNoise(bool vhf)
 // voltage, and back: what a scan does on each channel, without loading one.
 // On DMR the C6000 is stood down meanwhile and set going again after, as
 // trxSetFrequency() does around a change of frequency.
+//
+// With the speaker open on FM (the repeater is being heard, and its input is
+// looked at for the tone scan), the audio is shut off for as long as the
+// receiver is away, about a twentieth of a second: it would be noise.
 bool trxWatchLook(const channelWatchTarget_t *target, uint8_t *noise)
 {
 	TRXDevice_t *radio = &radioDevices[RADIO_DEVICE_PRIMARY];
@@ -1639,8 +1765,13 @@ bool trxWatchLook(const channelWatchTarget_t *target, uint8_t *noise)
 	uint32_t elapsed;
 	int low = 0;
 	bool found = false;
+	bool hush = ((ownDigital == false) && trxWatchHearing());
 
 	taskENTER_CRITICAL();
+	if (hush)
+	{
+		radioFMAudioHush(true);
+	}
 	if (ownDigital)
 	{
 		HRC6000TerminateDigital();
@@ -1691,6 +1822,13 @@ bool trxWatchLook(const channelWatchTarget_t *target, uint8_t *noise)
 	ticksTimerStart((ticksTimer_t *)&trxNextRssiNoiseSampleTimer, RSSI_NOISE_SAMPLE_PERIOD_PIT);
 	ticksTimerStart((ticksTimer_t *)&trxNextSquelchCheckingTimer, RSSI_NOISE_SAMPLE_PERIOD_PIT);
 	taskEXIT_CRITICAL();
+
+	if (hush)
+	{
+		vTaskDelay((WATCH_LOOK_BACK_MS / portTICK_PERIOD_MS));
+		trxWatchToneGrace = WATCH_LOOK_TONE_GRACE;
+		radioFMAudioHush(false);
+	}
 
 	return found;
 }

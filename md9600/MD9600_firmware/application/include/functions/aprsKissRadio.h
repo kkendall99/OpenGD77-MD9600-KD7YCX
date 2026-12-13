@@ -110,6 +110,7 @@ bool kissRadioToneScanning(void); // the VFO's scan for a tone (KISS_SCAN_ASK_TO
 #define KISS_SCAN_ASK_NUISANCE  2 // leave the channel it has stopped on out of this scan and go on: the Right key
 #define KISS_SCAN_ASK_CONTINUE  3 // go on from the channel it has stopped on, which stays in the scan
 #define KISS_SCAN_ASK_TONE      4 // on FM, on the VFO or a channel: find a signal's tone, as the VFO quick menu's Tone scan does
+#define KISS_SCAN_ASK_RESUME    5 // not from the PC: START, with the channels left out of the last scan still out (Channel Watch going back)
 // NULL when done; otherwise why not, in a few words for the PC.
 const char *kissRadioScan(int ask);
 // The scan for a tone, listening on inputHz, a repeater's input, when it is
@@ -188,6 +189,15 @@ const char *kissRadioTune(int hz, int mode, int squelch, int txHz, int txTone, i
 // next step. NULL when done; otherwise "transmitting", "menu open", "no such
 // channel" or "write failed".
 const char *kissRadioSetSkip(int channel, bool skip);
+
+// The PC's Channel Watch: the channel watched (its number in the codeplug) and
+// whether the watch is on, as the channel screen's quick menu sets them, kept
+// in the radio's settings. Turned off, the channel is kept. NULL when done;
+// otherwise "no such channel", or "out of band" for a channel this radio
+// cannot receive, which cannot be watched. scan: the tone scans wanted
+// (CHANNEL_WATCH_SCAN_OUT, _IN, channelWatch.c), -1 as they were. Refused
+// "not FM" (a DMR channel), "no input" (simplex) or "input out of band".
+const char *kissRadioSetWatch(int channel, bool on, int scan);
 
 // The PC's SSID setting: the sender's SSID, 0 to 15, written to the APRS
 // configuration the radio sends its messages with now (the channel's, else the

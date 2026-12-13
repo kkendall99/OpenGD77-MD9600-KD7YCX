@@ -83,6 +83,7 @@ void radioSetTone2(int tonefreq);
 void radioSetMicGain(uint8_t gain_tx);
 void radioSetMicGainFM(uint8_t gain);
 void radioAudioAmp(bool on);
+void radioFMAudioHush(bool hush); // the FM audio alone shut for a moment, the amplifier left as it is (KD7YCX)
 void radioSetAudioPath(bool fromFM);
 void radioFastTx(bool tx);
 void radioSetRxLNAForDevice(RadioDevice_t deviceId);

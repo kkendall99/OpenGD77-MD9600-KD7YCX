@@ -778,12 +778,17 @@ static void aprsDrawDiag(void)
 	else if (((ticksGetMillis() / 2000U) & 3U) == 2U)
 	{
 		// (KD7YCX) And two seconds in eight, the FM squelch's hold through voice peaks (trx.c).
+		// Floor/station, peaks held through, dropouts, and of the last dropout why
+		// the squelch closed and how far the strength had fallen: 21 characters
+		// at the most.
 		uint8_t floor, station;
-		uint16_t holds;
+		uint16_t holds, dropouts;
+		char why;
 		int16_t drop;
 
-		trxSquelchHoldGetDiag(&floor, &station, &holds, &drop);
-		snprintf(buf, sizeof(buf), "Sq f%u s%u h%u d%d", (unsigned) floor, (unsigned) station, (unsigned) (holds % 1000U), (int) drop);
+		trxSquelchHoldGetDiag(&floor, &station, &holds, &dropouts, &why, &drop);
+		snprintf(buf, sizeof(buf), "Sq%u/%u h%u x%u%c%d", (unsigned) floor, (unsigned) station, (unsigned) (holds % 100U), (unsigned) (dropouts % 100U),
+				why, (int) ((drop > 199) ? 199 : ((drop < 0) ? 0 : drop)));
 	}
 	else
 	{
