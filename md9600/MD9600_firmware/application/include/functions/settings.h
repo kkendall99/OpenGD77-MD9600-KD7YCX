@@ -94,7 +94,7 @@ typedef enum
 {
 	BIT_INVERSE_VIDEO               = (1 << 0),
 	BIT_PTT_LATCH                   = (1 << 1),
-	BIT_UNUSED_2			        = (1 << 2),
+	BIT_POWER_ON_WITH_DC            = (1 << 2), // (MD-9600 port) the radio starts when its DC supply comes back, even switched off with its key first (applicationStandbyPowerLoop()); was BIT_UNUSED_2
 	BIT_BATTERY_VOLTAGE_IN_HEADER   = (1 << 3),
 	BIT_SETTINGS_UPDATED            = (1 << 4),
 	BIT_TX_RX_FREQ_LOCK             = (1 << 5),
@@ -127,6 +127,8 @@ typedef enum
 #if defined(PLATFORM_MDUV380) && !defined(PLATFORM_VARIANT_UV380_PLUS_10W)
 	BIT_FORCE_10W_RADIO             = (1 << 24),
 #endif
+	BIT_TX_LIMIT_LOW                = (1 << 25), // (KD7YCX) the radio's own time-out timer, two bits read as one figure (functions/txLimit.h)
+	BIT_TX_LIMIT_HIGH               = (1 << 26),
 } bitfieldOptions_t;
 
 #if defined(PLATFORM_MD9600)

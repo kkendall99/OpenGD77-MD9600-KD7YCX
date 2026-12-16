@@ -91,9 +91,27 @@ bool kissRadioLocation(uint32_t *lat, uint32_t *lon);
 // it puts out; this is the level it has been told to use.
 void kissRadioMeter(bool *rx, bool *tx, int *dBm, int *milliwatts);
 
+// The radio's temperature in tenths of a degree Celsius, as its own
+// Temperature page (Radio info) shows it, the calibration of the Options
+// menu included: the processor's built-in sensor, the only one the radio has.
+int kissRadioTemperature(void);
+
 // Whether the radio is set 25kHz wide now, as its screen says FM (true) or FMN
 // (false) on an FM channel.
 bool kissRadioWide(void);
+
+// Who is talking on DMR now, as the radio's own screen and its Last Heard list
+// have them: the caller's DMR ID; the talk group, or for a private call
+// (*privateCall) the ID called; the time slot, 1 or 2; and the name the radio's
+// screen gives them (its contacts, its DMR ID list, or the name their radio
+// sends), "" when it has nothing but the number. False when nobody is: on FM,
+// while the radio transmits, in hotspot mode, and a second after the voice
+// stops, as the radio's caller beeps go by.
+#define KISS_RADIO_TALKER_NAME_SIZE 33 // 32 characters and the end
+bool kissRadioDmrTalker(uint32_t *id, uint32_t *to, bool *privateCall, int *slot, char *name);
+
+// The radio's own DMR ID, 0 when it has none.
+uint32_t kissRadioOwnDmrId(void);
 
 // Whether the radio is scanning: not at all, moving through its channels (or
 // looking at one for half a second to see whether the signal there is real),
@@ -111,8 +129,24 @@ bool kissRadioToneScanning(void); // the VFO's scan for a tone (KISS_SCAN_ASK_TO
 #define KISS_SCAN_ASK_CONTINUE  3 // go on from the channel it has stopped on, which stays in the scan
 #define KISS_SCAN_ASK_TONE      4 // on FM, on the VFO or a channel: find a signal's tone, as the VFO quick menu's Tone scan does
 #define KISS_SCAN_ASK_RESUME    5 // not from the PC: START, with the channels left out of the last scan still out (Channel Watch going back)
+#define KISS_SCAN_ASK_UP        6 // the scan goes up its channels, frequencies or tones from here, and on from a channel it has stopped on, which stays in the scan
+#define KISS_SCAN_ASK_DOWN      7 // the same, downwards
 // NULL when done; otherwise why not, in a few words for the PC.
 const char *kissRadioScan(int ask);
+
+// The way the scan goes: 1 up, -1 down (the Left key turns it round at the
+// radio). 1 when the radio is not scanning.
+int kissRadioScanDirection(void);
+
+// Reverse repeater, the radio's own (# held on a channel, SK1 and SK2 held on
+// the VFO): it listens on the frequency it transmits on, a repeater's input,
+// and transmits on the one it listened on. kissRadioReverse() switches it on
+// or off for the PC (INPUT): on the VFO it then stays on until switched off
+// or the VFO is tuned; a scan is stopped first, as a key at the radio stops
+// it. NULL when done, else why not: transmitting, menu open, typing,
+// monitoring, simplex, out of band.
+bool kissRadioReversed(void);
+const char *kissRadioReverse(bool on);
 // The scan for a tone, listening on inputHz, a repeater's input, when it is
 // not 0: the tone found becomes the one sent only. As kissRadioScan().
 const char *kissRadioToneScan(uint32_t inputHz);
@@ -181,6 +215,17 @@ const char *kissRadioSetColourCode(int cc);
 // time slot (1 or 2); -1 and 0 leave the VFO's.
 #define KISS_TONE_KEEP (-1)
 const char *kissRadioTune(int hz, int mode, int squelch, int txHz, int txTone, int rxTone, int cc, int slot);
+
+// The PC following a satellite's Doppler shift (TRACK): the VFO the radio is
+// on moved to a frequency to receive on and one to transmit on, in Hz, and
+// nothing else about the radio touched. No screen is left, so it works with a
+// menu open over the VFO screen; nothing is written to flash. txTone, when
+// not KISS_TONE_KEEP, becomes the tone sent (a satellite's arm tone, and its
+// access tone again after). NULL when done; otherwise "bad request", "not
+// VFO" (the radio is on a stored channel, or a screen of its own has the
+// receiver), "not FM", "transmitting", "scanning" (a scan of the VFO's or for
+// a tone runs) or "out of band".
+const char *kissRadioTrack(int rxHz, int txHz, int txTone);
 
 // The PC's Scan-skip box: channel number channel (as kissRadioChannelAt() gives
 // it) left out of the radio's scan, or put back. Unlike the requests above this

@@ -2,6 +2,32 @@
 
 Each version says what it is built on, so that a version number alone identifies the whole lineage.
 
+## v1.9 (December 2026)
+
+Built on OpenGD77 release 20240908, with features from TA8BMO Special Edition v1.2.
+
+Flashed on one MD-9600, hardware revision V5, and tested there with the OpenGD77 Companion before release (16 December 2026). Images for V1, V2 and V4 are built from the same source and not yet flashed by anyone. The new requests need [OpenGD77 Companion](https://github.com/kkendall99/OpenGD77-Companion) 1.17 or later (USB link version 20); older versions of the Companion work as before.
+
+**Added**
+
+- **A time-out timer of the radio's own**, set from the Companion to 1, 2, 3 or 5 minutes (5 unless set). It cannot be switched off. A channel's own time-out is used when it is the shorter.
+- **The PTT latch on every channel**: with PTT latch on (Options > Radio options, or the Companion), press PTT once to talk and once more to stop. OpenGD77 latched only on a channel with a time-out; now every transmission has one.
+- **Turn on with DC power**: with this set from the Companion, a radio switched off with its power key turns on by itself when its DC supply is cut and comes back (a car's ignition, a timer). With the supply left on, the power key works as before.
+- **Who is talking on DMR, for the Companion** (link version 14): the caller's DMR ID, the talk group or private call and the time slot, as each station starts and stops talking, and the talker's name when it sends one. The radio's own DMR ID is told too.
+- **DMR text messages, for the Companion** (link version 15): the radio passes every DMR data burst it hears to the Companion and sends the bursts the Companion gives it, waking a repeater first, so the Companion can read and send texts. The radio's PTT waits while a text goes out.
+- **A satellite followed from the Companion** (link version 17): the Companion moves the VFO's receive and transmit frequencies with the Doppler shift, in 500 Hz steps, without starting the VFO again. While the radio is kept on a satellite, Channel Watch waits.
+- **INPUT and the scan's direction from the Companion** (link version 18): the radio's own reverse repeater (# held on a channel) switched on and off from the computer, also on the VFO; and a running scan sent upwards or downwards, or on from a channel it stopped on.
+- **The radio's temperature, for the Companion** (link version 20): the figure of Radio info's Temperature page, once a second.
+- On the diagnostics page (Logs > APRS Log, hold Ent), a stack line `Stk i m c` in the turn of the pages: how much of each of the radio's three stacks has never been used.
+
+**Changed**
+
+- **Every transmission made with the PTT now ends at the time-out**: the microphone's PTT, held or latched, VOX, and the Companion's PTT. On a channel without a time-out, OpenGD77 counted up for ever. APRS packets and the hotspot are not affected.
+
+**Fixed**
+
+- A DMR time slot picked by hand (star, or the Companion's TS flag) is kept with the TS filter off. Before, the radio swapped to the other slot, and after 10 seconds of silence there swapped back to the busy one while still showing the one picked.
+
 ## v1.8 (December 2026)
 
 Built on OpenGD77 release 20240908, with features from TA8BMO Special Edition v1.2.

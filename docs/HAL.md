@@ -535,6 +535,7 @@ Free, as far as the source shows: I2C1 (configured, unused), TIM1, TIM5, TIM7, T
 - Supply is the vehicle 13.8 V; "battery voltage" in the code is that supply.
 - **The power button does not cut power.** `powerDown()` saves settings, writes the pattern 0x00FF to backup RAM and resets the processor. After reset, `applicationStandbyPowerLoop()` sees the flag, drops the clock to a crawl, turns off GPS/microphone power and waits for the power key. Pressing it clears the flag and resets again into normal operation.
 - Consequence: the radio is only truly off when the supply is disconnected, and a "power cycle" from the button is a processor reset, not a cold start of the whole board.
+- **Turned on by the supply** (15 December 2026, unproven on the radio): with `BIT_POWER_ON_WITH_DC` set the pattern written is 0xDCFF, and the standby loop starts the radio when it finds it after a power-on or brown-out restart (`RCC->CSR`, `PORRSTF` or `BORRSTF`). The loop reads and clears the restart flags on every start.
 - Settings are saved on power-down and periodically by `settingsSaveIfNeeded()`. Pulling the supply can lose recent changes.
 
 ---

@@ -25,6 +25,7 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "applicationMain.h"
+#include "functions/stackGauge.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -231,6 +232,7 @@ int main(void)
 
   /* USER CODE BEGIN RTOS_EVENTS */
   /* add events, ... */
+  stackGaugeFill(); // (KD7YCX) the stack the interrupts will have, marked, to see how deep they go
   /* USER CODE END RTOS_EVENTS */
 
   /* Start scheduler */

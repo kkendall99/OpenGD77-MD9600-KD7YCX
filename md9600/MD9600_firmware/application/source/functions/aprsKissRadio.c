@@ -38,9 +38,11 @@
 #include "functions/bandScan.h"
 #include "functions/channelWatch.h"
 #include "functions/codeplug.h"
+#include "functions/dmrData.h"
 #include "functions/settings.h"
 #include "functions/trx.h"
 #include "hardware/HR-C6000.h"
+#include "interfaces/adc.h"
 #include "io/LEDs.h"
 #include "user_interface/menuSystem.h"
 #include "user_interface/uiGlobals.h"
@@ -175,9 +177,66 @@ void kissRadioMeter(bool *rx, bool *tx, int *dBm, int *milliwatts)
 	*milliwatts = ((level < KISS_POWER_LEVELS) ? kissPowerLevels[level] : 0);
 }
 
+int kissRadioTemperature(void)
+{
+	return getTemperature();
+}
+
 bool kissRadioWide(void)
 {
 	return trxGetBandwidthIs25kHz(); // what the header of the radio's own screen goes by
+}
+
+// The talker is the head of the Last Heard list, which lastHeardListUpdate()
+// fills from each call's LC, while voice is coming (HR-C6000.c) and the call
+// being received is still theirs: the DMR code clears the ID it received when
+// the signal goes and when the radio transmits.
+bool kissRadioDmrTalker(uint32_t *id, uint32_t *to, bool *privateCall, int *slot, char *name)
+{
+	LinkItem_t *head = LinkHead;
+	const char *text;
+
+	if ((trxGetMode() != RADIO_MODE_DIGITAL) || trxTransmissionEnabled || trxIsTransmitting || (settingsUsbMode == USB_MODE_HOTSPOT) ||
+			(HRC6000VoiceIsRecent() == false) || (head == NULL) || (head->id == 0) || ((head->talkGroupOrPcId & 0xFFFFFFU) == 0) ||
+			((HRC6000GetReceivedSrcId() & 0xFFFFFFU) != (head->id & 0xFFFFFFU)))
+	{
+		return false;
+	}
+
+	*id = (head->id & 0xFFFFFFU);
+	*to = (head->talkGroupOrPcId & 0xFFFFFFU);
+	*privateCall = ((head->talkGroupOrPcId >> 24) == PC_CALL_FLAG);
+	*slot = (((dmrMonitorCapturedTS != -1) ? dmrMonitorCapturedTS : trxGetDMRTimeSlot()) + 1); // as lastHeardListUpdate() takes it
+
+	// The choice the radio's own screen makes: the contact, or the talker
+	// alias when the contact is only "ID:" and the number.
+	text = head->contact;
+	if ((strncmp(text, "ID:", 3) == 0) && (head->talkerAlias[0] != 0))
+	{
+		text = head->talkerAlias;
+	}
+	if (strncmp(text, "ID:", 3) == 0)
+	{
+		text = "";
+	}
+	// One line, without the spaces a talker alias is padded with.
+	int n = 0;
+
+	for (; (text[n] != 0) && (n < (KISS_RADIO_TALKER_NAME_SIZE - 1)); n++)
+	{
+		name[n] = ((((uint8_t) text[n]) < 32) || (text[n] == 127)) ? ' ' : text[n];
+	}
+	while ((n > 0) && (name[n - 1] == ' '))
+	{
+		n--;
+	}
+	name[n] = 0;
+	return true;
+}
+
+uint32_t kissRadioOwnDmrId(void)
+{
+	return (trxDMRID & 0xFFFFFFU);
 }
 
 // As the radio's own screen says it (SQL: in the channel's details): a channel
@@ -572,9 +631,49 @@ const char *kissRadioScan(int ask)
 
 			return (uiChannelModeScanMoveOn(ask == KISS_SCAN_ASK_NUISANCE) ? NULL : "not stopped");
 
+		// The way the scan goes, which the Left key turns round at the radio:
+		// the Companion's channel keys while the radio scans. Stopped on a
+		// channel, or on a frequency of the VFO's scan, it goes on from there
+		// that way, and the channel stays in the scan (what Continue did). A
+		// scan for a tone goes up or down its list. The VFO's dual watch and
+		// its sweep have no way to go.
+		case KISS_SCAN_ASK_UP:
+		case KISS_SCAN_ASK_DOWN:
+			if (scanning == false)
+			{
+				return "not scanning";
+			}
+
+			if (vfo && (uiVFOModeScanHasDirection() == false))
+			{
+				return "no direction";
+			}
+
+			uiDataGlobal.Scan.direction = ((ask == KISS_SCAN_ASK_UP) ? 1 : -1);
+			if (uiDataGlobal.Scan.active && (uiDataGlobal.Scan.state == SCAN_STATE_PAUSED))
+			{
+				if (vfo)
+				{
+					if (menuSystemGetCurrentMenuNumber() == UI_VFO_MODE)
+					{
+						(void) uiVFOModeScanMoveOn();
+					}
+				}
+				else if (onChannelScreen)
+				{
+					(void) uiChannelModeScanMoveOn(false);
+				}
+			}
+			return NULL;
+
 		default:
 			return "bad request";
 	}
+}
+
+int kissRadioScanDirection(void)
+{
+	return (((kissRadioScanState() != KISS_SCAN_OFF) && (uiDataGlobal.Scan.direction < 0)) ? -1 : 1);
 }
 
 // SCAN tone, with in= the repeater input to listen on (Hz; 0 for the
@@ -822,14 +921,89 @@ const char *kissRadioSetSquelch(int squelch)
 	return NULL;
 }
 
-// The time slot set as star sets it, held over the contact's own until the
-// channel changes.
+// Reverse repeater as the radio has it now: the VFO's when the radio is on its
+// VFO, else the channel screen's, which stays on from channel to channel.
+bool kissRadioReversed(void)
+{
+	int root = menuSystemGetRootMenuNumber();
+
+	if (root == UI_VFO_MODE)
+	{
+		return uiVFOModeReverseIsOn();
+	}
+
+	return ((root == UI_CHANNEL_MODE) && uiDataGlobal.reverseRepeaterChannel);
+}
+
+// INPUT on, INPUT off: the Input key of the OpenGD77 Companion. The radio's
+// own reverse repeater, switched as # held switches it on a channel; on the
+// VFO, where the radio has it only while SK1 and SK2 are held, kept on. A
+// scan is stopped first and the radio stays where the scan was, as a key at
+// the radio would have it.
+const char *kissRadioReverse(bool on)
+{
+	const char *why = kissRadioChangeRefused(false);
+	int root = menuSystemGetRootMenuNumber();
+
+	if (why != NULL)
+	{
+		return why;
+	}
+
+	if (on == kissRadioReversed())
+	{
+		return NULL; // it is so already
+	}
+
+	if (on)
+	{
+		if (currentChannelData->txFreq == currentChannelData->rxFreq)
+		{
+			return "simplex";
+		}
+
+		if ((trxGetBandFromFrequency(currentChannelData->rxFreq) == FREQUENCY_OUT_OF_BAND) || (trxGetBandFromFrequency(currentChannelData->txFreq) == FREQUENCY_OUT_OF_BAND))
+		{
+			return "out of band";
+		}
+	}
+
+	if (kissRadioScanState() != KISS_SCAN_OFF)
+	{
+		why = kissRadioScan(KISS_SCAN_ASK_STOP);
+		if (why != NULL)
+		{
+			return why;
+		}
+	}
+
+	if (menuSystemGetCurrentMenuNumber() != root)
+	{
+		kissRadioShow(root);
+	}
+
+	if (root == UI_VFO_MODE)
+	{
+		uiVFOModeSetReverse(on);
+	}
+	else
+	{
+		uiChannelModeSetReverse(on);
+	}
+	return NULL;
+}
+
+// The time slot set as star sets it, held over the contact's own until star
+// is held down. The pick is noted before the slot is set: with the TS filter
+// off, the resync that comes with the slot then locks on the slot asked for
+// and stays there (hrc6000TimeSlotIsHeld() in HR-C6000.c), where it used to
+// swap to whichever slot the radio was not listening to.
 static void kissRadioHoldSlot(Channel_t which, int slot)
 {
 	if ((slot - 1) != trxGetDMRTimeSlot())
 	{
-		trxSetDMRTimeSlot((slot - 1), true);
 		tsSetManualOverride(which, (int8_t) slot);
+		trxSetDMRTimeSlot((slot - 1), true);
 		if ((nonVolatileSettings.overrideTG == 0) && ((currentContactData.reserve1 & CODEPLUG_CONTACT_FLAG_NO_TS_OVERRIDE) == 0x00))
 		{
 			tsSetContactHasBeenOverriden(which, true);
@@ -1073,6 +1247,79 @@ const char *kissRadioTune(int hz, int mode, int squelch, int txHz, int txTone, i
 	if ((mode == KISS_MODE_DMR) && ((cc >= 0) || (slot != 0)))
 	{
 		uiVFOModeUpdateScreen(0);
+	}
+	return NULL;
+}
+
+// The PC following a satellite (TRACK), every few seconds through a pass, as
+// calculateActiveSatelliteData() of the radio's own Satellite screen moves
+// its receiver: the two frequencies into the VFO and into the receiver, the
+// signal reading held off for the moment the receiver is disturbed, and the
+// VFO screen drawn again when it is the one showing. Unlike TUNE no screen is
+// started again, so whatever the person at the radio has open stays open,
+// and a packet of the PC's that waits for a quiet moment is not in the way:
+// it is for the satellite, and goes out on the frequency of the moment it
+// leaves. The tone sent is read from the VFO each time the radio is keyed
+// (uiTxScreen.c), so it only has to be put there.
+const char *kissRadioTrack(int rxHz, int txHz, int txTone)
+{
+	struct_codeplugChannel_t *vfo = &settingsVFOChannel[nonVolatileSettings.currentVFONumber];
+	uint32_t rx = (uint32_t)((rxHz + 5) / 10); // as the codeplug counts it
+	uint32_t tx = (uint32_t)((txHz + 5) / 10);
+
+	if ((rxHz <= 0) || (txHz <= 0) || ((txTone != KISS_TONE_KEEP) && (kissRadioHasTone(txTone) == false)))
+	{
+		return "bad request";
+	}
+
+	// On a stored channel, or with a screen in front that has taken the
+	// receiver for itself (the radio's own Satellite screen works from a
+	// channel of its own).
+	if ((menuSystemGetRootMenuNumber() != UI_VFO_MODE) || (currentChannelData != vfo))
+	{
+		return "not VFO";
+	}
+
+	if ((vfo->chMode != RADIO_MODE_ANALOG) || (trxGetMode() != RADIO_MODE_ANALOG))
+	{
+		return "not FM";
+	}
+
+	// A transmission ends on the frequency it began on, as on the radio's
+	// own Satellite screen.
+	if (trxTransmissionEnabled || (aprsTxProgress != APRS_TX_IDLE) || (menuSystemGetCurrentMenuNumber() == UI_TX_SCREEN))
+	{
+		return "transmitting";
+	}
+
+	if (kissRadioScanState() != KISS_SCAN_OFF)
+	{
+		return "scanning";
+	}
+
+	if ((trxGetBandFromFrequency(rx) == FREQUENCY_OUT_OF_BAND) || (trxGetBandFromFrequency(tx) == FREQUENCY_OUT_OF_BAND))
+	{
+		return "out of band";
+	}
+
+	if (txTone != KISS_TONE_KEEP)
+	{
+		vfo->txTone = (uint16_t) txTone;
+	}
+
+	if ((vfo->rxFreq != rx) || (vfo->txFreq != tx))
+	{
+		vfo->rxFreq = rx;
+		vfo->txFreq = tx;
+		trxSetFrequency(rx, tx, DMR_MODE_AUTO);
+		trxPostponeReadRSSIAndNoise(100);
+
+		// Not over digits half typed: they are drawn where the frequency is.
+		if ((menuSystemGetCurrentMenuNumber() == UI_VFO_MODE) && (uiDataGlobal.FreqEnter.index == 0))
+		{
+			uiDataGlobal.displayQSOState = QSO_DISPLAY_DEFAULT_SCREEN;
+			uiVFOModeUpdateScreen(0);
+		}
 	}
 	return NULL;
 }
@@ -1794,7 +2041,9 @@ const char *kissRadioEditChannel(int channel, const kissRadioNewChannel_t *ch)
 // unfinished work: what kissRadioSelect() refuses, asked beforehand.
 bool kissRadioCanMove(void)
 {
-	if (trxTransmissionEnabled || (aprsTxProgress != APRS_TX_IDLE) || (settingsUsbMode == USB_MODE_HOTSPOT))
+	// Nor while a DMR transmission of the PC's waits for the channel or goes
+	// out (dmrData.c): it was made for this one.
+	if (trxTransmissionEnabled || (aprsTxProgress != APRS_TX_IDLE) || (settingsUsbMode == USB_MODE_HOTSPOT) || dmrDataJobInHand())
 	{
 		return false;
 	}
@@ -1921,8 +2170,23 @@ static int kissRadioZoneHolding(int channel)
 const char *kissRadioGoToChannel(int channel)
 {
 	int zone = kissRadioZoneHolding(channel);
+	bool reversed = uiDataGlobal.reverseRepeaterChannel;
+	const char *why;
 
-	return ((zone < 0) ? "no such channel" : kissRadioSelect(zone, channel));
+	if (zone < 0)
+	{
+		return "no such channel";
+	}
+
+	// Channel Watch goes to the channel as it is stored, where the signal
+	// was seen, not to its input: reverse repeater ends with the visit.
+	uiDataGlobal.reverseRepeaterChannel = false;
+	why = kissRadioSelect(zone, channel);
+	if (why != NULL)
+	{
+		uiDataGlobal.reverseRepeaterChannel = reversed; // the radio has not moved
+	}
+	return why;
 }
 
 // Back to where the radio was before it went to the watched channel: the VFO

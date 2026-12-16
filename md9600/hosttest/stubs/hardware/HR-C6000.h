@@ -11,4 +11,6 @@ void HRC6000ClearIsWakingState(void);
 // What pcTx.c asks after a DMR over the transmit screen ended by itself.
 enum WakingMode { WAKING_MODE_NONE, WAKING_MODE_WAITING, WAKING_MODE_AWAKEN, WAKING_MODE_FAILED };
 int HRC6000GetIsWakingState(void);
+// What dmrData.c asks before sending: a station talking on the slot.
+bool HRC6000VoiceIsRecent(void);
 #endif

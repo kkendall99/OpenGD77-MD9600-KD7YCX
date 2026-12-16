@@ -122,6 +122,7 @@
 #include <stdio.h>
 #include "functions/channelWatch.h"
 #include "functions/aprsKissRadio.h"
+#include "functions/aprsKiss.h"
 #include "functions/codeplug.h"
 #include "functions/settings.h"
 #include "functions/ticks.h"
@@ -814,6 +815,17 @@ void channelWatchTick(bool ownSignal, bool touched)
 		return;
 	}
 
+	// The PC is keeping the radio on a satellite (TRACK, aprsKiss.c): a visit
+	// would take the radio off it in the middle of a pass, so the watch
+	// stands down until 15 seconds after the last TRACK.
+	if (aprsKissIsTracked())
+	{
+		cw.idleLow = 0;
+		cw.lastNotQuiet = now;
+		cw.method = 'S';
+		return;
+	}
+
 	// On the watched channel already, by the user's choice: the tone scans
 	// start there with a signal on it. While one runs on the input the
 	// receiver is elsewhere, so the channel is known by its number.
@@ -988,7 +1000,8 @@ void channelWatchTick(bool ownSignal, bool touched)
 }
 
 // "WI  n 98< 60 j12 f0": how it is looking (I the idle receiver, L looks, V on
-// the watched channel, = the radio is on it anyway, T transmitting), h while
+// the watched channel, = the radio is on it anyway, T transmitting, S stood
+// down while the PC keeps the radio on a satellite), h while
 // the channel is left alone or ! when the idle receiver is not believed, the
 // last noise reading against the squelch it must fall below, how often the
 // radio went there, and how often it found no carrier when it did.

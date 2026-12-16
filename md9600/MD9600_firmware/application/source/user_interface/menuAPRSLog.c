@@ -72,6 +72,7 @@
 #include "functions/fmAudioTap.h"
 #include "functions/settings.h"
 #include "functions/sound.h"
+#include "functions/stackGauge.h"
 #include "functions/ticks.h"
 #include "user_interface/uiGlobals.h"
 #include "user_interface/menuSystem.h"
@@ -710,13 +711,16 @@ static const char *aprsSourceName(fmAudioTapSource_t source)
 //                      with the count of HDLC flags seen.)
 //   ok / bad / sw      frames that passed their checksum, frames that did not,
 //                      and how often Auto changed route.
-//   Sq f / s / h / d   (two seconds in eight, in place of the line above) the
+//   Sq f / s / h / d   (two seconds in ten, in place of the line above) the
 //                      FM squelch's hold through voice peaks: the band's signal
 //                      strength with the squelch closed, the station's while it
 //                      is open, the peaks held through since switch-on, and how
 //                      far the strength had fallen at the last reading that
 //                      would have closed the squelch. About two counts a dB.
 //                      A hold needs s 30 or more over f, and d 20 or less.
+//   Stk i / m / c      (two seconds in ten, in its place too) bytes of each
+//                      stack never used since switch-on: the interrupts', the
+//                      main loop's, the DMR chip's task's (stackGauge.c).
 static void aprsDrawDiag(void)
 {
 	char buf[APRS_LINE_BUF + 16];
@@ -770,12 +774,21 @@ static void aprsDrawDiag(void)
 	}
 	aprsDrawLine(4, buf);
 
-	// (KD7YCX) While Channel Watch is on, its line takes turns with the last one, two seconds each.
-	if ((channelWatchChannel() != 0) && channelWatchIsOn() && (((ticksGetMillis() / 2000U) & 1U) != 0))
+	// (KD7YCX) The last line takes turns, two seconds each, five in all: the
+	// decoder's counts, Channel Watch's line while the watch is on, the
+	// squelch's hold, the decoder or the watch again, and the stacks.
+	uint32_t turn = ((ticksGetMillis() / 2000U) % 5U);
+
+	if ((channelWatchChannel() != 0) && channelWatchIsOn() && ((turn == 1U) || (turn == 3U)))
 	{
 		channelWatchDiagLine(buf);
 	}
-	else if (((ticksGetMillis() / 2000U) & 3U) == 2U)
+	else if (turn == 4U)
+	{
+		// (KD7YCX) Bytes of each stack never used since switch-on (stackGauge.c).
+		stackGaugeLine(buf, (int) sizeof(buf));
+	}
+	else if (turn == 2U)
 	{
 		// (KD7YCX) And two seconds in eight, the FM squelch's hold through voice peaks (trx.c).
 		// Floor/station, peaks held through, dropouts, and of the last dropout why

@@ -59,7 +59,8 @@ enum DMR_SLOT_STATE { DMR_STATE_IDLE, DMR_STATE_RX_1, DMR_STATE_RX_2, DMR_STATE_
 					  DMR_STATE_TX_START_1, DMR_STATE_TX_START_2, DMR_STATE_TX_START_3, DMR_STATE_TX_START_4, DMR_STATE_TX_START_5,
 					  DMR_STATE_TX_1, DMR_STATE_TX_2, DMR_STATE_TX_END_1, DMR_STATE_TX_END_2, DMR_STATE_TX_END_3_RMO, DMR_STATE_TX_END_3_DMO,
 					  DMR_STATE_REPEATER_WAKE_1, DMR_STATE_REPEATER_WAKE_2, DMR_STATE_REPEATER_WAKE_3,
-					  DMR_STATE_REPEATER_WAKE_FAIL_1, DMR_STATE_REPEATER_WAKE_FAIL_2 };
+					  DMR_STATE_REPEATER_WAKE_FAIL_1, DMR_STATE_REPEATER_WAKE_FAIL_2,
+					  DMR_STATE_DATA_TX_1, DMR_STATE_DATA_TX_2 }; // KD7YCX: the Companion's data bursts (dmrData.c), after every state they are compared with
 
 enum WakingMode { WAKING_MODE_NONE, WAKING_MODE_WAITING, WAKING_MODE_AWAKEN, WAKING_MODE_FAILED };
 
@@ -97,6 +98,7 @@ void HRC6000InitTask(void);
 void HRC6000ResyncTimeSlot(void);
 uint32_t HRC6000GetReceivedTgOrPcId(void);
 uint32_t HRC6000GetReceivedSrcId(void);
+bool HRC6000VoiceIsRecent(void);
 void HRC6000ClearTimecodeSynchronisation(void);
 void HRC6000ClearColorCodeSynchronisation(void);
 void HRC6000SetTalkerAlias(const char *text);

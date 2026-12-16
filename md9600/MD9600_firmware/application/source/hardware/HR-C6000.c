@@ -40,6 +40,7 @@
 #include "interfaces/interrupts.h"
 #include "functions/rxPowerSaving.h"
 #include "functions/ticks.h"
+#include "functions/dmrData.h"
 #include "interfaces/gps.h"
 #if defined(PLATFORM_MD9600) || defined(PLATFORM_MD380) || defined(PLATFORM_MDUV380) || defined(PLATFORM_RT84_DM1701) || defined(PLATFORM_MD2017)
 #include "hardware/radioHardwareInterface.h"
@@ -301,6 +302,7 @@ volatile int slotState = DMR_STATE_IDLE;
 volatile ticksTimer_t readDMRRSSITimer = { 0, 0 };
 volatile bool updateLastHeard = false;
 volatile int dmrMonitorCapturedTS = -1;
+static volatile uint8_t slotCount; // KD7YCX: one more every time slot (30 ms), for the data bursts the Companion is handed (dmrData.c)
 
 
 static bool hrc6000CallAcceptFilter(void);
@@ -460,6 +462,27 @@ static int hrc6000GetTSTimeoutValue(void)
 	return ((hrc.transmissionEnabled || hrc.hasAudioData) ? (nonVolatileSettings.dmrCaptureTimeout * 1000) : TS_SYNC_STARTUP_TIMEOUT);
 }
 
+// KD7YCX: is the radio kept to its own time slot? With the TS filter on,
+// always. With it off the radio takes whichever slot has a call, and goes to
+// the other one when its own has been quiet for the DMR capture time (10 s),
+// but not once a slot has been picked by hand, with star or from the
+// Companion (the manual override, in bold on the screen): that slot is then
+// held as the filter would hold it, until the pick is dropped (star held
+// down). Before this, a slot picked with the filter off lasted for the
+// capture time while the other slot was busy, the screen went on naming the
+// slot picked, and the next pick went to the opposite of the one asked for.
+// Monitor mode turns the filter off to hear everything, and is left alone.
+static inline bool hrc6000TimeSlotIsPickedByHand(void)
+{
+	return (((nonVolatileSettings.dmrCcTsFilter & DMR_TS_FILTER_PATTERN) == 0) &&
+			(monitorModeData.isEnabled == false) && (tsGetManualOverrideFromCurrentChannel() != 0));
+}
+
+static inline bool hrc6000TimeSlotIsHeld(void)
+{
+	return (((nonVolatileSettings.dmrCcTsFilter & DMR_TS_FILTER_PATTERN) != 0) || hrc6000TimeSlotIsPickedByHand());
+}
+
 static inline bool hrc6000CheckTimeSlotFilter(void)
 {
 	if (hrc.transmissionEnabled)
@@ -468,7 +491,7 @@ static inline bool hrc6000CheckTimeSlotFilter(void)
 	}
 	else
 	{
-		if (nonVolatileSettings.dmrCcTsFilter & DMR_TS_FILTER_PATTERN)
+		if (hrc6000TimeSlotIsHeld())
 		{
 			int currentTS = (((hrc.tsAgreed == TS_IS_LOCKED) && (hrc.tsLockedTS != -1)) ? hrc.tsLockedTS : trxGetDMRTimeSlot());
 
@@ -912,6 +935,36 @@ static inline void hrc6000SysPostAccessInt(void)
 	}
 }
 
+// KD7YCX: the bytes of a data burst as the chip decoded them, with its time
+// slot, the chip's checksum flag and whether a repeater sent it, handed to
+// dmrData.c for the Companion. A read the SPI link refuses loses the burst:
+// the count of time slots shows the PC the gap.
+static void hrc6000HandOverDataBurst(int kind, bool fromRepeater)
+{
+	uint8_t bytes[DMR_DATA_BURST_MAX];
+	uint8_t flags = 0;
+	int slot = ((hrc.tsLockedTS != -1) ? hrc.tsLockedTS : hrc.timeCode);
+
+	if (SPI0ReadPageRegByteArray(0x02, 0x00, bytes, dmrDataBurstLength(kind)) != kStatus_Success)
+	{
+		return;
+	}
+
+	if (slot == 1)
+	{
+		flags |= DMR_DATA_HEARD_TS2;
+	}
+	if (hrc.rxCRCisValid == false)
+	{
+		flags |= DMR_DATA_HEARD_CRC_BAD;
+	}
+	if (fromRepeater)
+	{
+		flags |= DMR_DATA_HEARD_REPEATER;
+	}
+	dmrDataHeard((uint8_t) kind, flags, slotCount, bytes);
+}
+
 static inline void hrc6000SysReceivedDataInt(void)
 {
 	/*
@@ -961,6 +1014,16 @@ static inline void hrc6000SysReceivedDataInt(void)
 		{
 			currentRadioDevice->trxDMRModeRx = DMR_MODE_DMO; // not base station so must be DMO
 		}
+	}
+
+	// KD7YCX: a data burst (a text's lead-in, header or blocks, or a terminator)
+	// on the radio's colour code, for the Companion while it is connected
+	// (dmrData.c). Before the check below, which drops a burst whose checksum
+	// flag says wrong: for a block, what that flag means is to be found out.
+	if ((rxSyncClass == SYNC_CLASS_DATA) && (rxPrivacyIndicator == 0) && (hrc.transmissionEnabled == false) &&
+			(dmrDataBurstLength(rxDataType) != 0) && dmrDataIsListening() && hrc6000CheckColourCodeFilter())
+	{
+		hrc6000HandOverDataBurst(rxDataType, (rxSyncType == BS_SYNC));
 	}
 
 	if (((slotState == DMR_STATE_RX_1) || (slotState == DMR_STATE_RX_2)) &&
@@ -1193,7 +1256,10 @@ static inline void hrc6000SysReceivedDataInt(void)
 		}
 	}
 
-	if (hrc.transmissionEnabled == false) // ignore the LC data when we are transmitting
+	// Ignore the LC data when we are transmitting. KD7YCX: and in a burst of
+	// data, whose bytes are not a voice call's LC: a data header for a private
+	// call with a receipt starts with the private call's 03.
+	if ((hrc.transmissionEnabled == false) && ((rxSyncClass != SYNC_CLASS_DATA) || (dmrDataKindIsData(rxDataType) == false)))
 	{
 		hrc6000HandleLCData();
 	}
@@ -1456,6 +1522,73 @@ void hrc6000TxBurstCallback(void)
 	hrc6000SetInIRQHandler(false);
 }
 
+// KD7YCX: one burst of the Companion's transmission (dmrData.c), written for
+// the next time slot in the order one fork found TYT's own firmware uses:
+// register 0x41, the bytes at page 2 address 0, then the burst's kind in 0x50
+// (the datasheet's data transmission, 5.4.5). The next interrupt leaves a slot
+// empty (DMR_STATE_DATA_TX_2), as voice does; after the last burst the
+// transmission ends through DMR_STATE_TX_END_2, without a voice terminator,
+// and the radio is unkeyed here, not by a screen: the DMR task would start
+// another transmission from DMR_STATE_IDLE while it was still keyed.
+static void hrc6000SendDataBurst(bool first)
+{
+	uint8_t reg50 = 0;
+	uint8_t len = 0;
+	const uint8_t *bytes = NULL;
+	bool whole;
+
+	if (dmrDataTxBurst(&reg50, &bytes, &len) == false)
+	{
+		// Nothing left, or given up: as after the last burst. (A burst
+		// written a slot ago goes out in this one.)
+		trxTransmissionEnabled = false;
+		hrc.transmissionEnabled = false;
+		SPI0WritePageRegByte(0x04, 0x41, 0x00);
+		slotState = DMR_STATE_TX_END_2;
+		return;
+	}
+
+	if (first)
+	{
+		LedWrite(LED_RED, 1);
+		trxIsTransmitting = true;
+
+		// The PC has made the checksums of its headers and control blocks: the
+		// chip leaves them (0x40 bit 3). Put back by DMR_STATE_TX_END_2, which
+		// writes 0x40 again for receive.
+		if (dmrDataTxPcChecksums())
+		{
+			uint8_t reg40;
+
+			if (SPI0ReadPageRegByte(0x04, 0x40, &reg40) == kStatus_Success)
+			{
+				SPI0WritePageRegByte(0x04, 0x40, (reg40 | 0x08));
+			}
+		}
+	}
+
+	if (SPI0WritePageRegByte(0x04, 0x41, 0x80) != kStatus_Success) // Transmit during next Timeslot
+	{
+		dmrDataTxWritten(false, false); // not taken: nothing goes in the next slot, and the burst goes in the one after
+		slotState = DMR_STATE_DATA_TX_2;
+		return;
+	}
+	whole = (SPI0WritePageRegByteArray(0x02, 0x00, bytes, len) == kStatus_Success);
+	whole = ((SPI0WritePageRegByte(0x04, 0x50, reg50) == kStatus_Success) && whole);
+	dmrDataTxWritten(true, whole);
+
+	if (dmrDataTxIsOn())
+	{
+		slotState = DMR_STATE_DATA_TX_2;
+	}
+	else
+	{
+		trxTransmissionEnabled = false; // the last: no more after it
+		hrc.transmissionEnabled = false;
+		slotState = DMR_STATE_TX_END_2;
+	}
+}
+
 void hrc6000TimeslotInterruptHandler(void)
 {
 	//this check needs to be immediately at the start of the ISR to try to keep the Tx Burst length as close as possible to 30ms.
@@ -1463,6 +1596,8 @@ void hrc6000TimeslotInterruptHandler(void)
 	{
 		hrc6000RxInterruptHandler();
 	}
+
+	slotCount++; // KD7YCX
 
 	uint8_t reg0x52;
 	bool reg52Result = (SPI0ReadPageRegByte(0x04, 0x52, &reg0x52) == kStatus_Success);  // Read CACH Register to get the timecode (TS number)
@@ -1687,6 +1822,11 @@ void hrc6000TimeslotInterruptHandler(void)
 			break;
 
 		case DMR_STATE_TX_START_1: // Start TX (second step)
+			if (dmrDataTxIsOn()) // KD7YCX: the Companion's data bursts, in place of a voice call
+			{
+				hrc6000SendDataBurst(true);
+				break;
+			}
 			LedWrite(LED_RED, 1); // for repeater wakeup
 			hrc6000SendPcOrTgLCHeader();
 			SPI0WritePageRegByte(0x04, 0x41, 0x80);    // Transmit during next Timeslot
@@ -1860,6 +2000,18 @@ void hrc6000TimeslotInterruptHandler(void)
 			slotState = DMR_STATE_RX_1;
 			hrc.isWaking = WAKING_MODE_NONE;
 			trxIsTransmitting = false;
+			break;
+
+		case DMR_STATE_DATA_TX_1: // KD7YCX: the Companion's next data burst
+			hrc6000SendDataBurst(false);
+			break;
+
+		case DMR_STATE_DATA_TX_2: // KD7YCX: the slot between two of its bursts: not ours
+			if (SPI0WritePageRegByte(0x04, 0x41, 0x00) != kStatus_Success) // Do nothing on the next TS
+			{
+				dmrDataTxMissedWrite(); // the chip may send the last burst again
+			}
+			slotState = DMR_STATE_DATA_TX_1;
 			break;
 
 		case DMR_STATE_REPEATER_WAKE_1:
@@ -2560,7 +2712,7 @@ static void hrc6000Tick(void)
 			hrc.dmrMonitorCapturedTimeout = hrc6000GetTSTimeoutValue();
 
 			// We're still receiving something, maybe from the other TS, hence start to dance between both TS.
-			if (((nonVolatileSettings.dmrCcTsFilter & DMR_TS_FILTER_PATTERN) == 0) &&
+			if ((hrc6000TimeSlotIsHeld() == false) &&
 					((slotState == DMR_STATE_RX_1) || (slotState == DMR_STATE_RX_2)))
 			{
 				hrc.skipOneTS = true;
@@ -2583,6 +2735,21 @@ static void hrc6000Tick(void)
 					monitorModeData.dmrIsValid = false;
 				}
 			}
+		}
+	}
+
+	// KD7YCX: a slot picked by hand with the TS filter off, while the radio
+	// was listening to the other one: it had gone there by itself, or the pick
+	// was noted after the resync that came with it (star toggles the slot, then
+	// notes the pick), which only swapped slots. Drop that swap and lock again
+	// on the slot picked, the way a pick is taken with the filter on.
+	if ((currentRadioDevice->trxDMRModeRx == DMR_MODE_RMO) && (hrc.transmissionEnabled == false) && hrc6000TimeSlotIsPickedByHand())
+	{
+		hrc.skipOneTS = false;
+
+		if ((hrc.tsAgreed == TS_IS_LOCKED) && (hrc.tsLockedTS != -1) && (hrc.tsLockedTS != trxGetDMRTimeSlot()))
+		{
+			HRC6000ResyncTimeSlot();
 		}
 	}
 
@@ -2655,7 +2822,7 @@ void HRC6000ResyncTimeSlot(void)
 		{
 			// If we are in RMO mode, without TS filtering, and currently receiving, toggles the active TS.
 			if ((currentRadioDevice->trxDMRModeRx == DMR_MODE_RMO) && (dmrMonitorCapturedTS != -1) && (hrc.dmrMonitorCapturedTimeout > 0) &&
-					((nonVolatileSettings.dmrCcTsFilter & DMR_TS_FILTER_PATTERN) == 0) &&
+					(hrc6000TimeSlotIsHeld() == false) &&
 					((slotState == DMR_STATE_RX_1) || (slotState == DMR_STATE_RX_2)))
 			{
 				hrc.skipOneTS = true;
@@ -2691,6 +2858,17 @@ uint32_t HRC6000GetReceivedTgOrPcId(void)
 uint32_t HRC6000GetReceivedSrcId(void)
 {
 	return hrc.receivedSrcId;
+}
+
+// KD7YCX: a voice frame came in the last second, the time after which the
+// caller's end beep is due (QSODATA_RX_BEEP_TIMER_TIMEOUT). Read only, for the
+// USB link's CALL (aprsKissRadio.c), in place of the caller beep's flags, which
+// are not raised again for a talker whose radio sends no talker alias when
+// they follow another without a pause, or key again within 2.4 s of their own
+// last over: the LC is the one already seen (previousLCBuf).
+bool HRC6000VoiceIsRecent(void)
+{
+	return (hrc.qsoDataTimeout > QSODATA_RX_BEEP_TIMER_TIMEOUT);
 }
 
 void HRC6000ClearTimecodeSynchronisation(void)

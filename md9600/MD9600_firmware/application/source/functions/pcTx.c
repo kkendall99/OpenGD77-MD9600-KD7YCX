@@ -61,7 +61,7 @@
 //
 // A transmission the PC has left on is ended by the radio: no sound for a
 // second and a half (the program has stopped, the cable is out), the
-// channel's time-out timer (five minutes when the channel has none), the end
+// time-out timer (the radio's own, or the channel's when shorter: txLimit.h), the end
 // of the companion's session, or the first touch of the radio's own keys,
 // PTT or knob: the person at the radio always wins.
 //
@@ -89,6 +89,7 @@
 #include "functions/pcTx.h"
 #include "functions/ticks.h"
 #include "functions/trx.h"
+#include "functions/txLimit.h"
 #include "hardware/HR-C6000.h"
 #include "interfaces/hr-c6000_spi.h"
 #include "user_interface/menuSystem.h"
@@ -100,7 +101,6 @@
 #define PT_HIGH           3200U  // 400ms waiting: skip back to PT_PRIME_FIRST
 #define PT_RAMP            560U  // samples for the pin's average to rise to the middle, or fall: 70ms
 #define PT_SILENT_MS      1500U  // no frame this long: the PC has stopped
-#define PT_LONGEST_MS   300000U  // five minutes, on a channel without a time-out timer
 #define PT_STOP_MS        1000U  // the longest a stop may take before the radio unkeys regardless
 #define PT_CODEC_E0       0x8BU  // microphone off (bit 6), the C6000's second input on (bit 1)
 #define PT_START_MS       1000U  // the transmit screen not up and keyed by then: the PTT was not taken
@@ -667,7 +667,7 @@ void pcTxTick(uint32_t now, bool sessionOn)
 	}
 	else if (ptStopping == false)
 	{
-		uint32_t longest = ((currentChannelData->tot != 0U) ? (currentChannelData->tot * 15000U) : PT_LONGEST_MS);
+		uint32_t longest = ((uint32_t) txLimitNow() * 1000U); // the radio's own time-out timer, or the channel's when it is shorter (txLimit.h)
 
 		if ((now - ptKeyedAt) >= longest)
 		{

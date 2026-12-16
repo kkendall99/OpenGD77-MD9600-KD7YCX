@@ -87,6 +87,7 @@ static CodeplugCSSTypes_t toneScanType = CSS_TYPE_CTCSS;
 static CodeplugCSSTypes_t toneScanCSS = CSS_TYPE_NONE; // Here, CSS_NONE means *ALL* CSS types
 static uint16_t prevCSSTone = (CODEPLUG_CSS_TONE_NONE - 1);
 static struct_codeplugChannel_t *toneScanChannelData = NULL; // the VFO's or the channel screen's: where the tone scan runs (KD7YCX)
+static bool     reverseVFOLatched;   // reverse repeater kept on for the USB link, where SK1 and SK2 hold it only while they are down (KD7YCX)
 static uint32_t toneScanInputFreq;   // the frequency the tone scan listens on, a repeater's input; 0 for the channel's own (KD7YCX)
 static uint32_t toneScanBackRxFreq;  // the receive and transmit frequencies the radio had before, to go back to
 static uint32_t toneScanBackTxFreq;
@@ -178,6 +179,7 @@ menuStatus_t uiVFOMode(uiEvent_t *ev, bool isFirstRun)
 
 		uiDataGlobal.isDisplayingQSOData = false;
 		uiDataGlobal.reverseRepeaterVFO = false;
+		reverseVFOLatched = false;
 		settingsSet(nonVolatileSettings.initialMenuNumber, (uint8_t) UI_VFO_MODE);
 		uiDataGlobal.displayQSOStatePrev = QSO_DISPLAY_IDLE;
 		currentChannelData = &settingsVFOChannel[nonVolatileSettings.currentVFONumber];
@@ -997,6 +999,7 @@ static void handleEvent(uiEvent_t *ev)
 	{
 		uiDataGlobal.displayChannelSettings = false;
 		uiDataGlobal.reverseRepeaterVFO = false;
+		reverseVFOLatched = false;
 		return;
 	}
 
@@ -1078,7 +1081,7 @@ static void handleEvent(uiEvent_t *ev)
 			}
 			return;
 		}
-		else if ((uiDataGlobal.reverseRepeaterVFO == true) && ((BUTTONCHECK_DOWN(ev, BUTTON_SK1) == 0) || (BUTTONCHECK_DOWN(ev, BUTTON_SK2) == 0)))
+		else if ((uiDataGlobal.reverseRepeaterVFO == true) && (reverseVFOLatched == false) && ((BUTTONCHECK_DOWN(ev, BUTTON_SK1) == 0) || (BUTTONCHECK_DOWN(ev, BUTTON_SK2) == 0)))
 		{
 			trxSetFrequency(currentChannelData->rxFreq, currentChannelData->txFreq, (((currentChannelData->chMode == RADIO_MODE_DIGITAL) && codeplugChannelGetFlag(currentChannelData, CHANNEL_FLAG_FORCE_DMO)) ? DMR_MODE_DMO : DMR_MODE_AUTO));
 			uiDataGlobal.reverseRepeaterVFO = false;
@@ -1120,7 +1123,7 @@ static void handleEvent(uiEvent_t *ev)
 			}
 
 			// Leaving Channel Details disable reverse repeater feature
-			if (uiDataGlobal.reverseRepeaterVFO)
+			if (uiDataGlobal.reverseRepeaterVFO && (reverseVFOLatched == false))
 			{
 				trxSetFrequency(currentChannelData->rxFreq, currentChannelData->txFreq, (((currentChannelData->chMode == RADIO_MODE_DIGITAL) && codeplugChannelGetFlag(currentChannelData, CHANNEL_FLAG_FORCE_DMO)) ? DMR_MODE_DMO : DMR_MODE_AUTO));
 				uiDataGlobal.reverseRepeaterVFO = false;
@@ -3278,6 +3281,74 @@ bool uiVFOModeToneScanStart(uint32_t inputFreq, uint16_t fromTone, bool keepTxTo
 		toneScanInputFreq = inputFreq;
 		trxSetFrequency(inputFreq, toneScanBackTxFreq, DMR_MODE_AUTO);
 	}
+	return true;
+}
+
+// Reverse repeater on the VFO, kept on for the USB link (the Input key of the
+// OpenGD77 Companion): what SK1 and SK2 held together do for as long as they
+// are held. The receiver on the frequency the VFO transmits on, the
+// transmitter on the one it listened on; the screen shows them so. (KD7YCX)
+void uiVFOModeSetReverse(bool on)
+{
+	if (on)
+	{
+		trxSetFrequency(currentChannelData->txFreq, currentChannelData->rxFreq, DMR_MODE_DMO);// Swap Tx and Rx freqs but force DMR Active mode
+	}
+	else
+	{
+		trxSetFrequency(currentChannelData->rxFreq, currentChannelData->txFreq, (((currentChannelData->chMode == RADIO_MODE_DIGITAL) && codeplugChannelGetFlag(currentChannelData, CHANNEL_FLAG_FORCE_DMO)) ? DMR_MODE_DMO : DMR_MODE_AUTO));
+	}
+
+	uiDataGlobal.reverseRepeaterVFO = on;
+	reverseVFOLatched = on;
+	uiDataGlobal.displayQSOState = QSO_DISPLAY_DEFAULT_SCREEN;
+	uiVFOModeUpdateScreen(0);
+}
+
+// Whether the VFO is reversed now. Kept on for the USB link, it has ended when
+// anything has tuned the VFO since (the knob, a frequency typed, TUNE): the
+// radio is then no longer on the swapped pair, and the screen is drawn again.
+bool uiVFOModeReverseIsOn(void)
+{
+	if (uiDataGlobal.reverseRepeaterVFO && reverseVFOLatched)
+	{
+		uint32_t rx;
+		uint32_t tx;
+
+		trxGetFrequencies(&rx, &tx);
+		if ((rx != currentChannelData->txFreq) || (tx != currentChannelData->rxFreq))
+		{
+			uiDataGlobal.reverseRepeaterVFO = false;
+			reverseVFOLatched = false;
+			uiDataGlobal.displayQSOState = QSO_DISPLAY_DEFAULT_SCREEN;
+		}
+	}
+
+	return uiDataGlobal.reverseRepeaterVFO;
+}
+
+// Whether the scan the VFO runs has a way to go: its frequency scan and the
+// scan for a tone have, the dual watch and the sweep have not (KD7YCX).
+bool uiVFOModeScanHasDirection(void)
+{
+	return (uiDataGlobal.Scan.toneActive ||
+			(uiDataGlobal.Scan.active && (screenOperationMode[nonVolatileSettings.currentVFONumber] == VFO_SCREEN_OPERATION_SCAN)));
+}
+
+// The VFO's scan on from a frequency it has stopped on, as Up does there: for
+// the USB link. False unless that scan is stopped on a signal (KD7YCX).
+bool uiVFOModeScanMoveOn(void)
+{
+	if ((uiDataGlobal.Scan.active == false) || (uiDataGlobal.Scan.state != SCAN_STATE_PAUSED) ||
+			(screenOperationMode[nonVolatileSettings.currentVFONumber] != VFO_SCREEN_OPERATION_SCAN))
+	{
+		return false;
+	}
+
+	stepFrequency(VFO_FREQ_STEP_TABLE[(currentChannelData->VFOflag5 >> 4)] * uiDataGlobal.Scan.direction);
+	uiDataGlobal.Scan.timer.timeout = 500;
+	uiDataGlobal.Scan.state = SCAN_STATE_SCANNING;
+	uiVFOModeUpdateScreen(0);
 	return true;
 }
 

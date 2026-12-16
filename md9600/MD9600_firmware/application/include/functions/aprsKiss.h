@@ -63,8 +63,25 @@
 // command 09), SCAN tone in= (on a repeater's input), and CHANNEL, NEWCH and
 // EDITCH say a channel's transmit power (pw). 13: WATCH sets Channel Watch's
 // channel and whether it is on (channelWatch.c), and the tone scans wanted
-// (scan), and INFO says them (watch, watchon, watchscan, watchwhy).
-#define APRS_KISS_LINK_VERSION 13
+// (scan), and INFO says them (watch, watchon, watchscan, watchwhy). 14: CALL
+// says who is talking on DMR (id, tg or pc, ts, name) and CALL end when they
+// stop, and INFO says the radio's own DMR ID on DMR (myid). 15: DMR data
+// bursts, the stuff of text messages: every one the radio hears goes to the PC
+// (command 0A), and the bursts the PC hands over (command 0B) are sent on the
+// channel, answered with DMRTX (dmrData.c). 16: DCON sets whether the radio
+// starts by itself when its DC supply comes back, and INFO says so when it
+// does (dcon=1). 17: TRACK moves the VFO the radio is on to a receive and a
+// transmit frequency and touches nothing else, for the PC following a
+// satellite's Doppler shift; Channel Watch stands down while it is followed.
+// 18: INPUT switches reverse repeater on and off (the radio on a repeater's
+// input, as # held does) and INFO says so while it is on (rev=1); SCAN up and
+// SCAN down set which way a scan goes and move it on from a channel it has
+// stopped on, and STAT says when it goes downwards (dir=-1). 19: TOT sets the
+// radio's own time-out timer (60, 120, 180 or 300 seconds, never off:
+// functions/txLimit.h) and LATCH the PTT latch, and INFO says both (tot,
+// latch=1). 20: STAT ends with the radio's temperature (t=, tenths of a
+// degree Celsius).
+#define APRS_KISS_LINK_VERSION 20
 
 // Interrupt context, from CDC_Receive_FS(), for every USB packet that is not for
 // the hotspot and does not continue a CPS request. Returns true when the packet
@@ -98,6 +115,12 @@ bool aprsKissLinkIsOn(void);
 // HELLO within the last 35 seconds). It acknowledges the messages addressed to
 // this station itself, so the radio leaves that to it.
 bool aprsKissCompanionIsOn(void);
+
+// (MD-9600 port) True for 15 seconds after each TRACK the radio obeyed: the
+// companion is following a satellite with the radio and repeats the request
+// at least every 5 seconds. Channel Watch makes no visit while this is true:
+// one would take the radio off the satellite in the middle of a pass.
+bool aprsKissIsTracked(void);
 
 // For the diagnostics page: "off", "on" (by the USB KISS setting), "PC" (a
 // program said HELLO), "CPS" (paused for the CPS) or "HS" (hotspot mode); and

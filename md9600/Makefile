@@ -7,6 +7,7 @@
 #   make all-hw        build all four
 #   make hosttest      run the decoders and the Logs screens on this PC against generated signals
 #   make radiosim      build the simulated radio that the companion's tests talk to
+#   make satcheck      the radio's satellite arithmetic on this PC, for the companion's Satellites tests
 #   make release       test, build all four from a clean tree and stage them, zipped, for publishing
 #   make clean
 #
@@ -30,7 +31,7 @@ $(error HW must be 1, 2, 4 or 5 (there is no MD-9600 hardware revision 3))
 endif
 
 ifeq ($(wildcard $(CC)),)
-ifeq ($(filter clean hosttest radiosim,$(MAKECMDGOALS)),)
+ifeq ($(filter clean hosttest radiosim satcheck,$(MAKECMDGOALS)),)
 $(error No compiler at $(CC). Run ../scripts/fetch-toolchain.sh once, or pass TOOLCHAIN=<folder holding arm-none-eabi-gcc>)
 endif
 endif
@@ -46,7 +47,7 @@ endif
 #                    The last character is "+" when files under md9600/ differ
 #                    from that commit. Outside a git checkout (a source zip) it
 #                    is the edition version instead.
-EDITION_VERSION := 1.8
+EDITION_VERSION := 1.9
 GITVERSION      := $(shell h=$$(git rev-parse --short=7 HEAD 2>/dev/null) || { echo v$(EDITION_VERSION); exit 0; }; \
                      if git diff --quiet HEAD -- . 2>/dev/null; then echo $$h; else echo "$${h%?}+"; fi)
 
@@ -100,7 +101,7 @@ LDFLAGS := $(MCU) -T$(FW)/STM32F405VGTX_FLASH.ld --specs=nosys.specs --specs=nan
            -Wl,-Map=$(TARGET).map -Wl,--gc-sections -static \
            -Wl,--start-group -lc -lm -Wl,--end-group
 
-.PHONY: all all-hw hosttest radiosim release clean
+.PHONY: all all-hw hosttest radiosim satcheck release clean
 all: $(OUTBIN)
 
 # The files that show the version are recompiled whenever it changes, which
@@ -174,6 +175,7 @@ HOSTTEST_SRC := hosttest/test_aprs.c \
 	$(FW)/application/source/functions/pcTx.c \
 	$(FW)/application/source/functions/channelWatch.c \
 	$(FW)/application/source/functions/bandScan.c \
+	$(FW)/application/source/functions/dmrData.c \
 	$(FW)/USB_DEVICE/App/usbd_cdc_if.c
 
 hosttest: $(HOSTTEST_BIN)
@@ -191,6 +193,19 @@ $(RADIOSIM_BIN): $(HOSTTEST_SRC) hosttest/radiosim.c $(shell find hosttest/stubs
 	$(HOSTCC) -std=gnu11 -O1 -g -Wall -Wno-format -Wno-format-truncation -Wno-unused-function \
 		-DPLATFORM_MD9600 -DMD9600_VERSION_5 -DEDITION_VERSION='"$(EDITION_VERSION)"' -DRADIOSIM -Ihosttest/stubs -I$(FW)/application/include \
 		$(HOSTTEST_SRC) -lm -o $@
+
+# The stock satellite arithmetic (functions/satellite.c) on this PC, driven over
+# stdin and stdout, so that the companion's Satellites tab can be compared with
+# the radio's own Satellite screen. The protocol is at the top of the file.
+SATCHECK_BIN := hosttest/build/satcheck
+
+satcheck: $(SATCHECK_BIN)
+
+$(SATCHECK_BIN): hosttest/satcheck.c $(FW)/application/source/functions/satellite.c $(FW)/application/include/functions/satellite.h
+	@mkdir -p $(dir $@)
+	$(HOSTCC) -std=gnu11 -O1 -g -Wall -Wno-unused-function -Wno-unused-variable \
+		-DPLATFORM_MD9600 -DMD9600_VERSION_5 -D_OPENGD77_PIT_H_ -Ihosttest/stubs -I$(FW)/application/include \
+		hosttest/satcheck.c $(FW)/application/source/functions/satellite.c -lm -o $@
 
 $(HOSTTEST_BIN): $(HOSTTEST_SRC) $(shell find hosttest/stubs -name '*.h')
 	@mkdir -p $(dir $@)

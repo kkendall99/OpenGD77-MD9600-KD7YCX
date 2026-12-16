@@ -41,10 +41,26 @@
 //                  the radio's receiver, or let go), air=n,hz,dBm (a carrier
 //                  for the band scan to find, in place n of 0 to 5; hz 0
 //                  takes it away; the noise floor reads -120), tot=n (the
-//                  channel's time-out timer, in 15 seconds, 0 for none). The
+//                  channel's time-out timer, in 15 seconds, 0 for none),
+//                  talker=id,to,ts,name (a station talking on DMR, as the
+//                  radio's screen names it: to is the talk group, or p and
+//                  the ID called for a private call, ts 1 or 2, the name to
+//                  the end and may be left out with its comma; talker= for
+//                  nobody; heard on DMR only), myid=n (the radio's own DMR
+//                  ID), dmrrpt=0|1 (the channel is a repeater's: a data
+//                  transmission wakes it first), dmrwake=1|0 (the repeater
+//                  answers the wake-up, or does not). The
 //                  zones and channels are the stand-in codeplug at the top of
 //                  test_aprs.c; its scan goes to the zone's next channel
 //                  every 60ms
+//     B bursts     DMR data bursts the radio hears on its channel, one every
+//                  60ms, each: the kind as the chip names it (2 terminator,
+//                  3 control block, 6 data header, 7 half-rate block, 8
+//                  three-quarter-rate block, 10 full-rate block), the flags
+//                  of the 0A frame's byte 1 (bit 0 TS2, bit 1 checksum wrong,
+//                  bit 2 a repeater's), and the burst's bytes: 12, 18 or 24 as
+//                  the kind has them. Heard on DMR only, by the firmware's
+//                  own rules
 //     Q            the end
 //
 //   From radiosim
@@ -61,6 +77,9 @@
 //                  halved on the way, so full scale there is 280. With
 //                  menu=1 (Radio Setup open, which keeps the PTT for itself)
 //                  the transmit screen does not come up for it on DMR
+//     M bursts     the radio has finished a DMR data transmission: what
+//                  it put on the air, burst by burst, as the 0B frame gives
+//                  them (the value for register 0x50, a length, the bytes)
 //     E text       something went wrong inside the simulated radio
 //     K ms         (4 bytes) the command is done; the clock now
 //
@@ -222,6 +241,8 @@ static void rsReportTransmission(void)
 	simTxLogLen = 0;
 }
 
+static void rsReportDmrData(void);
+
 static bool rsWasSending = false;
 static bool rsWasPlaying = false;
 
@@ -255,6 +276,55 @@ static void rsPass(void)
 		rsWasSending = false;
 		rsReportTransmission();
 		audioLen = 0; // the transmitter records into the same buffer
+	}
+
+	rsReportDmrData();
+}
+
+// A DMR data transmission over: what went on the air, for the driver.
+static void rsReportDmrData(void)
+{
+	static uint8_t out[SIM_DD_SENT_MAX * (2 + DMR_DATA_BURST_MAX)];
+	int len = 0;
+
+	if ((simDdSlot != SIM_DD_IDLE) || (simDdSentCount == 0))
+	{
+		return;
+	}
+	for (int i = 0; i < simDdSentCount; i++)
+	{
+		int n = (2 + simDdSent[i][1]);
+
+		memcpy(&out[len], simDdSent[i], (size_t) n);
+		len += n;
+	}
+	simDdSentCount = 0;
+	rsSend('M', out, len);
+}
+
+// "B": bursts heard, one every 60ms (every other slot, as a station sends them).
+static void rsBursts(const uint8_t *data, int len)
+{
+	int at = 0;
+
+	while (at < len)
+	{
+		int kind = data[at];
+		int n = dmrDataBurstLength((uint8_t) kind);
+
+		if ((n == 0) || ((at + 2 + n) > len))
+		{
+			static const char why[] = "B: expected kind, flags and the kind's 12, 18 or 24 bytes, for each burst";
+
+			rsSend('E', why, (int) strlen(why));
+			return;
+		}
+		simDdHear(kind, data[at + 1], &data[at + 2]);
+		at += (2 + n);
+		for (int i = 0; i < 60; i++)
+		{
+			rsPass();
+		}
 	}
 }
 
@@ -297,6 +367,38 @@ static void rsSet(const char *kv)
 	else if (strncmp(kv, "tot=", 4) == 0)
 	{
 		simChannel.tot = (uint8_t) atoi(v);
+	}
+	else if (strncmp(kv, "talker=", 7) == 0)
+	{
+		// id,to,ts,name: a station talking on DMR; to is p and an ID for a private call.
+		unsigned long id = 0;
+		unsigned long to = 0;
+		int slot = 1;
+		int used = 0;
+		bool pc = (strchr(v, ',') != NULL) && (strchr(v, ',')[1] == 'p');
+		int got = (pc ? sscanf(v, "%lu,p%lu,%d%n", &id, &to, &slot, &used) : sscanf(v, "%lu,%lu,%d%n", &id, &to, &slot, &used));
+
+		simTalkerUp = ((got == 3) && (id != 0));
+		if (simTalkerUp)
+		{
+			simTalkerId = (uint32_t) id;
+			simTalkerTo = (uint32_t) to;
+			simTalkerPc = pc;
+			simTalkerSlot = slot;
+			snprintf(simTalkerName, sizeof(simTalkerName), "%s", ((v[used] == ',') ? &v[used + 1] : ""));
+		}
+	}
+	else if (strncmp(kv, "myid=", 5) == 0)
+	{
+		simOwnDmrId = (uint32_t) strtoul(v, NULL, 10);
+	}
+	else if (strncmp(kv, "dmrrpt=", 7) == 0)
+	{
+		simDdRepeater = (*v == '1');
+	}
+	else if (strncmp(kv, "dmrwake=", 8) == 0)
+	{
+		simDdRepeaterAnswers = (*v == '1');
 	}
 	else if (strncmp(kv, "mode=", 5) == 0)
 	{
@@ -574,6 +676,10 @@ int main(void)
 
 			case 'S':
 				rsSet((const char *) data);
+				break;
+
+			case 'B':
+				rsBursts(data, len);
 				break;
 
 			case 'Q':

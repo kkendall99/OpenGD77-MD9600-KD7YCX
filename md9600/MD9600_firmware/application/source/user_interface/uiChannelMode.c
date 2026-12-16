@@ -1500,18 +1500,7 @@ static void handleEvent(uiEvent_t *ev)
 		}
 		else if (KEYCHECK_LONGDOWN(ev->keys, KEY_HASH) && (KEYCHECK_LONGDOWN_REPEAT(ev->keys, KEY_HASH) == false))
 		{
-			uiDataGlobal.talkaround = false; // Talkaround and reverseRepeater are mutually exclusive.
-			uiDataGlobal.reverseRepeaterChannel = !uiDataGlobal.reverseRepeaterChannel;
-
-			uint32_t rxFreq = (uiDataGlobal.reverseRepeaterChannel ? currentChannelData->txFreq : currentChannelData->rxFreq);
-			uint32_t txFreq = (uiDataGlobal.reverseRepeaterChannel ? currentChannelData->rxFreq : currentChannelData->txFreq);
-
-			// If reverseRepeater mode is enabled (and mode is DIGITAL), force to DMR Active mode.
-			trxSetFrequency(rxFreq, txFreq, (((currentChannelData->chMode == RADIO_MODE_DIGITAL) && (uiDataGlobal.reverseRepeaterChannel || codeplugChannelGetFlag(currentChannelData, CHANNEL_FLAG_FORCE_DMO))) ? DMR_MODE_DMO : DMR_MODE_AUTO));
-
-			announceItem(PROMPT_SEQUENCE_CHANNEL_NAME_AND_CONTACT_OR_VFO_FREQ_AND_MODE, PROMPT_THRESHOLD_NEVER_PLAY_IMMEDIATELY);
-			uiDataGlobal.displayQSOState = QSO_DISPLAY_DEFAULT_SCREEN;
-			uiChannelModeUpdateScreen(0);
+			uiChannelModeSetReverse(!uiDataGlobal.reverseRepeaterChannel); // shared with the USB link (KD7YCX)
 			return;
 		}
 		else if (
@@ -2904,6 +2893,29 @@ bool uiChannelModeScanMoveOn(bool nuisance)
 	uiDataGlobal.Scan.timer.timeout = SCAN_SKIP_CHANNEL_INTERVAL;	//force scan to continue;
 	uiDataGlobal.Scan.state = SCAN_STATE_SCANNING;
 	return true;
+}
+
+// Reverse repeater on or off, as # held does: the radio listens on the
+// frequency the channel transmits on, a repeater's input, and transmits on the
+// one it listened on, on every channel it comes to until it is switched off.
+// For the USB link as well: the Input key of the OpenGD77 Companion. (KD7YCX)
+void uiChannelModeSetReverse(bool on)
+{
+	uint32_t rxFreq;
+	uint32_t txFreq;
+
+	uiDataGlobal.talkaround = false; // Talkaround and reverseRepeater are mutually exclusive.
+	uiDataGlobal.reverseRepeaterChannel = on;
+
+	rxFreq = (uiDataGlobal.reverseRepeaterChannel ? currentChannelData->txFreq : currentChannelData->rxFreq);
+	txFreq = (uiDataGlobal.reverseRepeaterChannel ? currentChannelData->rxFreq : currentChannelData->txFreq);
+
+	// If reverseRepeater mode is enabled (and mode is DIGITAL), force to DMR Active mode.
+	trxSetFrequency(rxFreq, txFreq, (((currentChannelData->chMode == RADIO_MODE_DIGITAL) && (uiDataGlobal.reverseRepeaterChannel || codeplugChannelGetFlag(currentChannelData, CHANNEL_FLAG_FORCE_DMO))) ? DMR_MODE_DMO : DMR_MODE_AUTO));
+
+	announceItem(PROMPT_SEQUENCE_CHANNEL_NAME_AND_CONTACT_OR_VFO_FREQ_AND_MODE, PROMPT_THRESHOLD_NEVER_PLAY_IMMEDIATELY);
+	uiDataGlobal.displayQSOState = QSO_DISPLAY_DEFAULT_SCREEN;
+	uiChannelModeUpdateScreen(0);
 }
 
 // A channel's skip flags have been set or cleared for the PC (KD7YCX). The

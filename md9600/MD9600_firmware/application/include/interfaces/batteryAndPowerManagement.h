@@ -33,6 +33,11 @@
 
 #if defined(PLATFORM_MD9600)
 #define RADIO_IN_STANDBY_FLAG_PATTERN  0x00FF
+// (MD-9600 port) Switched off with the power key while BIT_POWER_ON_WITH_DC was
+// set: standby as above, until the key or until the DC supply has been away
+// and come back. The choice rides in the pattern because the settings are in
+// the SPI flash, which applicationStandbyPowerLoop() runs too early to read.
+#define RADIO_IN_STANDBY_WAKE_ON_DC_PATTERN  0xDCFF
 #endif
 
 extern volatile int batteryVoltage;

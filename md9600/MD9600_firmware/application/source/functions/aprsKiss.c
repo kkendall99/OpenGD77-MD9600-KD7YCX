@@ -62,8 +62,17 @@
 //  The lights and the meter. During a HELLO session the radio's green and red
 //  lights, its signal meter and its power setting are looked at every 25ms and
 //  sent as STAT: at once when a light changes, ten times a second while the
-//  meter moves, once a second when nothing does. Never while the CPS is asking
+//  meter moves, once a second when nothing does. Each ends with the radio's
+//  temperature (t=, tenths of a degree Celsius). Never while the CPS is asking
 //  for something, and only a change while a packet of the radio's own goes out.
+//
+//  Who is talking on DMR. During a HELLO session the talker the radio's own
+//  screen shows is looked at with the lights, every 25ms, and told as CALL:
+//  when they come up, when their ID, talk group, slot or name changes (the
+//  name their radio sends comes a second or so in), and CALL end when they
+//  stop. It is the newest state, not a queue: what goes when the port is free
+//  is who is talking then. After INFO, so that the channel a scan has stopped
+//  on is told first, and before packets and sound.
 //
 //  The radio's sound. The companion asks for it (AUDIO on) and is sent what
 //  the radio is playing, FM or DMR, as frames of a command of their own (7): a
@@ -98,9 +107,11 @@
 #include "functions/aprsDecode.h"
 #include "functions/bandScan.h"
 #include "functions/channelWatch.h"
+#include "functions/dmrData.h"
 #include "functions/settings.h"
 #include "functions/ticks.h"
 #include "functions/trx.h"
+#include "functions/txLimit.h"
 #include "functions/usbAudio.h"
 #include "functions/pcTx.h"
 #include "usb/usb_com.h"
@@ -117,11 +128,14 @@
 #define KISS_CMD_AUDIO          0x07  // to the PC only: what the radio is playing (usbAudio.h)
 #define KISS_CMD_PC_SOUND       0x08  // from the PC only: its sound, for the transmitter (pcTx.h)
 #define KISS_CMD_SWEEP          0x09  // to the PC only: readings of the band scan (bandScan.h)
+#define KISS_CMD_DMR_HEARD      0x0A  // to the PC only: DMR data bursts heard (dmrData.h)
+#define KISS_CMD_DMR_SEND       0x0B  // from the PC only: DMR data bursts to send (dmrData.h)
 #define KISS_CMD_RETURN         0xFF
 
 #define KISS_QUEUE_SIZE         512U  // frames from the PC waiting to go on the air
 #define KISS_FRAME_MAX          254   // the longest frame either way: the decoder's limit without the checksum
 #define KISS_TOO_LONG           255   // a queued frame's length when it was longer than that; its bytes are not kept
+#define KISS_TRACK_HOLD_MS      15000U // the radio counts as followed (TRACK) this long after the last one: the companion repeats it every 5 seconds
 #define KISS_CTL_SIZE           336   // a companion message from the PC: the longest, a TGLISTSET of 32 talk groups of 8 figures and a name of 16, is 328
 
 #define KISS_RX_STALE_MS        1000U  // a frame left unfinished this long is thrown away
@@ -144,6 +158,7 @@
 #define KISS_STAT_REFRESH_MS    1000U  // and when nothing has: a STAT the PC missed is put right within a second
 #define KISS_STAT_CPS_QUIET_MS  1000U  // no STAT this long after a CPS request, so that its answer does not find the port busy
 #define KISS_AUDIO_AWAY_MS      200U   // the main loop away this long: the sound that waited is too old to send
+#define KISS_CALL_HOLD_MS       200U   // a talker gone this long has stopped: the Last Heard list takes a pass of the main loop to follow a new one
 
 #define KISS_PERSIST_DEFAULT    63     // the KISS defaults: transmit in a free slot with probability 64/256,
 #define KISS_SLOT_DEFAULT       10     // slots of 100ms
@@ -164,7 +179,8 @@ typedef enum
 	RX_TO_CTL,
 	RX_TO_PARAM,
 	RX_TO_BYE,    // a companion message while the last is unread: only BYE is taken
-	RX_TO_SOUND   // the PC's sound: byte by byte to pcTx.c
+	RX_TO_SOUND,  // the PC's sound: byte by byte to pcTx.c
+	RX_TO_DMR     // DMR data bursts to send: byte by byte to dmrData.c
 } kissRxTarget_t;
 
 typedef enum
@@ -181,6 +197,17 @@ typedef enum
 	KTX_WAIT_CLEAR,
 	KTX_SENDING
 } kissTxState_t;
+
+// Who is talking on DMR, as CALL tells it.
+typedef struct
+{
+	uint32_t id;    // the caller's DMR ID
+	uint32_t to;    // the talk group, or the ID a private call is for
+	uint32_t name;  // kissNameHash() of the name the radio gives them
+	uint8_t  slot;  // 1 or 2
+	bool     pc;    // a private call
+	bool     up;    // false: nobody, CALL end
+} kissCall_t;
 
 // Everything starts at zero, so that none of it adds to the image (dev-instructions 3.3).
 
@@ -238,12 +265,20 @@ static uint32_t          kissInfoTx;                 // the frequency it transmi
 static uint16_t          kissInfoRxTone;             // its tones, as the codeplug holds them
 static uint16_t          kissInfoTxTone;
 static bool              kissInfoToneScan;           // the VFO's scan for a tone is running
+static bool              kissInfoReversed;           // reverse repeater is on: the radio listens where it would transmit
+static bool              kissInfoLatch;              // the PTT latch is on (it is set in the radio's own Radio options too)
 static int16_t           kissInfoWatch;              // Channel Watch's channel, less than 0 when it is off; 0: none
 static uint8_t           kissInfoWatchScan;          // and its tone scans wanted
 static const char       *kissInfoWatchWhy;           // why the last would not start, NULL: it did
+static uint32_t          kissInfoMyId;               // the radio's own DMR ID, on DMR; 0 on FM
 static uint8_t           kissScanSeen;               // the scan as the last look for a new INFO found it
+static kissCall_t        kissCallTold;               // who the companion was last told is talking
+static bool              kissCallPending;            // and it is due a CALL: that has changed
+static uint32_t          kissCallUpAt;               // when a talker was last seen
 static const char       *kissAnswer;                 // "ok" or a refusal, waiting to go to the companion,
 static const char       *kissAnswerTo;               // and the request it answers: SELECT, SCAN, MODE, POWER, SQUELCH, SLOT, TUNE, SKIP, NEWZONE, NEWCH, EDITCH, TGLISTSET, TGNAME, AUDIO or PTT
+static bool              kissTracked;                // the radio obeyed a TRACK,
+static uint32_t          kissTrackedAt;              // then: it counts as followed for KISS_TRACK_HOLD_MS after
 static const char       *kissPttEnded;               // why the radio ended a transmission of the PC's by itself, to be told
 static bool               kissPttDonePending;         // kissPttDone is to be told
 static const char       *kissSweepEnded;             // why the radio ended a band scan by itself, to be told
@@ -253,7 +288,8 @@ static bool              kissStatPending;            // the companion is due a S
 static bool              kissStatRx;                 // the lights and the power as last looked at
 static bool              kissStatTx;
 static int32_t           kissStatPower;
-static uint8_t           kissStatScan;               // KISS_SCAN_OFF, _MOVING or _STOPPED
+static uint8_t           kissStatScan;               // KISS_SCAN_OFF, _MOVING or _STOPPED, with KISS_STAT_SCAN_DOWN while the scan goes downwards
+#define KISS_STAT_SCAN_DOWN 0x10U
 static int16_t           kissStatDbm;                // the strongest reading since the last STAT went
 static bool              kissStatDbmHeld;
 static int16_t           kissStatDbmNow;             // the last reading
@@ -332,6 +368,20 @@ static void kissRxStartBody(uint8_t cmd)
 			pcTxFrameBegin();
 			break;
 
+		case KISS_CMD_DMR_SEND:
+			// Only from the companion, in its session: never from another
+			// program on the setting's link.
+			if (kissHello)
+			{
+				kissRxTarget = RX_TO_DMR;
+				dmrDataRxBegin();
+			}
+			else
+			{
+				kissRxTarget = RX_TO_NOWHERE;
+			}
+			break;
+
 		default:
 			kissRxTarget = RX_TO_NOWHERE;
 			break;
@@ -380,6 +430,10 @@ static void kissRxStore(uint8_t b)
 
 		case RX_TO_SOUND:
 			pcTxFrameByte(kissRxCount, b);
+			break;
+
+		case RX_TO_DMR:
+			dmrDataRxByte(kissRxCount, b);
 			break;
 
 		default:
@@ -434,6 +488,10 @@ static void kissRxEndFrame(void)
 
 		case RX_TO_SOUND:
 			pcTxFrameEnd(kissRxCount);
+			break;
+
+		case RX_TO_DMR:
+			dmrDataRxEnd(kissRxCount);
 			break;
 
 		case RX_TO_PARAM:
@@ -556,6 +614,12 @@ bool aprsKissLinkIsOn(void)
 	}
 
 	return (settingsIsOptionBitSet(BIT_USB_KISS) && (kissCpsPaused == false));
+}
+
+// The radio is being kept on a satellite by the companion (TRACK).
+bool aprsKissIsTracked(void)
+{
+	return (kissHello && kissTracked && ((ticksGetMillis() - kissTrackedAt) < KISS_TRACK_HOLD_MS));
 }
 
 bool aprsKissCompanionIsOn(void)
@@ -718,7 +782,10 @@ static void kissInfoSnapshot(void)
 	kissInfoRxTone = currentChannelData->rxTone;
 	kissInfoTxTone = currentChannelData->txTone;
 	kissInfoToneScan = kissRadioToneScanning();
+	kissInfoReversed = kissRadioReversed();
+	kissInfoLatch = settingsIsOptionBitSet(BIT_PTT_LATCH);
 	kissInfoMode = trxGetMode();
+	kissInfoMyId = ((kissInfoMode != RADIO_MODE_ANALOG) ? kissRadioOwnDmrId() : 0);
 	kissInfoConfig = currentChannelData->aprsConfigIndex;
 	kissInfoWide = kissRadioWide();
 	kissInfoSquelch = (uint8_t) kissRadioSquelch();
@@ -730,6 +797,25 @@ static void kissInfoSnapshot(void)
 	kissInfoWatchWhy = channelWatchScanWhy();
 	kissRadioWhere(&kissInfoZone, &kissInfoChannel, kissInfoName);
 	kissInfoPending = true;
+}
+
+// Whether the radio is not where the last INFO said: another channel or
+// zone, mode, width, squelch, slot, tones, watch or DMR ID.
+static bool kissInfoChanged(void)
+{
+	int zone;
+	int channel;
+	char name[KISS_RADIO_NAME_SIZE];
+	int mode = trxGetMode();
+
+	kissRadioWhere(&zone, &channel, name);
+	return ((currentChannelData->rxFreq != kissInfoFreq) || (mode != kissInfoMode) || (currentChannelData->aprsConfigIndex != kissInfoConfig) ||
+			(currentChannelData->txFreq != kissInfoTx) || (currentChannelData->rxTone != kissInfoRxTone) || (currentChannelData->txTone != kissInfoTxTone) ||
+			(kissRadioToneScanning() != kissInfoToneScan) || (kissRadioReversed() != kissInfoReversed) || (settingsIsOptionBitSet(BIT_PTT_LATCH) != kissInfoLatch) ||
+			(kissRadioWide() != kissInfoWide) || (kissRadioSquelch() != kissInfoSquelch) ||
+			(kissRadioSlot() != kissInfoSlot) || (kissRadioColourCode() != kissInfoColour) || (kissRadioChannelShown() != kissInfoShown) || (kissWatchNow() != kissInfoWatch) || (channelWatchScanWanted() != kissInfoWatchScan) || (channelWatchScanWhy() != kissInfoWatchWhy) ||
+			(((mode != RADIO_MODE_ANALOG) ? kissRadioOwnDmrId() : 0) != kissInfoMyId) ||
+			(zone != kissInfoZone) || (channel != kissInfoChannel) || (strcmp(name, kissInfoName) != 0));
 }
 
 // What follows " key=" in a message from the companion: it ends at the next
@@ -945,10 +1031,10 @@ static int kissPowerField(const char *text)
 }
 
 // A frame from the PC is going out or waiting to: it was written for the
-// channel as it is now.
+// channel as it is now. So is a DMR transmission of the PC's (dmrData.c).
 static bool kissFrameInHand(void)
 {
-	return ((kissTxState != KTX_IDLE) || (kissQueueTail != kissQueueHead));
+	return ((kissTxState != KTX_IDLE) || (kissQueueTail != kissQueueHead) || dmrDataJobInHand());
 }
 
 // The answer to a request that changes the radio: ok, or why not. INFO follows
@@ -970,11 +1056,13 @@ static void kissBye(void)
 	kissHello = false;
 	kissInfoPending = false;
 	kissStatPending = false;
+	kissCallPending = false;
 	kissTxAnswer = NULL;
 	kissAnswer = NULL;
 	kissPttEnded = NULL;
 	kissPttDonePending = false;
 	kissListWhat = LIST_NONE;
+	kissTracked = false;
 	bandScanStop(NULL);
 	kissSweepEnded = NULL;
 }
@@ -1010,6 +1098,8 @@ static void kissHandleCompanionMessage(uint32_t now)
 		// the program may have lost the cable and found it again inside one
 		// session, and shows nothing until it is told.
 		kissStatSentAny = false;
+		kissCallTold.up = false; // and who is talking, which a CALL the same as the last does not change
+		kissCallPending = false;
 		kissCpsPaused = false; // a program that says HELLO has the port, so the CPS has gone
 		kissStatCpsQuiet = false; // and the request just before was its own: asking the radio what it is
 		kissInfoSnapshot();
@@ -1312,6 +1402,40 @@ static void kissHandleCompanionMessage(uint32_t now)
 			kissAnswerWith(kissRadioTune(hz, mode, squelch, txHz, txTone, rxTone, cc, slot));
 		}
 	}
+	else if (kissIsWord(text, "TRACK"))
+	{
+		int rxHz;
+		int txHz;
+		int txTone = KISS_TONE_KEEP; // not said: the tone the VFO sends stays
+
+		// The PC following a satellite's Doppler shift: TRACK rx=437805200
+		// tx=145987300, with txtone=744 for a satellite's arm tone. The VFO the
+		// radio is on goes to the two frequencies and nothing else changes
+		// (kissRadioTrack()). Unlike TUNE it is not refused while a frame of
+		// the PC's waits for a quiet moment: that frame is for the satellite,
+		// and is to go out on the frequency of the moment it leaves. INFO
+		// follows when the frequencies or the tone have changed.
+		kissAnswerTo = "TRACK";
+		if ((kissField(text, "rx", &rxHz) == false) || (kissField(text, "tx", &txHz) == false) || (kissToneField(text, "txtone", &txTone) == false))
+		{
+			kissAnswer = "bad request";
+		}
+		else
+		{
+			const char *why = kissRadioTrack(rxHz, txHz, txTone);
+
+			kissAnswer = ((why != NULL) ? why : "ok");
+			if (why == NULL)
+			{
+				kissTracked = true;
+				kissTrackedAt = ticksGetMillis();
+				if (kissInfoChanged())
+				{
+					kissInfoSnapshot();
+				}
+			}
+		}
+	}
 	else if (kissIsWord(text, "SKIP"))
 	{
 		const char *what = &text[4];
@@ -1363,6 +1487,94 @@ static void kissHandleCompanionMessage(uint32_t now)
 		else
 		{
 			kissAnswerWith(kissRadioSetWatch(channel, (what[1] == 'n'), scan));
+		}
+	}
+	else if (kissIsWord(text, "INPUT"))
+	{
+		const char *what = &text[5];
+
+		while (*what == ' ')
+		{
+			what++;
+		}
+
+		// Link version 18. The radio's own reverse repeater: it listens on the
+		// frequency it transmits on, a repeater's input, and transmits on the
+		// one it listened on. INPUT on, INPUT off; INFO follows, and says it (rev).
+		kissAnswerTo = "INPUT";
+		if (kissIsWord(what, "on") || kissIsWord(what, "off"))
+		{
+			kissAnswerWith(kissRadioReverse(what[1] == 'n'));
+		}
+		else
+		{
+			kissAnswer = "bad request";
+		}
+	}
+	else if (kissIsWord(text, "DCON"))
+	{
+		const char *what = &text[4];
+
+		while (*what == ' ')
+		{
+			what++;
+		}
+
+		// The radio starting by itself when its DC supply comes back, even when
+		// it was switched off with its power key before the supply went: DCON on,
+		// DCON off. Kept in the radio's settings; INFO follows, and says it (dcon).
+		kissAnswerTo = "DCON";
+		if (kissIsWord(what, "on") || kissIsWord(what, "off"))
+		{
+			settingsSetOptionBit(BIT_POWER_ON_WITH_DC, (what[1] == 'n'));
+			kissAnswerWith(NULL);
+		}
+		else
+		{
+			kissAnswer = "bad request";
+		}
+	}
+	else if (kissIsWord(text, "LATCH"))
+	{
+		const char *what = &text[5];
+
+		while (*what == ' ')
+		{
+			what++;
+		}
+
+		// The PTT latch (link version 19): LATCH on, LATCH off. The radio's own
+		// option (Radio options, PTT latch): one press of the PTT starts a
+		// transmission and the next ends it. Kept in the radio's settings;
+		// INFO follows, and says it (latch=1). Switched off while a latched
+		// transmission is going, the main loop ends that transmission.
+		kissAnswerTo = "LATCH";
+		if (kissIsWord(what, "on") || kissIsWord(what, "off"))
+		{
+			settingsSetOptionBit(BIT_PTT_LATCH, (what[1] == 'n'));
+			kissAnswerWith(NULL);
+		}
+		else
+		{
+			kissAnswer = "bad request";
+		}
+	}
+	else if (kissIsWord(text, "TOT"))
+	{
+		int seconds;
+
+		// The radio's own time-out timer (link version 19, functions/txLimit.h):
+		// TOT s=180, one of 60, 120, 180 and 300. There is no off. Kept in the
+		// radio's settings; INFO follows, and says it (tot). A transmission
+		// already going keeps the time it started with.
+		kissAnswerTo = "TOT";
+		if ((kissField(text, "s", &seconds) == false) || (seconds < 0) || (txLimitSetSeconds((uint32_t) seconds) == false))
+		{
+			kissAnswer = "bad request";
+		}
+		else
+		{
+			kissAnswerWith(NULL);
 		}
 	}
 	else if (kissIsWord(text, "AUDIO"))
@@ -1511,6 +1723,14 @@ static void kissHandleCompanionMessage(uint32_t now)
 		else if (kissIsWord(what, "tone"))
 		{
 			ask = KISS_SCAN_ASK_TONE;
+		}
+		else if (kissIsWord(what, "up"))
+		{
+			ask = KISS_SCAN_ASK_UP; // link version 18: the way the scan goes, and on from a channel it has stopped on
+		}
+		else if (kissIsWord(what, "down"))
+		{
+			ask = KISS_SCAN_ASK_DOWN;
 		}
 
 		kissAnswerTo = "SCAN";
@@ -1792,10 +2012,11 @@ static int kissInfoText(char *text, int size)
 
 	// bw, an FM channel's width in kHz, is what the radio's own screen calls
 	// FM (25) or FMN (12.5).
-	n = snprintf(text, size, "INFO v=%d fw=%s call=%s ssid=%u path=%s freq=%lu mode=%s heard=%lu good=%lu lost=%lu zone=%d ch=%d",
+	// tot (link version 19) is the radio's own time-out timer, in seconds.
+	n = snprintf(text, size, "INFO v=%d fw=%s call=%s ssid=%u path=%s freq=%lu mode=%s heard=%lu good=%lu lost=%lu tot=%u zone=%d ch=%d",
 			APRS_KISS_LINK_VERSION, EDITION_VERSION, kissInfoCall, (unsigned) kissInfoSsid, kissInfoPath,
 			(unsigned long) (kissInfoFreq * 10U), ((kissInfoMode != RADIO_MODE_ANALOG) ? "DMR" : (kissInfoWide ? "FM bw=25" : "FM bw=12.5")),
-			(unsigned long) aprsDecodeGetHeard(), (unsigned long) good, (unsigned long) kissLost,
+			(unsigned long) aprsDecodeGetHeard(), (unsigned long) good, (unsigned long) kissLost, (unsigned) txLimitSeconds(),
 			kissInfoZone, kissInfoChannel);
 
 	// The time slot, on DMR; and the channel's number as the radio's screen
@@ -1815,6 +2036,12 @@ static int kissInfoText(char *text, int size)
 		n += snprintf(&text[n], (size_t)(size - n), " cc=%d", (int) kissInfoColour);
 	}
 
+	// The radio's own DMR ID, on DMR: a private call for this station is one to it.
+	if ((kissInfoMyId != 0) && (n < (size - 16)))
+	{
+		n += snprintf(&text[n], (size_t)(size - n), " myid=%lu", (unsigned long) kissInfoMyId);
+	}
+
 	// The squelch, on FM: 1 to 21 as the radio counts it, 0% to 100%.
 	if ((kissInfoSquelch != 0) && (n < (size - 8)))
 	{
@@ -1827,12 +2054,31 @@ static int kissInfoText(char *text, int size)
 		n += snprintf(&text[n], (size_t)(size - n), " au=%d", (usbAudioIsOn() ? 1 : 0));
 	}
 
+	// The radio starts by itself when its DC supply comes back: said only when
+	// it does.
+	if (settingsIsOptionBitSet(BIT_POWER_ON_WITH_DC) && (n < (size - 8)))
+	{
+		n += snprintf(&text[n], (size_t)(size - n), " dcon=1");
+	}
+
+	// The PTT latch (link version 19): said only while it is on.
+	if (kissInfoLatch && (n < (size - 9)))
+	{
+		n += snprintf(&text[n], (size_t)(size - n), " latch=1");
+	}
+
 	// The frequency it transmits on, when it is not the one it listens on
 	// (a repeater's offset), and on FM the tones it has: absent when there
 	// is none, as kissToneText() writes them otherwise.
 	if ((kissInfoTx != 0) && (kissInfoTx != kissInfoFreq) && (n < (size - 16)))
 	{
 		n += snprintf(&text[n], (size_t)(size - n), " tx=%lu", (unsigned long) (kissInfoTx * 10U));
+	}
+	// Reverse repeater is on (link version 18): freq and tx are the channel's
+	// as it is stored, and the radio listens on tx and transmits on freq.
+	if (kissInfoReversed && (n < (size - 8)))
+	{
+		n += snprintf(&text[n], (size_t)(size - n), " rev=1");
 	}
 	if (kissInfoMode == RADIO_MODE_ANALOG)
 	{
@@ -1988,8 +2234,15 @@ static void kissStatSample(uint32_t now)
 
 	kissStatSampleAt = now;
 	kissRadioMeter(&kissStatRx, &kissStatTx, &dBm, &power);
+	// A transmission on a satellite does not use up the hold: the PC sends
+	// no TRACK while the radio transmits, and Channel Watch is not to take
+	// the radio away in the moment after a long over.
+	if (kissStatTx && aprsKissIsTracked())
+	{
+		kissTrackedAt = now;
+	}
 	kissStatPower = power;
-	kissStatScan = (uint8_t) kissRadioScanState();
+	kissStatScan = (uint8_t) (kissRadioScanState() | ((kissRadioScanDirection() < 0) ? KISS_STAT_SCAN_DOWN : 0U));
 	kissStatDbmNow = (int16_t) dBm;
 	kissMeterNote(now, dBm);
 	if ((kissStatDbmHeld == false) || (dBm > kissStatDbm))
@@ -2015,15 +2268,111 @@ static void kissStatSample(uint32_t now)
 	}
 }
 
+// A name in 32 bits, to see that it has changed without keeping it.
+static uint32_t kissNameHash(const char *text)
+{
+	uint32_t h = 2166136261U; // FNV-1a
+
+	while (*text != 0)
+	{
+		h = ((h ^ (uint8_t) *text++) * 16777619U);
+	}
+	return h;
+}
+
+// Who is talking now, as the companion is to be told: 1, a talker, in *call and
+// name; 0, nobody; -1, nobody for less than KISS_CALL_HOLD_MS after a talker
+// the companion was told of, which stands until then. In that moment the DMR
+// code has a new ID that the Last Heard list has not taken yet, and a change
+// of talker is a new CALL with no CALL end between.
+static int kissCallNow(uint32_t now, kissCall_t *call, char *name)
+{
+	int slot = 0;
+
+	memset(call, 0, sizeof(*call));
+	name[0] = 0;
+	if (kissRadioDmrTalker(&call->id, &call->to, &call->pc, &slot, name))
+	{
+		call->up = true;
+		call->slot = (uint8_t) slot;
+		call->name = kissNameHash(name);
+		kissCallUpAt = now;
+		return 1;
+	}
+	name[0] = 0;
+	return ((kissCallTold.up && ((now - kissCallUpAt) < KISS_CALL_HOLD_MS)) ? -1 : 0);
+}
+
+static bool kissCallDiffers(const kissCall_t *a, const kissCall_t *b)
+{
+	return ((a->up != b->up) ||
+			(a->up && ((a->id != b->id) || (a->to != b->to) || (a->pc != b->pc) || (a->slot != b->slot) || (a->name != b->name))));
+}
+
+// Looked at with the lights, every 25ms: is the companion due a CALL.
+static void kissCallSample(uint32_t now)
+{
+	kissCall_t call;
+	char name[KISS_RADIO_TALKER_NAME_SIZE];
+	bool due;
+
+	if (kissCallNow(now, &call, name) < 0)
+	{
+		return; // as it was told, for a moment more
+	}
+
+	due = kissCallDiffers(&call, &kissCallTold);
+	if (due && call.up && (kissCallPending == false) && (kissInfoPending == false) && kissInfoChanged())
+	{
+		// A scan or Channel Watch has just brought the radio here, and the
+		// look once a second has not seen it yet: the channel first, so that
+		// the call is listed under it.
+		kissInfoSnapshot();
+	}
+	kissCallPending = due;
+}
+
+// The CALL due, as text, and in *call what it tells; 0 when none is due after
+// all: who is talking has gone back to what was told, or has only just gone.
+static int kissCallText(uint32_t now, char *text, int size, kissCall_t *call)
+{
+	char name[KISS_RADIO_TALKER_NAME_SIZE];
+	int n;
+
+	if (kissCallNow(now, call, name) < 0)
+	{
+		return 0; // still pending: told when the moment has passed
+	}
+	if (kissCallDiffers(call, &kissCallTold) == false)
+	{
+		kissCallPending = false;
+		return 0;
+	}
+	if (call->up == false)
+	{
+		return snprintf(text, (size_t) size, "CALL end");
+	}
+
+	n = snprintf(text, (size_t) size, "CALL id=%lu %s=%lu ts=%u", (unsigned long) call->id, (call->pc ? "pc" : "tg"), (unsigned long) call->to, (unsigned) call->slot);
+	if ((name[0] != 0) && (n < (size - 8)))
+	{
+		n += snprintf(&text[n], (size_t)(size - n), " name=%s", name); // last: it may have spaces in it
+	}
+	return n;
+}
+
 typedef enum
 {
 	OUT_NOTHING = 0,
 	OUT_TX_ANSWER,
+	OUT_DMR_ANSWER,
 	OUT_ANSWER,
 	OUT_PTT_ENDED,
 	OUT_PTT_DONE,
 	OUT_SWEEP_ENDED,
 	OUT_INFO,
+	OUT_CALL,
+	OUT_DMR_DATA,
 	OUT_PACKET,
 	OUT_AUDIO,
 	OUT_SWEEP,
@@ -2040,12 +2389,22 @@ static void kissUsbOut(uint32_t now)
 	int listCursor = kissListCursor;
 	bool listEnded = false;
 	int sweepLen = 0;
+	int callLen = 0;
+	int dmrLen = 0;
+	kissCall_t call;
 	uint8_t result;
+
+	memset(&call, 0, sizeof(call));
 
 	if (kissHello && (kissTxAnswer != NULL))
 	{
 		what = OUT_TX_ANSWER;
 		snprintf(text, sizeof(text), "TX %s%s", ((strcmp(kissTxAnswer, "ok") == 0) ? "" : "no "), kissTxAnswer);
+		len = kissFrame(out, KISS_CMD_COMPANION, (const uint8_t *) text, strlen(text));
+	}
+	else if (kissHello && dmrDataPeekAnswer(text, (int) sizeof(text)))
+	{
+		what = OUT_DMR_ANSWER;
 		len = kissFrame(out, KISS_CMD_COMPANION, (const uint8_t *) text, strlen(text));
 	}
 	else if (kissHello && (kissAnswer != NULL))
@@ -2080,6 +2439,17 @@ static void kissUsbOut(uint32_t now)
 		kissInfoText(text, sizeof(text));
 		len = kissFrame(out, KISS_CMD_COMPANION, (const uint8_t *) text, strlen(text));
 	}
+	else if (kissHello && kissCallPending && ((callLen = kissCallText(now, text, (int) sizeof(text), &call)) > 0))
+	{
+		what = OUT_CALL;
+		len = kissFrame(out, KISS_CMD_COMPANION, (const uint8_t *) text, callLen);
+	}
+	else if (kissHello && ((dmrLen = dmrDataPeekFrame((uint8_t *) text, (int) sizeof(text))) > 0))
+	{
+		// DMR data bursts heard, as many as fit: before packets and sound.
+		what = OUT_DMR_DATA;
+		len = kissFrame(out, KISS_CMD_DMR_HEARD, (const uint8_t *) text, dmrLen);
+	}
 	else if (kissHeldLen > 0)
 	{
 		what = OUT_PACKET;
@@ -2108,7 +2478,12 @@ static void kissUsbOut(uint32_t now)
 	else if (kissHello && kissStatPending && (kissStatCpsQuiet == false))
 	{
 		what = OUT_STAT;
-		snprintf(text, sizeof(text), "STAT rx=%d tx=%d s=%d pw=%ld scan=%d", (kissStatRx ? 1 : 0), (kissStatTx ? 1 : 0), (int) kissStatDbm, (long) kissStatPower, (int) kissStatScan);
+		// dir=-1 (link version 18): the scan goes downwards; not said while it goes up.
+		// t= (link version 20): the temperature in tenths of a degree Celsius,
+		// as it is when the STAT goes; a change of it alone sends none, the
+		// STAT of every second carries it.
+		snprintf(text, sizeof(text), "STAT rx=%d tx=%d s=%d pw=%ld scan=%d%s t=%d", (kissStatRx ? 1 : 0), (kissStatTx ? 1 : 0), (int) kissStatDbm, (long) kissStatPower,
+				(int) (kissStatScan & ~KISS_STAT_SCAN_DOWN), (((kissStatScan & KISS_STAT_SCAN_DOWN) != 0) ? " dir=-1" : ""), kissRadioTemperature());
 		len = kissFrame(out, KISS_CMD_COMPANION, (const uint8_t *) text, strlen(text));
 	}
 	else if (kissHello && (kissListWhat != LIST_NONE))
@@ -2156,6 +2531,10 @@ static void kissUsbOut(uint32_t now)
 			kissAnswer = NULL;
 			break;
 
+		case OUT_DMR_ANSWER:
+			dmrDataAnswerTaken();
+			break;
+
 		case OUT_PTT_ENDED:
 			kissPttEnded = NULL;
 			break;
@@ -2172,8 +2551,22 @@ static void kissUsbOut(uint32_t now)
 			bandScanFrameTaken(); // gone, or given up: the next readings are newer
 			break;
 
+		case OUT_DMR_DATA:
+			dmrDataFrameTaken(); // gone, or given up: the numbers tell the PC what it missed
+			break;
+
 		case OUT_INFO:
 			kissInfoPending = false;
+			break;
+
+		case OUT_CALL:
+			kissCallPending = false;
+			if (result == USBD_OK)
+			{
+				kissCallTold = call;
+			}
+			// Not collected: the next look finds a CALL still due, and it
+			// tells who is talking then.
 			break;
 
 		case OUT_STAT:
@@ -2272,6 +2665,7 @@ void aprsKissTick(void)
 		kissHello = false;
 		kissInfoPending = false;
 		kissStatPending = false;
+		kissCallPending = false;
 		kissListWhat = LIST_NONE;
 	}
 
@@ -2334,6 +2728,9 @@ void aprsKissTick(void)
 
 	kissTxTick(now, linkOn);
 
+	// DMR data bursts, heard and to send: the companion's session only.
+	dmrDataTick(now, (kissHello && (settingsUsbMode != USB_MODE_HOTSPOT)));
+
 	// INFO again when the channel, the mode, the width or the squelch changes: by the knob,
 	// the zone list, or two channels on one frequency. Looked at once a second;
 	// four times a second while the radio scans, so that the PC shows the
@@ -2345,19 +2742,9 @@ void aprsKissTick(void)
 
 		if ((scan != kissScanSeen) || ((now - kissInfoCheckAt) >= ((scan != KISS_SCAN_OFF) ? KISS_INFO_SCAN_MS : KISS_INFO_CHECK_MS)))
 		{
-			int zone;
-			int channel;
-			char name[KISS_RADIO_NAME_SIZE];
-
 			kissScanSeen = scan;
 			kissInfoCheckAt = now;
-			kissRadioWhere(&zone, &channel, name);
-			if ((currentChannelData->rxFreq != kissInfoFreq) || (trxGetMode() != kissInfoMode) || (currentChannelData->aprsConfigIndex != kissInfoConfig) ||
-					(currentChannelData->txFreq != kissInfoTx) || (currentChannelData->rxTone != kissInfoRxTone) || (currentChannelData->txTone != kissInfoTxTone) ||
-					(kissRadioToneScanning() != kissInfoToneScan) ||
-					(kissRadioWide() != kissInfoWide) || (kissRadioSquelch() != kissInfoSquelch) ||
-					(kissRadioSlot() != kissInfoSlot) || (kissRadioColourCode() != kissInfoColour) || (kissRadioChannelShown() != kissInfoShown) || (kissWatchNow() != kissInfoWatch) || (channelWatchScanWanted() != kissInfoWatchScan) || (channelWatchScanWhy() != kissInfoWatchWhy) ||
-					(zone != kissInfoZone) || (channel != kissInfoChannel) || (strcmp(name, kissInfoName) != 0))
+			if (kissInfoChanged())
 			{
 				kissInfoSnapshot();
 			}
@@ -2368,6 +2755,7 @@ void aprsKissTick(void)
 	if (kissHello && ((now - kissStatSampleAt) >= KISS_STAT_SAMPLE_MS))
 	{
 		kissStatSample(now);
+		kissCallSample(now); // who is talking on DMR
 	}
 
 	if (settingsUsbMode != USB_MODE_HOTSPOT)

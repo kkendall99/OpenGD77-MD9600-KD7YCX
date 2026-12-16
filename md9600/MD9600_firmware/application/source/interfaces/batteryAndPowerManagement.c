@@ -240,7 +240,7 @@ void powerDown(bool doNotSavePowerOffState)
 
 	if (!doNotSavePowerOffState)
 	{
-		uint16_t radioIsInStandby = RADIO_IN_STANDBY_FLAG_PATTERN;
+		uint16_t radioIsInStandby = (settingsIsOptionBitSet(BIT_POWER_ON_WITH_DC) ? RADIO_IN_STANDBY_WAKE_ON_DC_PATTERN : RADIO_IN_STANDBY_FLAG_PATTERN);
 		batteryRAM_Write(0, (uint8_t *)&radioIsInStandby, 2);
 	}
 

@@ -59,6 +59,7 @@
 #include "functions/channelWatch.h"
 #include "functions/hangRecorder.h"
 #include "functions/pcTx.h"
+#include "functions/dmrData.h"
 
 #if defined(USING_EXTERNAL_DEBUGGER)
 #include "SeggerRTT/RTT/SEGGER_RTT.h"
@@ -567,6 +568,14 @@ void applicationMainTask(void)
 			keyboardReset();
 		}
 
+		// (MD-9600 port) The radio keyed for a DMR transmission of the PC's (a
+		// text message, dmrData.c): two or three seconds at most. The radio's
+		// own PTT waits for it, as for a packet.
+		if (dmrDataIsKeyed())
+		{
+			buttons &= ~BUTTON_PTT;
+		}
+
 		// Lockscreen shouldn't be called on KEY_POWER down event,
 		// otherwise it won't be possible to turn the transceiver OFF without
 		// unlocking the keypad first, pretty annoying.
@@ -898,11 +907,10 @@ void applicationMainTask(void)
 				{
 					if (PTTToggledDown == false)
 					{
-						// PTT toggle works only if a TOT value is defined.
-						if (currentChannelData->tot != 0)
-						{
-							PTTToggledDown = true;
-						}
+						// Stock: "PTT toggle works only if a TOT value is defined", the
+						// channel's. (KD7YCX) One always is now, the radio's own
+						// (functions/txLimit.h), so the latch works on every channel.
+						PTTToggledDown = true;
 					}
 					else
 					{
@@ -1428,9 +1436,26 @@ void applicationStandbyPowerLoop(void)
 
 	uint16_t radioIsInStandby;
 
+	// (MD-9600 port) What restarted the processor. The flags add up from one
+	// restart to the next until they are cleared, so they are read and cleared
+	// here every time: set now, power-on or brown-out says the DC supply has
+	// been away since the last start, which the power key's restart never says.
+	bool supplyCameBack = ((RCC->CSR & (RCC_CSR_PORRSTF | RCC_CSR_BORRSTF)) != 0U);
+
+	__HAL_RCC_CLEAR_RESET_FLAGS();
+
 	batteryRAM_Read(0, (uint8_t *)&radioIsInStandby, 2);
 
-	if (radioIsInStandby == RADIO_IN_STANDBY_FLAG_PATTERN)
+	// Switched off with the key while "on with DC power" was set, and the supply
+	// has come back: start, as the key would have it.
+	if ((radioIsInStandby == RADIO_IN_STANDBY_WAKE_ON_DC_PATTERN) && supplyCameBack)
+	{
+		radioIsInStandby = 0x0000;
+		batteryRAM_Write(0, (uint8_t *)&radioIsInStandby, 2);
+		return;
+	}
+
+	if ((radioIsInStandby == RADIO_IN_STANDBY_FLAG_PATTERN) || (radioIsInStandby == RADIO_IN_STANDBY_WAKE_ON_DC_PATTERN))
 	{
 		GPIO_InitTypeDef GPIO_InitStruct = {0};
 		RCC_ClkInitTypeDef RCC_ClkInitStruct = {0};

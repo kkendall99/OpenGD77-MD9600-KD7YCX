@@ -27,6 +27,7 @@
  */
 #include "hardware/HR-C6000.h"
 #include "functions/sound.h"
+#include "functions/txLimit.h"
 #include "user_interface/menuSystem.h"
 #include "user_interface/uiUtilities.h"
 #include "user_interface/uiLocalisation.h"
@@ -59,6 +60,12 @@ static bool transmitError = false;
 uint32_t xmitErrorTimer = 0;
 static bool isSatelliteScreen;
 
+// (KD7YCX) The seconds this transmission may last, where stock read the
+// channel's own time-out timer (currentChannelData->tot, which may be off):
+// txLimitNow() once the radio is keyed, and 0, as a channel without a timer
+// was, while it is not (the RX only and out of band screens).
+static uint16_t txTimeout;
+
 menuStatus_t menuTxScreen(uiEvent_t *ev, bool isFirstRun)
 {
 	int radioMode = trxGetMode();
@@ -77,6 +84,7 @@ menuStatus_t menuTxScreen(uiEvent_t *ev, bool isFirstRun)
 		isShowingLastHeard = false;
 		keepScreenShownOnError = false;
 		timeInSeconds = 0;
+		txTimeout = 0;
 		pttWasReleased = false;
 		xmitErrorTimer = 0;
 		isSatelliteScreen = false;
@@ -109,7 +117,8 @@ menuStatus_t menuTxScreen(uiEvent_t *ev, bool isFirstRun)
 		))
 		{
 			ticksTimerStart(&nextSecondTimer, PIT_COUNTS_PER_SECOND);
-			timeInSeconds = currentChannelData->tot * 15;
+			txTimeout = txLimitNow(); // (KD7YCX) never 0: the radio's own timer, or the channel's when shorter
+			timeInSeconds = txTimeout;
 
 #if defined(HAS_GPS)
 			if (nonVolatileSettings.gps > GPS_MODE_OFF)
@@ -230,7 +239,7 @@ menuStatus_t menuTxScreen(uiEvent_t *ev, bool isFirstRun)
 			{
 				ticksTimerStart(&nextSecondTimer, PIT_COUNTS_PER_SECOND);
 
-				if (currentChannelData->tot == 0)
+				if (txTimeout == 0)
 				{
 					timeInSeconds++;
 				}
@@ -246,7 +255,7 @@ menuStatus_t menuTxScreen(uiEvent_t *ev, bool isFirstRun)
 					}
 				}
 
-				if ((currentChannelData->tot != 0) && (timeInSeconds == 0))
+				if ((txTimeout != 0) && (timeInSeconds == 0))
 				{
 					menuTxScreenHandleTxTermination(ev, TXSTOP_TIMEOUT);
 					keepScreenShownOnError = true;
@@ -280,7 +289,7 @@ menuStatus_t menuTxScreen(uiEvent_t *ev, bool isFirstRun)
 #if !defined(PLATFORM_GD77S)
 				if (aprsTxProgress == APRS_TX_IDLE)
 				{
-					if (((((currentChannelData->tot != 0) && (timeInSeconds == 0)) == false) && (ev->time - micm) > 100))
+					if (((((txTimeout != 0) && (timeInSeconds == 0)) == false) && (ev->time - micm) > 100))
 					{
 						if (radioMode == RADIO_MODE_DIGITAL)
 						{
@@ -302,7 +311,7 @@ menuStatus_t menuTxScreen(uiEvent_t *ev, bool isFirstRun)
 
 		// Timeout happened, postpone going further otherwise timeout
 		// screen won't be visible at all.
-		if (((currentChannelData->tot != 0) && (timeInSeconds == 0)) || keepScreenShownOnError)
+		if (((txTimeout != 0) && (timeInSeconds == 0)) || keepScreenShownOnError)
 		{
 			// Wait the voice ends, then count-down 500ms;
 			if (nonVolatileSettings.audioPromptMode >= AUDIO_PROMPT_MODE_VOICE_THRESHOLD)
@@ -340,7 +349,7 @@ menuStatus_t menuTxScreen(uiEvent_t *ev, bool isFirstRun)
 
 		// Got an event, or
 		if (ev->hasEvent || // PTT released, Timeout triggered,
-				( (((ev->buttons & BUTTON_PTT) == 0) || ((currentChannelData->tot != 0) && (timeInSeconds == 0))) ||
+				( (((ev->buttons & BUTTON_PTT) == 0) || ((txTimeout != 0) && (timeInSeconds == 0))) ||
 						// or waiting for DMR ending (meanwhile, updating every 100ms)
 						((trxTransmissionEnabled == false) && ((ev->time - m) > 100))))
 		{
@@ -396,7 +405,7 @@ static void updateScreen(void)
 static void handleEvent(uiEvent_t *ev)
 {
 	// Xmiting ends (normal or timeouted)
-	if (((ev->buttons & BUTTON_PTT) == 0) || (((currentChannelData->tot != 0) && (timeInSeconds == 0))))
+	if (((ev->buttons & BUTTON_PTT) == 0) || (((txTimeout != 0) && (timeInSeconds == 0))))
 	{
 		if (trxTransmissionEnabled)
 		{
