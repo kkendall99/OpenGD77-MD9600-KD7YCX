@@ -2,6 +2,32 @@
 
 Each version says what it is built on, so that a version number alone identifies the whole lineage.
 
+## v1.10 (December 2026)
+
+Built on OpenGD77 release 20240908, with features from TA8BMO Special Edition v1.2.
+
+Flashed on one MD-9600, hardware revision V5, and tested there with the OpenGD77 Companion before release (20 December 2026). Images for V1, V2 and V4 are built from the same source and not yet flashed by anyone. The new requests need [OpenGD77 Companion](https://github.com/kkendall99/OpenGD77-Companion) 1.18 or later (USB link version 26); older versions of the Companion work as before.
+
+**Added**
+
+- **Your callsign and DMR ID set from the Companion** (link version 26). Both are saved in the radio, as Radio Setup > Callsign and the CPS save them. A channel with a DMR ID of its own keeps it.
+- **Talk around from the Companion** (link version 25), for when a repeater is down: the radio transmits on the repeater's output, where the other stations are listening. OpenGD77 has it in the channel screen's Quick Menu only; from the Companion it works on the VFO too.
+- **The radio put where a DMR station was heard** (link version 24): channel, time slot, colour code and talk group in one step. The Companion is also told which talk group the radio is on.
+- **Channels and zones tidied from the Companion** (link version 23): delete a channel, put a channel in more zones or take it out of one, rename a zone, delete a zone (its channels stay in the radio). Save a copy of your codeplug first: a deleted channel cannot be brought back.
+- **Receive only** set for a channel from the Companion (link version 22).
+- **The tone scan takes a repeater's input and output apart** (link version 21): each is scanned on its own, for its own tone, and the other tone is left alone.
+
+**Changed**
+
+- **Talkaround sends the tone the repeater sends**, when the channel has one, so that stations listening to the repeater with tone squelch hear you. OpenGD77 went on sending the repeater's input tone.
+- **Talkaround ends whenever the radio goes to another channel**, also when a channel number is typed or the zone is changed. Before, those carried it to the next channel. After a visit by Channel Watch, the radio comes back with talkaround still on.
+- While a tone scan runs, the squelch is never looser than 45%, for the scan started on the radio and Channel Watch's scans too. A station too weak to open a 45% squelch is not tried.
+
+**Fixed**
+
+- With the squelch wide open, a tone scan took the noise for a station and went on trying tones with nobody on the air. It now waits for a station.
+- A tone scan started with the reverse repeater on saved the tone it found as both tones. It now sets only the tone the radio sends.
+
 ## v1.9 (December 2026)
 
 Built on OpenGD77 release 20240908, with features from TA8BMO Special Edition v1.2.

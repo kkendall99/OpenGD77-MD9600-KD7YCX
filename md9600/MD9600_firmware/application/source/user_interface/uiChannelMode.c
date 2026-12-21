@@ -596,8 +596,19 @@ void uiChannelModeLoadChannelData(bool useChannelDataInMemory, bool loadVoicePro
 	else
 #endif
 	{
-		uint32_t rxFreq = (uiDataGlobal.reverseRepeaterChannel ? currentChannelData->txFreq : currentChannelData->rxFreq);
-		uint32_t txFreq = (uiDataGlobal.talkaround ? rxFreq : (uiDataGlobal.reverseRepeaterChannel ? currentChannelData->rxFreq : currentChannelData->txFreq));
+		uint32_t rxFreq;
+		uint32_t txFreq;
+
+		// Talkaround is for the channel it was switched on for: with the
+		// radio on another one, by whatever way it got there, or the channel
+		// made simplex, it is off (KD7YCX).
+		if (uiDataGlobal.talkaround && ((uiDataGlobal.currentSelectedChannelNumber != previousSelectedChannelNumber) || (currentChannelData->txFreq == currentChannelData->rxFreq)))
+		{
+			uiDataGlobal.talkaround = false;
+		}
+
+		rxFreq = (uiDataGlobal.reverseRepeaterChannel ? currentChannelData->txFreq : currentChannelData->rxFreq);
+		txFreq = (uiDataGlobal.talkaround ? rxFreq : (uiDataGlobal.reverseRepeaterChannel ? currentChannelData->rxFreq : currentChannelData->txFreq));
 
 #if defined(PLATFORM_MD9600)
 		// Was flagged as out of band channel, it was probably edited and now it's fine, clear the flag
@@ -891,7 +902,7 @@ void uiChannelModeUpdateScreen(int txTimeSecs)
 			{
 				// The tone the scan is trying, as the VFO shows it: a PL tone or a DCS code (KD7YCX)
 				// IN before it while the scan listens on the repeater's input.
-				bool input = (uiVFOModeToneScanInput() != 0);
+				bool input = uiVFOModeToneScanInput();
 
 				if (codeplugGetCSSType(currentChannelData->rxTone) & CSS_TYPE_DCS)
 				{
@@ -2914,6 +2925,31 @@ void uiChannelModeSetReverse(bool on)
 	trxSetFrequency(rxFreq, txFreq, (((currentChannelData->chMode == RADIO_MODE_DIGITAL) && (uiDataGlobal.reverseRepeaterChannel || codeplugChannelGetFlag(currentChannelData, CHANNEL_FLAG_FORCE_DMO))) ? DMR_MODE_DMO : DMR_MODE_AUTO));
 
 	announceItem(PROMPT_SEQUENCE_CHANNEL_NAME_AND_CONTACT_OR_VFO_FREQ_AND_MODE, PROMPT_THRESHOLD_NEVER_PLAY_IMMEDIATELY);
+	uiDataGlobal.displayQSOState = QSO_DISPLAY_DEFAULT_SCREEN;
+	uiChannelModeUpdateScreen(0);
+}
+
+// Talkaround on or off, as the Quick Menu sets it: the radio transmits on the
+// frequency it listens on, a repeater's output, for the stations listening
+// there when the repeater is down, until it is switched off or the radio is
+// on another channel. Reverse repeater ends with it. For the USB link: the
+// Talk around tick of the OpenGD77 Companion. (KD7YCX)
+void uiChannelModeSetTalkaround(bool on)
+{
+	uint32_t rxFreq;
+	uint32_t txFreq;
+
+	uiDataGlobal.talkaround = on;
+	if (on)
+	{
+		uiDataGlobal.reverseRepeaterChannel = false; // Talkaround and reverseRepeater are mutually exclusive.
+	}
+
+	rxFreq = (uiDataGlobal.reverseRepeaterChannel ? currentChannelData->txFreq : currentChannelData->rxFreq);
+	txFreq = (uiDataGlobal.talkaround ? rxFreq : (uiDataGlobal.reverseRepeaterChannel ? currentChannelData->rxFreq : currentChannelData->txFreq));
+
+	trxSetFrequency(rxFreq, txFreq, (((currentChannelData->chMode == RADIO_MODE_DIGITAL) && (uiDataGlobal.reverseRepeaterChannel || codeplugChannelGetFlag(currentChannelData, CHANNEL_FLAG_FORCE_DMO))) ? DMR_MODE_DMO : DMR_MODE_AUTO));
+
 	uiDataGlobal.displayQSOState = QSO_DISPLAY_DEFAULT_SCREEN;
 	uiChannelModeUpdateScreen(0);
 }

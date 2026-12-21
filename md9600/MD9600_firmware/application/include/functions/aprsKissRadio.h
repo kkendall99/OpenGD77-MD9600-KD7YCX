@@ -113,6 +113,11 @@ bool kissRadioDmrTalker(uint32_t *id, uint32_t *to, bool *privateCall, int *slot
 // The radio's own DMR ID, 0 when it has none.
 uint32_t kissRadioOwnDmrId(void);
 
+// The DMR ID the radio is set up with, on FM as well: what kissRadioOwnDmrId()
+// gives unless the channel has one of its own or another was typed in on the
+// radio. 0 when it has none.
+uint32_t kissRadioUserDmrId(void);
+
 // Whether the radio is scanning: not at all, moving through its channels (or
 // looking at one for half a second to see whether the signal there is real),
 // or stopped on a channel that has a signal.
@@ -147,15 +152,42 @@ int kissRadioScanDirection(void);
 // monitoring, simplex, out of band.
 bool kissRadioReversed(void);
 const char *kissRadioReverse(bool on);
+// Talkaround, the radio's own (its Quick Menu, on a channel), and for the PC
+// on the VFO as well: it transmits on the frequency it listens on, a
+// repeater's output, for the stations listening there when the repeater is
+// down. kissRadioSetTalkaround() switches it on or off for the PC
+// (TALKAROUND): it stays on until switched off, the radio is on another
+// channel or the VFO is tuned; reverse repeater ends with it; Channel Watch
+// puts it back after a visit. NULL when done, else why not: transmitting,
+// menu open, typing, monitoring, simplex, out of band.
+bool kissRadioTalkaround(void);
+const char *kissRadioSetTalkaround(bool on);
 // The scan for a tone, listening on inputHz, a repeater's input, when it is
 // not 0: the tone found becomes the one sent only. As kissRadioScan().
 const char *kissRadioToneScan(uint32_t inputHz);
+// The scan of one side of the channel the radio is on (link version 21): its
+// input, for the tone sent only, or its output, for the tone waited for only.
+const char *kissRadioToneScanSide(bool input);
+char kissRadioToneScanSideNow(void); // 'i' or 'o' while such a scan runs, else 0
 
 // Changes to channel number channel (as kissRadioChannelAt() gives it) in zone
 // zone, as the knob or the zone list would, and shows the channel screen.
 // NULL when done; otherwise why not, in a few words for the PC. Not while
 // digits are half typed on the radio ("typing"): a channel number, a frequency.
 const char *kissRadioSelect(int zone, int channel);
+
+// The same, and on a DMR channel the time slot (1 or 2), the colour code (0
+// to 15) and the talk group a station was heard on (link version 24); 0, -1
+// and 0 leave each as the channel has it. The talk group is picked from the
+// channel's TG list when the list holds it, and set as one typed in on the
+// radio when not. "FM" when any is given for an FM channel: the radio stays
+// where it is.
+const char *kissRadioSelectDmr(int zone, int channel, int slot, int cc, int tg);
+
+// What the radio calls on DMR when its PTT is pressed: a talk group, or with
+// its top byte not 0 (PC_CALL_FLAG, HR-C6000.h) the ID of a private call. 0
+// on FM.
+uint32_t kissRadioTalkGroup(void);
 
 // How far the squelch of what the radio is on is closed, as the radio counts
 // it: 1 (0%, open) to 21 (100%), 5% a step. 0 on DMR, which has none.
@@ -211,10 +243,10 @@ const char *kissRadioSetColourCode(int cc);
 // and to open on, as the codeplug's channels hold them once read
 // (CODEPLUG_CSS_TONE_NONE, a CTCSS tone in tenths of a hertz, or a DCS code
 // with its CSS_TYPE_ flags); KISS_TONE_KEEP leaves the VFO's. The rest of the
-// VFO stays as it is. On DMR, cc is the colour code (0 to 15) and slot the
-// time slot (1 or 2); -1 and 0 leave the VFO's.
+// VFO stays as it is. On DMR, cc is the colour code (0 to 15), slot the
+// time slot (1 or 2) and tg the talk group; -1, 0 and 0 leave the VFO's.
 #define KISS_TONE_KEEP (-1)
-const char *kissRadioTune(int hz, int mode, int squelch, int txHz, int txTone, int rxTone, int cc, int slot);
+const char *kissRadioTune(int hz, int mode, int squelch, int txHz, int txTone, int rxTone, int cc, int slot, int tg);
 
 // The PC following a satellite's Doppler shift (TRACK): the VFO the radio is
 // on moved to a frequency to receive on and one to transmit on, in Hz, and
@@ -251,6 +283,18 @@ const char *kissRadioSetWatch(int channel, bool on, int scan);
 // radio's menu gives a new one. NULL when done; otherwise "bad request",
 // "transmitting", "menu open" or "write failed".
 const char *kissRadioSetSsid(int ssid);
+
+// The PC's Callsign setting: the radio's callsign written as Radio Setup's
+// Callsign writes it, 1 to 8 letters and digits, made upper case. APRS sends
+// the first six. It is read afresh wherever it is used, so it counts at once.
+// NULL when done; otherwise as kissRadioSetSsid().
+const char *kissRadioSetCallsign(const char *call);
+
+// The PC's DMR ID setting, 1 to 16777215, written as the radio's own DMR ID
+// entry writes it (Contacts, SK2 and Green), and used from now on in place of
+// one typed in on the radio for the time being. A channel with a DMR ID of its
+// own keeps it. NULL when done; otherwise as kissRadioSetSsid().
+const char *kissRadioSetDmrId(int id);
 
 // The PC's New key: a zone or a channel added to the codeplug, as Radio Setup's
 // New zone and New channel add them (menuChannelZone.c). Both write the
@@ -302,6 +346,7 @@ typedef struct
 	int  tg;      // the talk group to transmit to, 0 for none: found among the contacts, or made one
 	int  tgList;  // the TG list, 1 to KISS_RADIO_TG_LISTS, 0 for none
 	int  power;   // as kissRadioChannel_t has it; -1 not said: Master for a new channel, kept by an edit
+	int  rxOnly;  // 1 receive only, 0 not; -1 not said: not for a new channel, kept by an edit
 } kissRadioNewChannel_t;
 
 // A channel, in All Channels and in the zone asked for. Power, squelch and the
@@ -315,8 +360,38 @@ const char *kissRadioNewChannel(const kissRadioNewChannel_t *ch);
 // Channel number channel (1 to 1024) of the codeplug written again with what
 // ch says (its zone is not read: the channel stays in the zones it is in).
 // The rest of the channel (squelch, APRS, the skip flags and so on) is kept,
-// and its power when ch does not say one. "no such channel" for one not in use; otherwise as kissRadioNewChannel(),
+// and its power and receive only when ch does not say them. "no such channel" for one not in use; otherwise as kissRadioNewChannel(),
 // less "no such zone", "zone full" and "no room".
 const char *kissRadioEditChannel(int channel, const kissRadioNewChannel_t *ch);
+
+// Whether zone number zone holds channel number channel (1 to 1024). All
+// Channels, the last zone, holds every channel and is never said to.
+bool kissRadioZoneHolds(int zone, int channel);
+
+// A channel put in a zone, at its end, or taken out of it; the channel itself
+// stays, in All Channels and its other zones. Already as asked: nothing is
+// written. The radio in that zone has it read again: on the channel taken
+// out, it is on the zone's next. "transmitting", "menu open", "typing", "no
+// such zone" (All Channels among them), "no such channel", "zone full",
+// "write failed".
+const char *kissRadioZoneChannel(int zone, int channel, bool add);
+
+// A channel deleted: out of every zone, its place in the codeplug free. The
+// radio on it goes to the next of its zone; Channel Watch keeping it keeps
+// none. A scan of the zone is stopped first. "transmitting", "menu open",
+// "typing", "no such channel", "last channel" (the radio keeps one), "write
+// failed".
+const char *kissRadioDeleteChannel(int channel);
+
+// A zone's name changed (1 to 16 characters). "bad request", "transmitting",
+// "menu open", "typing", "no such zone", "name exists" (another zone has
+// it), "write failed".
+const char *kissRadioRenameZone(int zone, const char *name);
+
+// A zone deleted. Its channels stay, in All Channels and their other zones.
+// The zones after it move down one number; the radio in it goes to All
+// Channels. "transmitting", "menu open", "typing", "no such zone", "write
+// failed".
+const char *kissRadioDeleteZone(int zone);
 
 #endif // _OPENGD77_APRS_KISS_RADIO_H_

@@ -134,7 +134,7 @@ menuStatus_t menuTxScreen(uiEvent_t *ev, bool isFirstRun)
 
 			if (radioMode == RADIO_MODE_ANALOG)
 			{
-				trxSetTxCSS(currentChannelData->txTone);
+				trxSetTxCSS(uiUtilityTxTone()); // the repeater's own tone while talking around (KD7YCX)
 
 				if (isSatelliteScreen)
 				{

@@ -26,6 +26,7 @@
 // It cannot say which of the two routes carries the receiver's audio on a real
 // MD-9600. It does say that whichever does, this code finds it, decodes from
 // it and displays the result.
+#include <ctype.h>
 #include <math.h>
 #include "main.h"
 #include "functions/aprs.h"
@@ -283,6 +284,8 @@ static int  simSquelch = SIM_SQUELCH_DEFAULT; // of the channel the radio is on,
 static bool simMonitoring = false; // the radio's monitor button is held
 static bool simTyping = false;    // digits half typed on the radio: a channel number, a frequency
 static bool simNoDmr = false;     // a radio flashed for FM only
+#define SIM_TALK_GROUP 3104U       // the talk group of every DMR channel's own contact
+static uint32_t simTalkGroup = SIM_TALK_GROUP; // what the radio calls on DMR: a channel come to starts on its own
 static int  simChanges = 0;       // changes of mode, power and squelch made for the PC
 static int  simTunes = 0;         // and frequencies tuned for it
 static bool simSkip[1025];        // Scan-skip of each channel number, as the codeplug's skip flags hold it
@@ -371,6 +374,7 @@ static void simTuneTo(const simCodeplugChannel_t *c)
 	simWide = c->wide;
 	simChannelRxOnly = c->rxOnly;
 	simSquelch = SIM_SQUELCH_DEFAULT; // the radio's copy of the channel is read from the codeplug again
+	simTalkGroup = SIM_TALK_GROUP;
 }
 
 // The channel scan, as aprsKissRadio.c and the channel screen behind it work
@@ -474,6 +478,20 @@ const char *kissRadioToneScan(uint32_t inputHz) // as aprsKissRadio.c: the scan 
 	(void) inputHz;
 	return kissRadioScan(KISS_SCAN_ASK_TONE);
 }
+
+static char simToneSide = 0; // SCAN tone on=: 'i' or 'o', the side last asked for and taken (link version 21)
+
+const char *kissRadioToneScanSide(bool input) // as aprsKissRadio.c: one side of the channel the radio is on; the scan itself is not simulated
+{
+	if (trxTransmissionEnabled || (aprsTxProgress != APRS_TX_IDLE)) { return "transmitting"; }
+	if ((simScan != KISS_SCAN_OFF) || simToneScan) { return "scanning"; }
+	if (simMenuOpen) { return "menu open"; }
+	if (simMode != RADIO_MODE_ANALOG) { return "not FM"; }
+	simToneSide = (input ? 'i' : 'o');
+	return NULL;
+}
+
+char kissRadioToneScanSideNow(void) { return (kissRadioToneScanning() ? simToneSide : 0); }
 
 const char *kissRadioScan(int ask) // the refusals of aprsKissRadio.c, in its order
 {
@@ -888,6 +906,31 @@ const char *kissRadioReverse(bool on)
 	return NULL;
 }
 
+// TALKAROUND, as kissRadioSetTalkaround() in aprsKissRadio.c: the radio's own
+// talkaround, with its refusals in its order. A scan is stopped first, and
+// reverse repeater ends with it.
+static bool simTalkaround = false;
+
+bool kissRadioTalkaround(void) { return simTalkaround; }
+
+const char *kissRadioSetTalkaround(bool on)
+{
+	const char *why = simChangeRefused(false);
+
+	if (why != NULL) { return why; }
+	if (on == simTalkaround) { return NULL; }
+	if (on && (simChannel.txFreq == simChannel.rxFreq)) { return "simplex"; }
+	if (simScan != KISS_SCAN_OFF)
+	{
+		why = kissRadioScan(KISS_SCAN_ASK_STOP);
+		if (why != NULL) { return why; }
+	}
+	simTalkaround = on;
+	if (on) { simReversed = false; }
+	simChanges++;
+	return NULL;
+}
+
 // The DMR time slot, and the channel's number as the radio's screen gives it.
 static int simSlot = 1;
 
@@ -917,6 +960,28 @@ const char *kissRadioSetColourCode(int cc)
 	if (simMode != RADIO_MODE_DIGITAL) { return "FM"; }
 	simColour = cc;
 	simChanges++;
+	return NULL;
+}
+
+// What the radio calls on DMR, and SELECT with a station's time slot, colour
+// code and talk group, as kissRadioSelectDmr() in aprsKissRadio.c: its
+// refusals in its order, an FM channel left alone.
+uint32_t kissRadioTalkGroup(void) { return ((simMode == RADIO_MODE_DIGITAL) ? simTalkGroup : 0); }
+
+const char *kissRadioSelectDmr(int zone, int channel, int slot, int cc, int tg)
+{
+	const simCodeplugChannel_t *c = simCodeplugFind(channel);
+	const char *why;
+	bool asked = ((slot != 0) || (cc >= 0) || (tg != 0));
+
+	if ((slot < 0) || (slot > 2) || (cc < -1) || (cc > 15) || (tg < 0) || (tg > 16777215)) { return "bad request"; }
+	if (asked && simNoDmr) { return "no DMR"; }
+	if (asked && (c != NULL) && c->fm) { return "FM"; }
+	why = kissRadioSelect(zone, channel);
+	if ((why != NULL) || (asked == false)) { return why; }
+	if (tg != 0) { simTalkGroup = (uint32_t) tg; }
+	if (cc >= 0) { simColour = cc; }
+	if (slot != 0) { simSlot = slot; }
 	return NULL;
 }
 
@@ -989,7 +1054,7 @@ static bool simOutOfBand(uint32_t f) // what the MD-9600 cannot be tuned to (RAD
 	return ((f < 12700000U) || (f > 17800000U)) && ((f < 38000000U) || (f > 56400000U));
 }
 
-const char *kissRadioTune(int hz, int mode, int squelch, int txHz, int txTone, int rxTone, int cc, int slot)
+const char *kissRadioTune(int hz, int mode, int squelch, int txHz, int txTone, int rxTone, int cc, int slot, int tg)
 {
 	const char *why = simChangeRefused(false);
 	uint32_t f = (uint32_t)(hz / 10);
@@ -997,7 +1062,7 @@ const char *kissRadioTune(int hz, int mode, int squelch, int txHz, int txTone, i
 
 	if ((hz <= 0) || (txHz < 0) || (mode < KISS_MODE_FM) || (mode > KISS_MODE_DMR) || ((squelch != 0) && ((squelch < 1) || (squelch > 21))) ||
 			((txTone != KISS_TONE_KEEP) && !simHasTone(txTone)) || ((rxTone != KISS_TONE_KEEP) && !simHasTone(rxTone)) ||
-			(cc < -1) || (cc > 15) || (slot < 0) || (slot > 2)) { return "bad request"; }
+			(cc < -1) || (cc > 15) || (slot < 0) || (slot > 2) || (tg < 0) || (tg > 16777215)) { return "bad request"; }
 	if (why != NULL) { return why; }
 	if (simOutOfBand(f) || simOutOfBand(tf)) { return "out of band"; }
 	if ((mode == KISS_MODE_DMR) && simNoDmr) { return "no DMR"; }
@@ -1015,6 +1080,7 @@ const char *kissRadioTune(int hz, int mode, int squelch, int txHz, int txTone, i
 	if ((squelch != 0) && (mode != KISS_MODE_DMR)) { simSquelch = squelch; }
 	if ((cc >= 0) && (mode == KISS_MODE_DMR)) { simColour = cc; }
 	if ((slot != 0) && (mode == KISS_MODE_DMR)) { simSlot = slot; }
+	if ((tg != 0) && (mode == KISS_MODE_DMR)) { simTalkGroup = (uint32_t) tg; }
 	simTunes++;
 	return NULL;
 }
@@ -1184,6 +1250,83 @@ const char *kissRadioEditChannel(int channel, const kissRadioNewChannel_t *ch)
 	return NULL;
 }
 
+// The Delete key, the zones a channel is in, and a zone renamed or deleted
+// (link version 23): what was asked is kept, the refusals are those of
+// aprsKissRadio.c in its order, and the fixed lists stay as they are.
+static int  simZoneChangeZone = -1;
+static int  simZoneChangeChannel = 0;
+static int  simZoneAdds = 0;
+static int  simZoneDrops = 0;
+static int  simDeletedChannel = 0;
+static int  simDeletedChannels = 0;
+static int  simRenamedZone = -1;
+static char simRenamedZoneName[KISS_RADIO_NAME_SIZE];
+static int  simRenamedZones = 0;
+static int  simDeletedZone = -1;
+static int  simDeletedZones = 0;
+static const char *simListRefused(void)
+{
+	if (trxTransmissionEnabled || (aprsTxProgress != APRS_TX_IDLE)) { return "transmitting"; }
+	if (simMenuOpen) { return "menu open"; }
+	if (simTyping) { return "typing"; }
+	return NULL;
+}
+bool kissRadioZoneHolds(int zone, int channel)
+{
+	bool holds = false;
+
+	for (int i = 0; (zone >= 0) && (zone < SIM_ZONES) && (i < simZones[zone].count); i++) { holds |= (simZones[zone].channels[i] == channel); }
+	return holds;
+}
+const char *kissRadioZoneChannel(int zone, int channel, bool add)
+{
+	const char *why = simListRefused();
+
+	if (why != NULL) { return why; }
+	if ((zone < 0) || (zone >= SIM_ZONES)) { return "no such zone"; }
+	if (simCodeplugFind(channel) == NULL) { return "no such channel"; }
+	if (kissRadioZoneHolds(zone, channel) == add) { return NULL; } // as asked already: nothing written
+	simZoneChangeZone = zone;
+	simZoneChangeChannel = channel;
+	if (add) { simZoneAdds++; } else { simZoneDrops++; }
+	return NULL;
+}
+const char *kissRadioDeleteChannel(int channel)
+{
+	const char *why = simListRefused();
+
+	if (why != NULL) { return why; }
+	if (simCodeplugFind(channel) == NULL) { return "no such channel"; }
+	simDeletedChannel = channel;
+	simDeletedChannels++;
+	return NULL;
+}
+const char *kissRadioRenameZone(int zone, const char *name)
+{
+	char existing[KISS_RADIO_NAME_SIZE];
+	const char *why;
+
+	if ((strlen(name) == 0) || (strlen(name) > 16)) { return "bad request"; }
+	why = simListRefused();
+	if (why != NULL) { return why; }
+	if ((zone < 0) || (zone >= SIM_ZONES)) { return "no such zone"; }
+	for (int n = 0; n < SIM_ZONES; n++) { if (kissRadioZoneName(n, existing) && (strcmp(existing, name) == 0)) { return ((n == zone) ? NULL : "name exists"); } }
+	simRenamedZone = zone;
+	snprintf(simRenamedZoneName, sizeof(simRenamedZoneName), "%s", name);
+	simRenamedZones++;
+	return NULL;
+}
+const char *kissRadioDeleteZone(int zone)
+{
+	const char *why = simListRefused();
+
+	if (why != NULL) { return why; }
+	if ((zone < 0) || (zone >= SIM_ZONES)) { return "no such zone"; }
+	simDeletedZone = zone;
+	simDeletedZones++;
+	return NULL;
+}
+
 // Somebody else on the frequency: the squelch is open and the green LED is on.
 // simBusyChecks makes it clear after that many looks at the squelch.
 static bool simChannelBusy = false;
@@ -1239,6 +1382,39 @@ bool kissRadioDmrTalker(uint32_t *id, uint32_t *to, bool *privateCall, int *slot
 	return true;
 }
 uint32_t kissRadioOwnDmrId(void) { return simOwnDmrId; }
+
+// The callsign and the DMR ID set from the PC, as aprsKissRadio.c writes them:
+// its refusals in its order, no write when it is as asked.
+static char     simCallWritten[9];
+static int      simCallWrites = 0;
+static uint32_t simUserDmrId = 3104555;
+static int      simDmrIdWrites = 0;
+uint32_t kissRadioUserDmrId(void) { return simUserDmrId; }
+const char *kissRadioSetCallsign(const char *call)
+{
+	char wanted[9];
+	size_t n = strlen(call);
+
+	if ((n == 0) || (n > 8)) { return "bad request"; }
+	for (size_t i = 0; i <= n; i++)
+	{
+		wanted[i] = (char) toupper((unsigned char) call[i]);
+		if ((i < n) && (isalnum((unsigned char) wanted[i]) == 0)) { return "bad request"; }
+	}
+	if (trxTransmissionEnabled || (aprsTxProgress != APRS_TX_IDLE)) { return "transmitting"; }
+	if (simMenuOpen) { return "menu open"; }
+	if (strcmp(simOwnCall, wanted) != 0) { strcpy(simCallWritten, wanted); simOwnCall = simCallWritten; simCallWrites++; }
+	return NULL;
+}
+const char *kissRadioSetDmrId(int id)
+{
+	if ((id < 1) || (id > 16777215)) { return "bad request"; }
+	if (trxTransmissionEnabled || (aprsTxProgress != APRS_TX_IDLE)) { return "transmitting"; }
+	if (simMenuOpen) { return "menu open"; }
+	if (simUserDmrId != (uint32_t) id) { simUserDmrId = (uint32_t) id; simDmrIdWrites++; }
+	simOwnDmrId = simUserDmrId;
+	return NULL;
+}
 bool HRC6000VoiceIsRecent(void) { return (simTalkerUp && (simMode == RADIO_MODE_DIGITAL) && (trxTransmissionEnabled == false)); } // a station talking on the slot
 bool trxCheckAnalogSquelch(void)
 {
@@ -4900,7 +5076,7 @@ int main(void)
 		// --- INFO says where the radio is, and its name goes last
 		pcSay("HELLO v=2");
 		txt = pcAwaitInfo(100);
-		CHECK(strstr(txt, " v=20 ") != NULL, "INFO is not version 20: '%s'", txt);
+		CHECK(strstr(txt, " v=26 ") != NULL, "INFO is not version 26: '%s'", txt);
 		CHECK(strstr(txt, " zone=0 ch=1 num=1 sq=10 au=0 name=APRS") != NULL, "INFO does not end zone=0 ch=1 num=1 sq=10 au=0 name=APRS: '%s'", txt);
 		CHECK(strstr(txt, " lat=") == NULL, "INFO has a location the radio does not have: '%s'", txt);
 		printf("  HELLO > %s\n", txt);
@@ -5016,6 +5192,46 @@ int main(void)
 		CHECK((pcCollect("SELECT", 1000) == 1) && (strcmp(pcLines[0], "SELECT no menu open") == 0), "with Radio Setup open: '%s'", pcLines[0]);
 		simMenuOpen = false;
 		CHECK((simSelects == 2) && (simZone == 3) && (simChannelNumber == 4), "a refused SELECT changed the channel");
+
+		// --- SELECT with where a DMR station was heard (link version 24): its
+		// time slot, colour code and talk group, which INFO then says; an FM
+		// channel is not gone to; and a plain SELECT brings the channel's own back
+		pcSay("SELECT zone=0 ch=1");
+		pcCollect("SELECT", 1000);
+		pcAwaitInfo(100);
+		pcSay("SELECT zone=3 ch=4 ts=2 cc=7 tg=3100");
+		n = pcCollect("SELECT", 1000);
+		txt = pcAwaitInfo(100);
+		CHECK((n == 1) && (strcmp(pcLines[0], "SELECT ok") == 0) && (simZone == 3) && (simChannelNumber == 4) && (simSlot == 2) && (simColour == 7) && (simTalkGroup == 3100U),
+				"SELECT with ts, cc and tg: '%s', on zone %d channel %d, ts %d cc %d tg %lu", pcLines[0], simZone, simChannelNumber, simSlot, simColour, (unsigned long) simTalkGroup);
+		CHECK(strstr(txt, " zone=3 ch=4 ts=2 num=4 cc=7 ") && strstr(txt, " tg=3100 ") && (strstr(txt, " pc=") == NULL), "INFO after it: '%s'", txt);
+		simTalkGroup = 0x03000000U | 3186234U; // a private call picked at the radio
+		aprsKissTick();
+		txt = pcAwaitInfo(1500);
+		CHECK(strstr(txt, " pc=3186234 ") && (strstr(txt, " tg=") == NULL), "INFO with a private call picked at the radio: '%s'", txt);
+		pcSay("SELECT zone=3 ch=4 tg=91");
+		n = pcCollect("SELECT", 1000);
+		txt = pcAwaitInfo(100);
+		CHECK((n == 1) && (strcmp(pcLines[0], "SELECT ok") == 0) && (simTalkGroup == 91U) && strstr(txt, " tg=91 "), "SELECT with a talk group alone: '%s', then '%s'", pcLines[0], txt);
+		n = simSelects;
+		pcSay("SELECT zone=0 ch=2 tg=3100");
+		CHECK((pcCollect("SELECT", 1000) == 1) && (strcmp(pcLines[0], "SELECT no FM") == 0) && (simSelects == n) && (simChannelNumber == 4), "a talk group asked of an FM channel: '%s', on channel %d", pcLines[0], simChannelNumber);
+		pcSay("SELECT zone=3 ch=4 ts=3");
+		CHECK((pcCollect("SELECT", 1000) == 1) && (strcmp(pcLines[0], "SELECT no bad request") == 0), "SELECT ts=3: '%s'", pcLines[0]);
+		pcSay("SELECT zone=3 ch=4 cc=16");
+		CHECK((pcCollect("SELECT", 1000) == 1) && (strcmp(pcLines[0], "SELECT no bad request") == 0), "SELECT cc=16: '%s'", pcLines[0]);
+		pcSay("SELECT zone=3 ch=4 tg=16777216");
+		CHECK((pcCollect("SELECT", 1000) == 1) && (strcmp(pcLines[0], "SELECT no bad request") == 0), "SELECT tg=16777216: '%s'", pcLines[0]);
+		pcSay("SELECT zone=3 ch=4 tg=");
+		CHECK((pcCollect("SELECT", 1000) == 1) && (strcmp(pcLines[0], "SELECT no bad request") == 0) && (simSelects == n), "SELECT with an empty tg: '%s'", pcLines[0]);
+		pcSay("SELECT zone=250 ch=1024 ts=2 cc=15 tg=16777215"); // the longest there is: 46 bytes
+		CHECK((pcCollect("SELECT", 1000) == 1) && (strcmp(pcLines[0], "SELECT no no such zone") == 0), "the longest SELECT: '%s'", pcLines[0]);
+		simColour = 1;
+		simSlot = 1;
+		pcSay("SELECT zone=3 ch=4");
+		n = pcCollect("SELECT", 1000);
+		txt = pcAwaitInfo(100);
+		CHECK((n == 1) && (strcmp(pcLines[0], "SELECT ok") == 0) && strstr(txt, " tg=3104 "), "a plain SELECT, the channel's own talk group: '%s', then '%s'", pcLines[0], txt);
 
 		// --- SKIP: a channel's Scan-skip, which CHANNEL then says, in every zone it is in
 		pcSay("SKIP on ch=3");
@@ -5149,7 +5365,7 @@ int main(void)
 		pcStatWanted = true;
 		txt = pcAwaitText(100);
 		pcStatWanted = false;
-		CHECK(strncmp(txt, "INFO v=20 ", 10) == 0, "the first thing after HELLO was '%s', expected INFO v=20", txt);
+		CHECK(strncmp(txt, "INFO v=26 ", 10) == 0, "the first thing after HELLO was '%s', expected INFO v=26", txt);
 		txt = pcAwaitStat(250);
 		CHECK(strcmp(txt, "STAT rx=0 tx=0 s=-121 pw=25000 scan=0 t=312") == 0, "the first STAT: '%s'", txt);
 		printf("  HELLO > INFO > %s, %ums after HELLO\n", txt, (unsigned)(simMillis - at));
@@ -5223,7 +5439,7 @@ int main(void)
 		txt = pcAwaitStat(300);
 		CHECK(strcmp(txt, "STAT rx=0 tx=0 s=-121 pw=40000 scan=0 t=312") == 0, "at full power: '%s'", txt);
 
-		// --- The temperature (link version 20): the STAT of every second carries it, below zero too
+		// --- The temperature (link version 21): the STAT of every second carries it, below zero too
 		simTemperature = 503;
 		txt = pcAwaitStat(1100);
 		CHECK(strcmp(txt, "STAT rx=0 tx=0 s=-121 pw=40000 scan=0 t=503") == 0, "a warmer radio, within a second: '%s'", txt);
@@ -5527,6 +5743,18 @@ int main(void)
 		simTuneTo(simCodeplugFind(1));
 		pcAwaitInfo(1100);
 
+		// --- SCAN tone on=in, on=out (link version 21): one side of the channel, and nothing else for a side
+		simToneSide = 0;
+		txt = pcScan("tone on=in");
+		CHECK((strcmp(txt, "SCAN ok") == 0) && (simToneSide == 'i'), "SCAN tone on=in: '%s', side %d", txt, simToneSide);
+		txt = pcScan("tone on=out");
+		CHECK((strcmp(txt, "SCAN ok") == 0) && (simToneSide == 'o'), "SCAN tone on=out: '%s', side %d", txt, simToneSide);
+		simToneSide = 0;
+		txt = pcScan("tone on=both");
+		CHECK((strcmp(txt, "SCAN no bad request") == 0) && (simToneSide == 0), "SCAN tone on=both: '%s', side %d", txt, simToneSide);
+		txt = pcScan("tone on=in in=467725000");
+		CHECK((strcmp(txt, "SCAN no bad request") == 0) && (simToneSide == 0), "SCAN tone with a side and a frequency: '%s', side %d", txt, simToneSide);
+
 		// --- SCAN start: the radio scans, and says so
 		pcWatch(1100);
 		txt = pcScan("start");
@@ -5743,7 +5971,7 @@ int main(void)
 		// --- INFO says the link's version and the squelch of an FM channel
 		pcSay("HELLO v=1");
 		txt = pcAwaitInfo(100);
-		CHECK(strncmp(txt, "INFO v=20 ", 10) == 0, "the link's version in INFO: '%s'", txt);
+		CHECK(strncmp(txt, "INFO v=26 ", 10) == 0, "the link's version in INFO: '%s'", txt);
 		CHECK(strstr(txt, " zone=0 ch=1 num=1 sq=10 au=0 name=APRS") != NULL, "the squelch in INFO, before the sound and the name: '%s'", txt);
 		pcWatch(300);
 
@@ -5757,7 +5985,7 @@ int main(void)
 		txt = pcAsk("MODE DMR", "MODE");
 		CHECK((strcmp(txt, "MODE ok") == 0) && (simMode == RADIO_MODE_DIGITAL), "MODE DMR: '%s'", txt);
 		txt = pcAwaitInfo(100);
-		CHECK((strstr(txt, " mode=DMR ") != NULL) && (strstr(txt, " bw=") == NULL) && (strstr(txt, " sq=") == NULL) && (strstr(txt, " ch=1 ts=1 num=1 cc=1 myid=3104555 au=0 name=APRS") != NULL),
+		CHECK((strstr(txt, " mode=DMR ") != NULL) && (strstr(txt, " bw=") == NULL) && (strstr(txt, " sq=") == NULL) && (strstr(txt, " ch=1 ts=1 num=1 cc=1 myid=3104555 tg=3104 au=0 name=APRS") != NULL),
 				"INFO on DMR has no width and no squelch, and has the colour code and the DMR ID: '%s'", txt);
 		txt = pcAsk("MODE FM", "MODE");
 		CHECK((strcmp(txt, "MODE ok") == 0) && (simMode == RADIO_MODE_ANALOG) && simWide, "MODE FM: '%s'", txt);
@@ -5872,9 +6100,41 @@ int main(void)
 		CHECK((strcmp(txt, "INPUT ok") == 0) && simReversed && (simScan == KISS_SCAN_OFF) && (simChannelNumber == 3), "INPUT on with the scan stopped on a repeater: '%s', scan %d, channel %d", txt, simScan, simChannelNumber);
 		simScanSignalOn = 0;
 		pcAsk("INPUT off", "INPUT");
+
+		// --- TALKAROUND (link version 25): the radio's own talkaround. INFO says
+		// it, with the channel's frequencies as stored; reverse repeater ends with it.
+		pcWatch(1100);
+		CHECK(strstr(pcLastInfo, " ta=1") == NULL, "INFO says talkaround with it off: '%s'", pcLastInfo);
+		txt = pcAsk("TALKAROUND on", "TALKAROUND");
+		CHECK((strcmp(txt, "TALKAROUND ok") == 0) && simTalkaround, "TALKAROUND on, on a repeater: '%s'", txt);
+		pcWatch(300);
+		CHECK((strstr(pcLastInfo, " freq=147180000 ") != NULL) && (strstr(pcLastInfo, " tx=147780000 ta=1") != NULL), "INFO with talkaround on: '%s'", pcLastInfo);
+		txt = pcAsk("TALKAROUND on", "TALKAROUND");
+		CHECK((strcmp(txt, "TALKAROUND ok") == 0) && simTalkaround, "TALKAROUND on, already on: '%s'", txt);
+		simMenuOpen = true;
+		txt = pcAsk("TALKAROUND off", "TALKAROUND");
+		CHECK((strcmp(txt, "TALKAROUND no menu open") == 0) && simTalkaround, "TALKAROUND off with a menu open: '%s'", txt);
+		simMenuOpen = false;
+		txt = pcAsk("TALKAROUND off", "TALKAROUND");
+		CHECK((strcmp(txt, "TALKAROUND ok") == 0) && (simTalkaround == false), "TALKAROUND off: '%s'", txt);
+		pcWatch(300);
+		CHECK(strstr(pcLastInfo, " ta=1") == NULL, "INFO after TALKAROUND off: '%s'", pcLastInfo);
+		txt = pcAsk("TALKAROUND", "TALKAROUND");
+		CHECK(strcmp(txt, "TALKAROUND no bad request") == 0, "TALKAROUND with no word: '%s'", txt);
+		pcAsk("INPUT on", "INPUT");
+		txt = pcAsk("TALKAROUND on", "TALKAROUND");
+		pcWatch(300);
+		CHECK((strcmp(txt, "TALKAROUND ok") == 0) && simTalkaround && (simReversed == false) && (strstr(pcLastInfo, " rev=1") == NULL) && (strstr(pcLastInfo, " ta=1") != NULL),
+				"TALKAROUND on with reverse repeater on: '%s', '%s'", txt, pcLastInfo);
+		// Ended at the radio (another channel, its Quick Menu), it is told within a second or so.
+		pcWatch(1100);
+		simTalkaround = false;
+		CHECK((pcWatch(1100) == 1) && (strstr(pcLastInfo, " ta=1") == NULL), "INFO after talkaround ended at the radio: '%s'", pcLastInfo);
 		pcSay("SELECT zone=0 ch=1");
 		pcCollect("SELECT", 500);
 		pcWatch(1100);
+		txt = pcAsk("TALKAROUND on", "TALKAROUND");
+		CHECK((strcmp(txt, "TALKAROUND no simplex") == 0) && (simTalkaround == false), "TALKAROUND on, on a simplex channel: '%s'", txt);
 
 		// The knob: the channel is read from the codeplug again, with its own squelch
 		simTuneTo(simCodeplugFind(2));
@@ -5952,6 +6212,22 @@ int main(void)
 		CHECK(strcmp(txt, "TUNE no bad request") == 0, "TUNE with colour code 16: '%s'", txt);
 		txt = pcAsk("TUNE freq=446500000 mode=DMR ts=3", "TUNE");
 		CHECK(strcmp(txt, "TUNE no bad request") == 0, "TUNE with time slot 3: '%s'", txt);
+		// The talk group a station was heard on rides along too (link version 24); without it the VFO's stays
+		txt = pcAsk("TUNE freq=446500000 mode=DMR tg=3100", "TUNE");
+		CHECK((strcmp(txt, "TUNE ok") == 0) && (simTalkGroup == 3100U), "TUNE with a talk group: '%s', tg %lu", txt, (unsigned long) simTalkGroup);
+		txt = pcAwaitInfo(100);
+		CHECK(strstr(txt, " tg=3100 ") != NULL, "INFO after a talk group: '%s'", txt);
+		txt = pcAsk("TUNE freq=446500000 mode=DMR", "TUNE");
+		CHECK((strcmp(txt, "TUNE ok") == 0) && (simTalkGroup == 3100U), "TUNE without a talk group kept the VFO's: '%s', tg %lu", txt, (unsigned long) simTalkGroup);
+		txt = pcAsk("TUNE freq=446500000 mode=DMR tg=16777216", "TUNE");
+		CHECK(strcmp(txt, "TUNE no bad request") == 0, "TUNE with talk group 16777216: '%s'", txt);
+		txt = pcAsk("TUNE freq=146520000 mode=FM tg=3100", "TUNE");
+		CHECK((strcmp(txt, "TUNE ok") == 0) && (simTalkGroup == 3100U), "a talk group with an FM frequency is not used: '%s'", txt);
+		txt = pcAwaitInfo(100);
+		CHECK((strstr(txt, " tg=") == NULL) && (strstr(txt, " pc=") == NULL), "INFO on FM says no talk group: '%s'", txt);
+		txt = pcAsk("TUNE freq=446500000 mode=DMR", "TUNE");
+		simTalkGroup = SIM_TALK_GROUP;
+		pcAwaitInfo(100);
 
 		// CC: the colour code of the DMR VFO, which INFO then says
 		txt = pcAsk("CC cc=3", "CC");
@@ -5986,6 +6262,44 @@ int main(void)
 		simMenuOpen = false;
 		simAprsConfigCount = 0; // as the tests below expect
 		simAprsWrites = 0;
+
+		// CALLSIGN and DMRID (link version 26): this station's callsign and
+		// DMR ID, written to the codeplug, which INFO then says
+		{
+			const char *callBefore = simOwnCall;
+
+			txt = pcAsk("CALLSIGN call=w7abc", "CALLSIGN");
+			CHECK((strcmp(txt, "CALLSIGN ok") == 0) && (strcmp(simOwnCall, "W7ABC") == 0) && (simCallWrites == 1), "CALLSIGN call=w7abc: '%s', '%s'", txt, simOwnCall);
+			txt = pcAwaitInfo(100);
+			CHECK(strstr(txt, " call=W7ABC ") != NULL, "INFO after CALLSIGN: '%s'", txt);
+			txt = pcAsk("CALLSIGN call=W7ABC", "CALLSIGN");
+			CHECK((strcmp(txt, "CALLSIGN ok") == 0) && (simCallWrites == 1), "CALLSIGN as it is already, not written again: '%s'", txt);
+			pcAwaitInfo(100);
+			txt = pcAsk("CALLSIGN call=W7ABC-9", "CALLSIGN");
+			CHECK((strcmp(txt, "CALLSIGN no bad request") == 0) && (simCallWrites == 1), "CALLSIGN with an SSID: '%s'", txt);
+			txt = pcAsk("CALLSIGN call=", "CALLSIGN");
+			CHECK(strcmp(txt, "CALLSIGN no bad request") == 0, "CALLSIGN with nothing after call=: '%s'", txt);
+			txt = pcAsk("CALLSIGN", "CALLSIGN");
+			CHECK(strcmp(txt, "CALLSIGN no bad request") == 0, "CALLSIGN alone: '%s'", txt);
+			simMenuOpen = true;
+			txt = pcAsk("CALLSIGN call=N7XYZ", "CALLSIGN");
+			CHECK((strcmp(txt, "CALLSIGN no menu open") == 0) && (strcmp(simOwnCall, "W7ABC") == 0), "CALLSIGN with a menu open: '%s'", txt);
+			txt = pcAsk("DMRID id=3186234", "DMRID");
+			CHECK((strcmp(txt, "DMRID no menu open") == 0) && (simUserDmrId == 3104555), "DMRID with a menu open: '%s'", txt);
+			simMenuOpen = false;
+			txt = pcAsk("DMRID id=3186234", "DMRID");
+			CHECK((strcmp(txt, "DMRID ok") == 0) && (simUserDmrId == 3186234) && (simDmrIdWrites == 1), "DMRID id=3186234: '%s'", txt);
+			txt = pcAwaitInfo(100);
+			CHECK(strstr(txt, " dmrid=3186234 ") != NULL, "INFO after DMRID: '%s'", txt);
+			txt = pcAsk("DMRID id=0", "DMRID");
+			CHECK(strcmp(txt, "DMRID no bad request") == 0, "DMRID id=0: '%s'", txt);
+			txt = pcAsk("DMRID id=16777216", "DMRID");
+			CHECK(strcmp(txt, "DMRID no bad request") == 0, "DMRID id=16777216: '%s'", txt);
+			txt = pcAsk("DMRID", "DMRID");
+			CHECK((strcmp(txt, "DMRID no bad request") == 0) && (simUserDmrId == 3186234), "DMRID without a number: '%s'", txt);
+			simOwnCall = callBefore;
+			simUserDmrId = simOwnDmrId = 3104555;
+		}
 
 		// The New key: a zone, a channel, the TG lists for a DMR one
 		txt = pcAsk("NEWZONE name=Mesa Rptrs", "NEWZONE");
@@ -6035,10 +6349,84 @@ int main(void)
 		CHECK((strcmp(txt, "NEWCH ok") == 0) && (simNewChannel.power == 10), "NEWCH pw=+W- is 10: '%s' %d", txt, simNewChannel.power);
 		txt = pcAsk("NEWCH zone=0 rx=146520000 mode=FM pw=2000 name=Two watts", "NEWCH");
 		CHECK(strcmp(txt, "NEWCH no bad request") == 0, "NEWCH with a power the radio has no level for: '%s'", txt);
+		CHECK((simNewChannel.rxOnly == -1) && (simEditChannel.rxOnly == -1), "NEWCH and EDITCH with no rxonly=: receive only not said, %d %d", simNewChannel.rxOnly, simEditChannel.rxOnly);
+		txt = pcAsk("EDITCH ch=3 rx=162425000 mode=FM rxonly=1 name=Weather", "EDITCH");
+		CHECK((strcmp(txt, "EDITCH ok") == 0) && (simEditChannel.rxOnly == 1), "EDITCH rxonly=1: '%s' %d", txt, simEditChannel.rxOnly);
+		txt = pcAsk("EDITCH ch=3 rx=162425000 mode=FM rxonly=0 name=Weather", "EDITCH");
+		CHECK((strcmp(txt, "EDITCH ok") == 0) && (simEditChannel.rxOnly == 0), "EDITCH rxonly=0: '%s' %d", txt, simEditChannel.rxOnly);
+		txt = pcAsk("NEWCH zone=0 rx=146520000 mode=FM rxonly=2 name=Odd", "NEWCH");
+		CHECK(strcmp(txt, "NEWCH no bad request") == 0, "NEWCH with rxonly= neither 0 nor 1: '%s'", txt);
+		txt = pcAsk("EDITCH ch=3 rx=162425000 mode=FM rxonly=yes name=Weather", "EDITCH");
+		CHECK(strcmp(txt, "EDITCH no bad request") == 0, "EDITCH with rxonly= not a number: '%s'", txt);
 		txt = pcAsk("EDITCH ch=5 rx=146520000 mode=FM name=Gone", "EDITCH");
 		CHECK(strcmp(txt, "EDITCH no no such channel") == 0, "EDITCH of a channel not in use: '%s'", txt);
 		txt = pcAsk("EDITCH rx=146520000 mode=FM name=Which", "EDITCH");
 		CHECK(strcmp(txt, "EDITCH no bad request") == 0, "EDITCH without ch=: '%s'", txt);
+
+		// --- The zones a channel is in, a channel deleted, a zone renamed or deleted (link version 23)
+		{
+		int n;
+
+		pcSay("ZONES ch=3");
+		n = pcCollect("ZONES done", 2000);
+		CHECK((n == 2) && (strcmp(pcLines[0], "ZONE n=0 name=Local") == 0) && (strcmp(pcLines[1], "ZONES done n=1") == 0), "the zones of channel 3: %d lines, '%s'", n, pcLines[0]);
+		pcSay("ZONES ch=12");
+		n = pcCollect("ZONES done", 2000);
+		CHECK((n == 2) && (strcmp(pcLines[0], "ZONE n=1 name=Weather & Sat") == 0), "the zones of channel 12: %d lines, '%s'", n, pcLines[0]);
+		pcSay("ZONES ch=5"); // not in use: in no zone, and All Channels is never said
+		n = pcCollect("ZONES done", 2000);
+		CHECK((n == 1) && (strcmp(pcLines[0], "ZONES done n=0") == 0), "the zones of a channel in none: %d lines, '%s'", n, pcLines[0]);
+		pcSay("ZONES"); // every zone again, after one asked with ch=
+		n = pcCollect("ZONES done", 2000);
+		CHECK(n == 5, "ZONES after ZONES ch= was answered with %d lines, expected 5", n);
+		}
+
+		txt = pcAsk("ZONEADD zone=1 ch=3", "ZONEADD");
+		CHECK((strcmp(txt, "ZONEADD ok") == 0) && (simZoneAdds == 1) && (simZoneChangeZone == 1) && (simZoneChangeChannel == 3), "ZONEADD: '%s' zone %d channel %d", txt, simZoneChangeZone, simZoneChangeChannel);
+		txt = pcAsk("ZONEADD zone=0 ch=3", "ZONEADD");
+		CHECK((strcmp(txt, "ZONEADD ok") == 0) && (simZoneAdds == 1), "ZONEADD of a channel the zone holds was written: '%s' %d", txt, simZoneAdds);
+		txt = pcAsk("ZONEDROP zone=0 ch=3", "ZONEDROP");
+		CHECK((strcmp(txt, "ZONEDROP ok") == 0) && (simZoneDrops == 1) && (simZoneChangeZone == 0) && (simZoneChangeChannel == 3), "ZONEDROP: '%s' zone %d channel %d", txt, simZoneChangeZone, simZoneChangeChannel);
+		txt = pcAsk("ZONEDROP zone=1 ch=3", "ZONEDROP");
+		CHECK((strcmp(txt, "ZONEDROP ok") == 0) && (simZoneDrops == 1), "ZONEDROP of a channel the zone does not hold was written: '%s' %d", txt, simZoneDrops);
+		txt = pcAsk("ZONEADD zone=3 ch=3", "ZONEADD");
+		CHECK(strcmp(txt, "ZONEADD no no such zone") == 0, "ZONEADD to All Channels: '%s'", txt);
+		txt = pcAsk("ZONEADD zone=1 ch=5", "ZONEADD");
+		CHECK(strcmp(txt, "ZONEADD no no such channel") == 0, "ZONEADD of a channel not in use: '%s'", txt);
+		txt = pcAsk("ZONEDROP zone=1", "ZONEDROP");
+		CHECK(strcmp(txt, "ZONEDROP no bad request") == 0, "ZONEDROP without ch=: '%s'", txt);
+
+		txt = pcAsk("DELCH ch=40", "DELCH");
+		CHECK((strcmp(txt, "DELCH ok") == 0) && (simDeletedChannels == 1) && (simDeletedChannel == 40), "DELCH: '%s' channel %d", txt, simDeletedChannel);
+		txt = pcAsk("DELCH ch=5", "DELCH");
+		CHECK((strcmp(txt, "DELCH no no such channel") == 0) && (simDeletedChannels == 1), "DELCH of a channel not in use: '%s'", txt);
+		txt = pcAsk("DELCH", "DELCH");
+		CHECK(strcmp(txt, "DELCH no bad request") == 0, "DELCH without ch=: '%s'", txt);
+
+		txt = pcAsk("ZONENAME zone=1 name=Wx & Sats", "ZONENAME");
+		CHECK((strcmp(txt, "ZONENAME ok") == 0) && (simRenamedZones == 1) && (simRenamedZone == 1) && (strcmp(simRenamedZoneName, "Wx & Sats") == 0), "ZONENAME: '%s' zone %d '%s'", txt, simRenamedZone, simRenamedZoneName);
+		txt = pcAsk("ZONENAME zone=1 name=Local", "ZONENAME");
+		CHECK((strcmp(txt, "ZONENAME no name exists") == 0) && (simRenamedZones == 1), "ZONENAME to another zone's name: '%s'", txt);
+		txt = pcAsk("ZONENAME zone=3 name=Everything", "ZONENAME");
+		CHECK(strcmp(txt, "ZONENAME no no such zone") == 0, "ZONENAME of All Channels: '%s'", txt);
+		txt = pcAsk("ZONENAME zone=1", "ZONENAME");
+		CHECK(strcmp(txt, "ZONENAME no bad request") == 0, "ZONENAME without a name: '%s'", txt);
+
+		txt = pcAsk("DELZONE zone=2", "DELZONE");
+		CHECK((strcmp(txt, "DELZONE ok") == 0) && (simDeletedZones == 1) && (simDeletedZone == 2), "DELZONE: '%s' zone %d", txt, simDeletedZone);
+		txt = pcAsk("DELZONE zone=3", "DELZONE");
+		CHECK((strcmp(txt, "DELZONE no no such zone") == 0) && (simDeletedZones == 1), "DELZONE of All Channels: '%s'", txt);
+
+		simMenuOpen = true;
+		txt = pcAsk("DELCH ch=40", "DELCH");
+		CHECK((strcmp(txt, "DELCH no menu open") == 0) && (simDeletedChannels == 1), "DELCH with a menu open: '%s'", txt);
+		txt = pcAsk("ZONEDROP zone=0 ch=2", "ZONEDROP");
+		CHECK((strcmp(txt, "ZONEDROP no menu open") == 0) && (simZoneDrops == 1), "ZONEDROP with a menu open: '%s'", txt);
+		simMenuOpen = false;
+		simTyping = true;
+		txt = pcAsk("DELZONE zone=2", "DELZONE");
+		CHECK((strcmp(txt, "DELZONE no typing") == 0) && (simDeletedZones == 1), "DELZONE with digits half typed: '%s'", txt);
+		simTyping = false;
 
 		simMenuOpen = true;
 		txt = pcAsk("NEWCH zone=0 rx=146520000 mode=FM name=Menu", "NEWCH");
@@ -6782,7 +7170,7 @@ int main(void)
 		pcForget();
 		pcSay("HELLO v=1");
 		txt = pcAwaitInfo(100);
-		CHECK(strstr(txt, " v=20 ") != NULL, "INFO does not say link version 20: '%s'", txt);
+		CHECK(strstr(txt, " v=26 ") != NULL, "INFO does not say link version 26: '%s'", txt);
 		simMode = RADIO_MODE_ANALOG;
 		simChannelBusy = false;
 
@@ -7802,7 +8190,7 @@ int main(void)
 		pcForget();
 		pcSay("HELLO v=1");
 		txt = pcAwaitInfo(200);
-		CHECK((strstr(txt, " v=20 ") != NULL) && (strstr(txt, " mode=DMR ") != NULL) && (strstr(txt, " myid=3104555 ") != NULL),
+		CHECK((strstr(txt, " v=26 ") != NULL) && (strstr(txt, " mode=DMR ") != NULL) && (strstr(txt, " myid=3104555 ") != NULL),
 				"INFO on DMR: '%s'", txt);
 
 		// --- Nobody talking: nothing
@@ -7938,7 +8326,7 @@ int main(void)
 		pcForget();
 		pcSay("HELLO v=1");
 		txt = pcAwaitInfo(200);
-		CHECK(strstr(txt, " v=20 ") != NULL, "INFO does not say link version 20: '%s'", txt);
+		CHECK(strstr(txt, " v=26 ") != NULL, "INFO does not say link version 26: '%s'", txt);
 
 		// --- A text heard: three lead-in blocks, a header, four half-rate
 		// blocks and a three-quarter-rate one, 60 ms apart on TS2. All of it

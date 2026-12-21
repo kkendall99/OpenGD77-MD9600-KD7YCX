@@ -88,10 +88,11 @@ static CodeplugCSSTypes_t toneScanCSS = CSS_TYPE_NONE; // Here, CSS_NONE means *
 static uint16_t prevCSSTone = (CODEPLUG_CSS_TONE_NONE - 1);
 static struct_codeplugChannel_t *toneScanChannelData = NULL; // the VFO's or the channel screen's: where the tone scan runs (KD7YCX)
 static bool     reverseVFOLatched;   // reverse repeater kept on for the USB link, where SK1 and SK2 hold it only while they are down (KD7YCX)
-static uint32_t toneScanInputFreq;   // the frequency the tone scan listens on, a repeater's input; 0 for the channel's own (KD7YCX)
+static void     talkaroundCheck(void);
+static uint32_t toneScanInputFreq;   // the frequency the tone scan has moved the receiver to, a repeater's input; 0 when it listens where the receiver was (KD7YCX)
 static uint32_t toneScanBackRxFreq;  // the receive and transmit frequencies the radio had before, to go back to
 static uint32_t toneScanBackTxFreq;
-static bool     toneScanKeepTx;      // the tone found becomes the receive tone only, unless the transmit tone is none (Channel Watch's output scan) (KD7YCX)
+static uint8_t  toneScanSets;        // which tone the one found becomes: TONE_SCAN_SETS_BOTH, _TX (a repeater's input), _RX (its output), _RX_FILL (KD7YCX)
 static uint8_t  toneScanFoundCount;  // tones found, counted round: Channel Watch tells a scan that found from one ended otherwise
 
 // (KD7YCX) A DCS code in the tone scan has to prove itself: toneScanDcsStep().
@@ -432,6 +433,8 @@ void uiVFOModeUpdateScreen(int txTimeSecs)
 	static uint32_t blinkTime = 0;
 	char buffer[SCREEN_LINE_BUFFER_SIZE];
 
+	talkaroundCheck(); // not shown once the VFO has been tuned (KD7YCX)
+
 	// We don't want QSO info to be displayed while in Sweep scan, or screen redrawing while Sweep is paused
 	if (uiVFOModeSweepScanning(true) && ((uiDataGlobal.displayQSOState >= QSO_DISPLAY_CALLER_DATA) || (uiDataGlobal.Scan.state == SCAN_STATE_PAUSED)))
 	{
@@ -518,11 +521,11 @@ void uiVFOModeUpdateScreen(int txTimeSecs)
 					{
 						if (toneScanType == CSS_TYPE_CTCSS)
 						{
-							snprintf(buffer, SCREEN_LINE_BUFFER_SIZE, "%sCTCSS %3d.%dHz", ((toneScanInputFreq != 0) ? "IN " : ""), currentChannelData->rxTone / 10, currentChannelData->rxTone % 10);
+							snprintf(buffer, SCREEN_LINE_BUFFER_SIZE, "%sCTCSS %3d.%dHz", ((toneScanSets == TONE_SCAN_SETS_TX) ? "IN " : ""), currentChannelData->rxTone / 10, currentChannelData->rxTone % 10);
 						}
 						else if (toneScanType & CSS_TYPE_DCS)
 						{
-							dcsPrintf(buffer, SCREEN_LINE_BUFFER_SIZE, ((toneScanInputFreq != 0) ? "IN DCS " : "DCS "), currentChannelData->rxTone);
+							dcsPrintf(buffer, SCREEN_LINE_BUFFER_SIZE, ((toneScanSets == TONE_SCAN_SETS_TX) ? "IN DCS " : "DCS "), currentChannelData->rxTone);
 						}
 						else
 						{
@@ -556,7 +559,7 @@ void uiVFOModeUpdateScreen(int txTimeSecs)
 						if (screenOperationMode[nonVolatileSettings.currentVFONumber] != VFO_SCREEN_OPERATION_SWEEP)
 						{
 							uiUtilityDisplayFrequency(DISPLAY_Y_POS_TX_FREQ, true, (selectedFreq == VFO_SELECTED_FREQUENCY_INPUT_TX || trxTransmissionEnabled),
-									(uiDataGlobal.reverseRepeaterVFO ? currentChannelData->rxFreq : currentChannelData->txFreq), true, false, 0);
+									((uiDataGlobal.reverseRepeaterVFO || uiDataGlobal.talkaround) ? currentChannelData->rxFreq : currentChannelData->txFreq), true, false, 0);
 						}
 					}
 					else
@@ -3189,6 +3192,7 @@ static bool toneScanStart(bool fromTheTop)
 	toneScanType = (((toneScanCSS & CSS_TYPE_NONE) == 0) ? toneScanCSS : currentCSSType);
 	prevCSSTone = currentChannelData->rxTone;
 	toneScanChannelData = currentChannelData;
+	toneScanSets = TONE_SCAN_SETS_BOTH; // the quick menu's; the USB link's start says otherwise after
 
 	if ((currentCSSType == CSS_TYPE_NONE) || cssTypesDiffer || fromTheTop)
 	{
@@ -3232,15 +3236,22 @@ static bool toneScanStart(bool fromTheTop)
 // "All", which it then shows as the type of its Tone scan). Until v1.7 it was
 // the PL tones only. It works on currentChannelData,
 // so the channel screen runs it too, on the channel it is on (uiChannelMode.c).
-// With inputFreq (codeplug units, 10 Hz), the receiver listens there instead,
-// a repeater's input, for the tone stations send to the repeater: the one
-// found becomes the tone sent only, the tone waited for stays as it was, and
-// the receiver goes back to where it was when the scan ends. The transmitter
-// is left as it is. With fromTone, it carries on from that tone instead of
-// the first: Channel Watch's scan, which tries tones only while it visits the
-// watched channel, picks up where the last visit left off. keepTxTone: the
-// tone found is waited for, and sent only when the channel sends none. (KD7YCX)
-bool uiVFOModeToneScanStart(uint32_t inputFreq, uint16_t fromTone, bool keepTxTone)
+// With listenFreq (codeplug units, 10 Hz), the receiver listens there instead
+// when it is not there already (a repeater's input, for the tone stations
+// send to the repeater), and goes back to where it was when the scan ends.
+// The transmitter is left as it is. sets says which tone the one found
+// becomes: TONE_SCAN_SETS_BOTH, the tone sent and the tone waited for (the
+// quick menu's scan does that); _TX, the tone sent only, the tone waited for
+// as it was (a repeater's input); _RX, the tone waited for only (its output);
+// _RX_FILL, the tone waited for, and the tone sent when the channel sends
+// none (Channel Watch's scan of the output). Until 16 December 2026 a scan
+// counted as the input's only when it had moved the receiver, so one started
+// with reverse repeater on, the receiver on the input already, would have
+// written what it found as both tones. With fromTone, it carries on from that
+// tone instead of the first: Channel Watch's scan, which tries tones only
+// while it visits the watched channel, picks up where the last visit left
+// off. (KD7YCX)
+bool uiVFOModeToneScanStart(uint32_t listenFreq, uint8_t sets, uint16_t fromTone)
 {
 	CodeplugCSSTypes_t fromType = codeplugGetCSSType(fromTone);
 
@@ -3254,7 +3265,7 @@ bool uiVFOModeToneScanStart(uint32_t inputFreq, uint16_t fromTone, bool keepTxTo
 	{
 		return false;
 	}
-	toneScanKeepTx = keepTxTone;
+	toneScanSets = sets;
 
 	if (fromType != CSS_TYPE_NONE)
 	{
@@ -3276,10 +3287,10 @@ bool uiVFOModeToneScanStart(uint32_t inputFreq, uint16_t fromTone, bool keepTxTo
 	}
 
 	trxGetFrequencies(&toneScanBackRxFreq, &toneScanBackTxFreq);
-	if ((inputFreq != 0) && (inputFreq != toneScanBackRxFreq))
+	if ((listenFreq != 0) && (listenFreq != toneScanBackRxFreq))
 	{
-		toneScanInputFreq = inputFreq;
-		trxSetFrequency(inputFreq, toneScanBackTxFreq, DMR_MODE_AUTO);
+		toneScanInputFreq = listenFreq;
+		trxSetFrequency(listenFreq, toneScanBackTxFreq, DMR_MODE_AUTO);
 	}
 	return true;
 }
@@ -3301,6 +3312,7 @@ void uiVFOModeSetReverse(bool on)
 
 	uiDataGlobal.reverseRepeaterVFO = on;
 	reverseVFOLatched = on;
+	uiDataGlobal.talkaround = false; // the transmitter is no longer where the VFO listens
 	uiDataGlobal.displayQSOState = QSO_DISPLAY_DEFAULT_SCREEN;
 	uiVFOModeUpdateScreen(0);
 }
@@ -3325,6 +3337,53 @@ bool uiVFOModeReverseIsOn(void)
 	}
 
 	return uiDataGlobal.reverseRepeaterVFO;
+}
+
+// Talkaround on the VFO, for the USB link (the Talk around tick of the
+// OpenGD77 Companion): the transmitter on the frequency the VFO listens on, a
+// repeater's output, for the stations listening there when the repeater is
+// down. The radio's own keys have it on a channel only. Reverse repeater ends
+// with it. (KD7YCX)
+void uiVFOModeSetTalkaround(bool on)
+{
+	trxSetFrequency(currentChannelData->rxFreq, (on ? currentChannelData->rxFreq : currentChannelData->txFreq), (((currentChannelData->chMode == RADIO_MODE_DIGITAL) && codeplugChannelGetFlag(currentChannelData, CHANNEL_FLAG_FORCE_DMO)) ? DMR_MODE_DMO : DMR_MODE_AUTO));
+	uiDataGlobal.reverseRepeaterVFO = false;
+	reverseVFOLatched = false;
+	uiDataGlobal.talkaround = on;
+	uiDataGlobal.displayQSOState = QSO_DISPLAY_DEFAULT_SCREEN;
+	uiVFOModeUpdateScreen(0);
+}
+
+// On the VFO talkaround has ended when anything has set the transmitter since
+// (the knob, a frequency typed, TUNE, reverse repeater): it is then no longer
+// on the frequency the VFO listens on. A scan for a tone moves the receiver
+// only, and leaves it on.
+static void talkaroundCheck(void)
+{
+	if (uiDataGlobal.talkaround)
+	{
+		uint32_t rx;
+		uint32_t tx;
+
+		trxGetFrequencies(&rx, &tx);
+		if ((tx != currentChannelData->rxFreq) || (currentChannelData->txFreq == currentChannelData->rxFreq) || uiDataGlobal.reverseRepeaterVFO)
+		{
+			uiDataGlobal.talkaround = false;
+		}
+	}
+}
+
+bool uiVFOModeTalkaroundIsOn(void)
+{
+	bool was = uiDataGlobal.talkaround;
+
+	talkaroundCheck();
+	if (was && (uiDataGlobal.talkaround == false))
+	{
+		uiDataGlobal.displayQSOState = QSO_DISPLAY_DEFAULT_SCREEN; // drawn again without it
+	}
+
+	return uiDataGlobal.talkaround;
 }
 
 // Whether the scan the VFO runs has a way to go: its frequency scan and the
@@ -3363,10 +3422,16 @@ uint8_t uiVFOModeToneScanFoundCount(void)
 	return toneScanFoundCount;
 }
 
-// The frequency the tone scan listens on when it is a repeater's input, else 0.
-uint32_t uiVFOModeToneScanInput(void)
+// Whether the tone scan that runs is of a repeater's input: for the tone sent.
+bool uiVFOModeToneScanInput(void)
 {
-	return (uiDataGlobal.Scan.toneActive ? toneScanInputFreq : 0);
+	return (uiDataGlobal.Scan.toneActive && (toneScanSets == TONE_SCAN_SETS_TX));
+}
+
+// Which tone the scan that runs is for, TONE_SCAN_SETS_BOTH when none runs.
+uint8_t uiVFOModeToneScanSets(void)
+{
+	return (uiDataGlobal.Scan.toneActive ? toneScanSets : TONE_SCAN_SETS_BOTH);
 }
 
 // After a scan on a repeater's input: the receiver back where it was, unless
@@ -3544,20 +3609,33 @@ int uiVFOModeToneScanStep(void)
 		return toneScanNext();
 	}
 
-	if ((toneScanInputFreq != 0) || (toneScanKeepTx == false) || (codeplugGetCSSType(currentChannelData->txTone) == CSS_TYPE_NONE))
+	switch (toneScanSets)
 	{
-		currentChannelData->txTone = currentChannelData->rxTone;
+		case TONE_SCAN_SETS_TX:
+			// Heard on the repeater's input: the tone to send it. What the
+			// repeater sends back is another matter: the old tone waited for.
+			currentChannelData->txTone = currentChannelData->rxTone;
+			currentChannelData->rxTone = prevCSSTone;
+			trxSetRxCSS(RADIO_DEVICE_PRIMARY, currentChannelData->rxTone);
+			break;
+
+		case TONE_SCAN_SETS_RX:
+			break; // what the repeater sends: the tone sent to it stays as it is
+
+		case TONE_SCAN_SETS_RX_FILL:
+			if (codeplugGetCSSType(currentChannelData->txTone) == CSS_TYPE_NONE)
+			{
+				currentChannelData->txTone = currentChannelData->rxTone;
+			}
+			break;
+
+		default:
+			currentChannelData->txTone = currentChannelData->rxTone;
+			break;
 	}
-	toneScanKeepTx = false;
+	toneScanSets = TONE_SCAN_SETS_BOTH;
 	toneScanFoundCount++;
-	if (toneScanInputFreq != 0)
-	{
-		// Heard on the repeater's input: the tone to send it. What the
-		// repeater sends back is another matter: the old tone waited for.
-		currentChannelData->rxTone = prevCSSTone;
-		trxSetRxCSS(RADIO_DEVICE_PRIMARY, currentChannelData->rxTone);
-		toneScanBackFromInput();
-	}
+	toneScanBackFromInput();
 	prevCSSTone = (CODEPLUG_CSS_TONE_NONE - 1);
 	uiDataGlobal.Scan.toneActive = false;
 	return TONE_SCAN_FOUND;
@@ -3576,6 +3654,7 @@ void uiVFOModeToneScanStop(void)
 
 	trxSetRxCSS(RADIO_DEVICE_PRIMARY, data->rxTone);
 	toneScanBackFromInput();
+	toneScanSets = TONE_SCAN_SETS_BOTH;
 	uiDataGlobal.Scan.toneActive = false;
 	trxSetAnalogFilterLevel(nonVolatileSettings.analogFilterLevel);// Restore the filter setting after the tone scan
 }

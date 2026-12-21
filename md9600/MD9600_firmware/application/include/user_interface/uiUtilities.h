@@ -202,6 +202,8 @@ bool dmrIDLookup(uint32_t targetId, dmrIdDataStruct_t *foundRecord);
 bool contactIDLookup(uint32_t id, uint32_t calltype, char *buffer);
 void uiUtilityRenderQSOData(void);
 void uiUtilityRenderHeader(bool isVFODualWatchScanning, bool isVFOSweepScanning);
+bool uiUtilityTalksAround(void); // talkaround is on and the transmitter is where the radio listens (KD7YCX)
+uint16_t uiUtilityTxTone(void);  // the tone to send: the channel's, or the repeater's own while talking around (KD7YCX)
 void uiUtilityRedrawHeaderOnly(bool isVFODualWatchScanning, bool isVFOSweepScanning);
 LinkItem_t *lastHeardFindInList(uint32_t id);
 void lastHeardInitList(void);

@@ -180,12 +180,19 @@ void uiVFOLoadContact(struct_codeplugContact_t *contact);
 bool uiVFOModeIsTXFocused(void);
 void uiVFOModeStopScanning(void);
 bool uiVFOModeIsScanning(void);
-bool uiVFOModeToneScanStart(uint32_t inputFreq, uint16_t fromTone, bool keepTxTone); // the quick menu's Tone scan, all tones, for the USB link, on the VFO or a channel; on a repeater's input when inputFreq is not 0; from fromTone on, unless CODEPLUG_CSS_TONE_NONE; keepTxTone: the tone found is the receive tone only, unless none is sent (KD7YCX)
+#define TONE_SCAN_SETS_BOTH     0       // uiVFOModeToneScanStart(): the tone found is sent and waited for,
+#define TONE_SCAN_SETS_TX       1       // sent only (the scan of a repeater's input),
+#define TONE_SCAN_SETS_RX       2       // waited for only (the scan of its output),
+#define TONE_SCAN_SETS_RX_FILL  3       // waited for, and sent when the channel sends none (Channel Watch's scan of the output)
+bool uiVFOModeToneScanStart(uint32_t listenFreq, uint8_t sets, uint16_t fromTone); // the quick menu's Tone scan, all tones, for the USB link, on the VFO or a channel; listening on listenFreq when it is not 0; from fromTone on, unless CODEPLUG_CSS_TONE_NONE (KD7YCX)
 uint16_t uiVFOModeToneScanAt(void);       // the tone the scan is trying, CODEPLUG_CSS_TONE_NONE when none runs
 uint8_t  uiVFOModeToneScanFoundCount(void); // tones the scan has found, counted round
-uint32_t uiVFOModeToneScanInput(void);     // the repeater input the tone scan listens on, 0 when none
+bool     uiVFOModeToneScanInput(void);     // the tone scan that runs is of a repeater's input
+uint8_t  uiVFOModeToneScanSets(void);      // which tone the scan that runs is for, TONE_SCAN_SETS_BOTH when none runs
 void uiVFOModeSetReverse(bool on);         // reverse repeater on the VFO, kept on: for the USB link (KD7YCX)
 bool uiVFOModeReverseIsOn(void);
+void uiVFOModeSetTalkaround(bool on);      // talkaround on the VFO, which the radio's own keys have on a channel only: for the USB link (KD7YCX)
+bool uiVFOModeTalkaroundIsOn(void);
 bool uiVFOModeScanHasDirection(void);      // the VFO's scan has a way to go (not the dual watch, not the sweep)
 bool uiVFOModeScanMoveOn(void);            // the VFO's scan on from a frequency it has stopped on
 #define TONE_SCAN_WAITING 0                // uiVFOModeToneScanStep(): still on the same tone,
@@ -205,6 +212,7 @@ void uiChannelModeScanStop(void);
 bool uiChannelModeScanMoveOn(bool nuisance);
 void uiChannelModeScanSkipChanged(int channel, bool skip); // a channel's skip flags set from the USB link (KD7YCX)
 void uiChannelModeSetReverse(bool on); // reverse repeater, as # held: for the USB link as well (KD7YCX)
+void uiChannelModeSetTalkaround(bool on); // talkaround, as the Quick Menu sets it: for the USB link as well (KD7YCX)
 void uiChannelInitializeCurrentZone(void);
 
 

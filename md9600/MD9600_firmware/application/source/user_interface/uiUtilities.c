@@ -1774,6 +1774,38 @@ void uiUtilityRenderQSOData(void)
 	displayThemeResetToDefault();
 }
 
+// Talkaround is in effect: switched on, and the transmitter on the frequency
+// the radio listens on. Asked of the transmitter itself, because on the VFO
+// talkaround ends when anything tunes it, which the flag learns of only when
+// the screen is next drawn (KD7YCX).
+bool uiUtilityTalksAround(void)
+{
+	uint32_t rx;
+	uint32_t tx;
+
+	if ((uiDataGlobal.talkaround == false) || (currentChannelData->txFreq == currentChannelData->rxFreq))
+	{
+		return false;
+	}
+
+	trxGetFrequencies(&rx, &tx);
+	return (tx == currentChannelData->rxFreq);
+}
+
+// The tone sent with a transmission: the channel's own, which opens the
+// repeater. While talking around, the tone the repeater sends, when the
+// channel has one: the stations listening on its output have their tone
+// squelch set for that one, and would not hear another (KD7YCX).
+uint16_t uiUtilityTxTone(void)
+{
+	if (uiUtilityTalksAround() && (codeplugGetCSSType(currentChannelData->rxTone) != CSS_TYPE_NONE))
+	{
+		return currentChannelData->rxTone;
+	}
+
+	return currentChannelData->txTone;
+}
+
 void uiUtilityRenderHeader(bool isVFODualWatchScanning, bool isVFOSweepScanning)
 {
 	const int MODE_TEXT_X_OFFSET = 1;
@@ -3762,9 +3794,10 @@ void dtmfSequenceTick(bool popPreviousMenuOnEnding)
 				// Make sure Tx freq is updated before transmission is enabled
 				// Maybe the satellite menu was entered, but we can't use the GetPreviousMenu()
 				// as this one is a sub-sub menu.
-				trxSetFrequency(currentChannelData->rxFreq, currentChannelData->txFreq, DMR_MODE_AUTO);
+				// Not off the frequency talked around on (KD7YCX).
+				trxSetFrequency(currentChannelData->rxFreq, (uiUtilityTalksAround() ? currentChannelData->rxFreq : currentChannelData->txFreq), DMR_MODE_AUTO);
 				//
-				trxSetTxCSS(currentChannelData->txTone);
+				trxSetTxCSS(uiUtilityTxTone());
 
 				trxEnableTransmission();
 
@@ -3805,7 +3838,7 @@ void dtmfSequenceTick(bool popPreviousMenuOnEnding)
 				if (currentChannelData->chMode == RADIO_MODE_ANALOG)
 				{
 					trxSetModeAndBandwidth(currentChannelData->chMode, (codeplugChannelGetFlag(currentChannelData, CHANNEL_FLAG_BW_25K) != 0));
-					trxSetTxCSS(currentChannelData->txTone);
+					trxSetTxCSS(uiUtilityTxTone());
 				}
 				else
 				{

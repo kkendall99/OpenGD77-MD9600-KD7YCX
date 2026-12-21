@@ -84,6 +84,17 @@ const frequencyHardwareBand_t RADIO_HARDWARE_FREQUENCY_BANDS[RADIO_BANDS_TOTAL_N
 #define TRX_SQUELCH_MAX    110
 #define TRX_SQUELCH_HIST  12
 #define TRX_SQUELCH_INC   5
+
+// (KD7YCX) The loosest squelch a tone scan goes by: 45%, the radio's usual.
+// The scan tries its tones only while a station is on the air, and what tells
+// it so is the squelch. A squelch opened to hear everything (the SQL key of
+// the OpenGD77 Companion, the knob turned right down) says a station is there
+// all the time: the tones then go round on noise, and a station's tone is
+// tried only when its turn happens to come while the station is sending. That
+// fits the user's report of 16 December 2026 (the scan went on with nobody on
+// the air and never found the tone); whether the squelch was open then has
+// not been confirmed. A squelch set tighter than this is gone by as it is.
+#define TRX_SQUELCH_TONE_SCAN  (TRX_SQUELCH_MAX - (9 * TRX_SQUELCH_INC))
 const uint8_t TRX_NUM_CTCSS = 50U;
 
 const uint16_t TRX_CTCSSTones[] = {
@@ -789,6 +800,13 @@ bool trxCheckAnalogSquelch(void)
 		{
 			squelch = TRX_SQUELCH_MAX - ((nonVolatileSettings.squelchDefaults[currentRadioDevice->trxCurrentBand[TRX_RX_FREQ_BAND]]) * TRX_SQUELCH_INC);
 		}
+
+		// (KD7YCX) A tone scan does not take an open squelch's word for a station.
+		if (uiDataGlobal.Scan.toneActive && (squelch > TRX_SQUELCH_TONE_SCAN))
+		{
+			squelch = TRX_SQUELCH_TONE_SCAN;
+		}
+
 		if (radioDevices[RADIO_DEVICE_PRIMARY].trxRxNoise < squelch) //noise less than squelch level = signal present.
 		{
 			if (radioDevices[RADIO_DEVICE_PRIMARY].analogSignalReceived == false)

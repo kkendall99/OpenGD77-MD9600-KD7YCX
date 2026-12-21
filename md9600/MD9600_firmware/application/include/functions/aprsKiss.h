@@ -80,8 +80,23 @@
 // radio's own time-out timer (60, 120, 180 or 300 seconds, never off:
 // functions/txLimit.h) and LATCH the PTT latch, and INFO says both (tot,
 // latch=1). 20: STAT ends with the radio's temperature (t=, tenths of a
-// degree Celsius).
-#define APRS_KISS_LINK_VERSION 20
+// degree Celsius). 21: SCAN tone on=in and on=out scan one side of the
+// channel the radio is on, its input for the tone sent or its output for the
+// tone waited for, each setting that tone alone, and INFO says which runs
+// (tside=in, tside=out) and counts the tones found (tfound=); a tone scan goes by a squelch no looser than 45%,
+// so that an open squelch does not count as a station (trx.c). 22: NEWCH and
+// EDITCH set whether the channel is receive only (rxonly), as CHANNEL says it.
+// 23: DELCH deletes a channel; ZONES ch= lists the zones a channel is in, and
+// ZONEADD and ZONEDROP put it in one or take it out; ZONENAME renames a zone
+// and DELZONE deletes one. 24: SELECT takes the time slot, the colour code
+// and the talk group a DMR station was heard on (ts, cc, tg), TUNE the talk
+// group (tg), and INFO says what the radio calls on DMR (tg, or pc for a
+// private call). 25: TALKAROUND switches the radio's talkaround, on a channel
+// or the VFO (it transmits on the frequency it listens on), and INFO says it
+// while it is on (ta=1). 26: CALLSIGN and DMRID write the radio's callsign and
+// its own DMR ID, and INFO always says that ID (dmrid=, 0 for none), where
+// myid= is the one in use on DMR, which a channel can have of its own.
+#define APRS_KISS_LINK_VERSION 26
 
 // Interrupt context, from CDC_Receive_FS(), for every USB packet that is not for
 // the hotspot and does not continue a CPS request. Returns true when the packet
