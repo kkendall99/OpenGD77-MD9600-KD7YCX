@@ -2,6 +2,27 @@
 
 Each version says what it is built on, so that a version number alone identifies the whole lineage.
 
+## v1.11 (December 2026)
+
+Built on OpenGD77 release 20240908, with features from TA8BMO Special Edition v1.2.
+
+Flashed on one MD-9600, hardware revision V5, and tested there with the OpenGD77 Companion before release (24 December 2026). Images for V1, V2 and V4 are built from the same source and not yet flashed by anyone. The new requests need [OpenGD77 Companion](https://github.com/kkendall99/OpenGD77-Companion) 1.19 or later (USB link version 29); older versions of the Companion work as before.
+
+**Added**
+
+- **A crossband repeater**, set up and started from the Companion (link version 28): what the radio hears on VHF goes out on UHF, or the reverse, on FM, one way or both ways, with the tones, power and width of each side. A tone can be asked of a station before it gets through. The radio's top line shows `[XB]` while it runs. Any key on the radio ends it, and so does losing the Companion; the radio then goes back to where it was. The time-out timer counts. It does not send your callsign: identify as your licence requires.
+- **Decode Channel for the Companion** (link version 29): the radio opens its tone squelch or its DMR filters, and looks for DMR on an FM channel when asked, so that the Companion can find out what is being sent. `[DC]` in the top line. Nothing is transmitted meanwhile; any key on the radio ends it, and the channel is back as it was.
+- **DTMF and Morse for the Companion** (link version 27): each code the radio decodes, with its time, its strongest signal and the channel it was heard on. The newest 64 wait in the radio until the Companion collects them, or the radio is switched off.
+
+**Changed**
+
+- **32 channels can be skipped in a scan**, not 16.
+
+**Fixed**
+
+- The Call Log gave a DTMF code the frequency the radio was on two seconds after the code ended, which after a scan or a turn of the knob is another channel's. It now gives the frequency the code was heard on.
+- Listening on one band and transmitting on the other, as for a satellite, the transmitter used the receive band's calibration. It now uses its own band's.
+
 ## v1.10 (December 2026)
 
 Built on OpenGD77 release 20240908, with features from TA8BMO Special Edition v1.2.

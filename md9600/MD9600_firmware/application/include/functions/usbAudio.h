@@ -50,6 +50,9 @@ bool usbAudioIsOn(void);
 // second. Does nothing while off. The second form takes them as bytes, low
 // byte first, as sound.c keeps a DMR call's.
 void usbAudioPutSamples(uint8_t source, const int16_t *samples, int count);
+
+// One sample as a byte, G.711 mu-law: the crossband's sound waits so (pcTx.c).
+uint8_t usbAudioMuLaw(int32_t s);
 void usbAudioPutBytes(uint8_t source, const volatile uint8_t *bytes, int count);
 
 // Main loop. The oldest whole frame, copied to out (USB_AUDIO_FRAME_SIZE

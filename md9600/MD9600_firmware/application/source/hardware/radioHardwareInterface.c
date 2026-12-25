@@ -25,6 +25,7 @@
  *
  */
 
+#include "functions/crossband.h"
 #include "functions/settings.h"
 #include "functions/trx.h"
 #include "functions/rxPowerSaving.h"
@@ -954,8 +955,16 @@ void SynthTransfer(bool VHF, uint8_t add, uint16_t reg)
 void radioSetTx(uint8_t band)
 {
 	//Turn off receiver voltages. (thats what the TYT firmware does, both receivers are on or off together)
-	HAL_GPIO_WritePin(R5_V_SW_GPIO_Port, R5_V_SW_Pin, GPIO_PIN_RESET);
-	HAL_GPIO_WritePin(R5_U_SW_GPIO_Port, R5_U_SW_Pin, GPIO_PIN_RESET);
+	// (KD7YCX) All but the crossband's: its input goes on being heard on the
+	// other band while this one transmits (crossband.c).
+	if (crossbandKeepsReceiver(true) == false)
+	{
+		HAL_GPIO_WritePin(R5_V_SW_GPIO_Port, R5_V_SW_Pin, GPIO_PIN_RESET);
+	}
+	if (crossbandKeepsReceiver(false) == false)
+	{
+		HAL_GPIO_WritePin(R5_U_SW_GPIO_Port, R5_U_SW_Pin, GPIO_PIN_RESET);
+	}
 
 	//Configure HRC-6000 for transmit
 	if (trxGetMode() == RADIO_MODE_ANALOG)

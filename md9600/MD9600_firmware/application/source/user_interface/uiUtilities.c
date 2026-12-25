@@ -36,8 +36,10 @@
 #include "user_interface/uiLocalisation.h"
 #include "hardware/SPI_Flash.h"
 #include "functions/trx.h"
+#include "functions/decodeListen.h"
 #include "functions/rxPowerSaving.h"
 #include "functions/channelWatch.h"
+#include "functions/crossband.h"
 #if defined(PLATFORM_MD9600) || defined(PLATFORM_MD380) || defined(PLATFORM_MDUV380) || defined(PLATFORM_RT84_DM1701) || defined(PLATFORM_MD2017)
 #include "interfaces/batteryAndPowerManagement.h"
 #include "hardware/radioHardwareInterface.h"
@@ -1914,6 +1916,14 @@ void uiUtilityRenderHeader(bool isVFODualWatchScanning, bool isVFOSweepScanning)
 				if (isVFODualWatchScanning)
 				{
 					strcpy(buffer, "[DW]");
+				}
+				else if (crossbandIsOn())
+				{
+					strcpy(buffer, "[XB]"); // (KD7YCX) the crossband repeater: the radio keys itself
+				}
+				else if (decodeListenIsOn())
+				{
+					strcpy(buffer, "[DC]"); // (KD7YCX) Decode Channel: the PC has the receiver
 				}
 				else
 				{

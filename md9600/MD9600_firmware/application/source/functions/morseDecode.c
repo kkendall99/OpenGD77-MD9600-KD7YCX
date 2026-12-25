@@ -57,6 +57,7 @@
 #include <math.h>
 #include "functions/morseDecode.h"
 #include "functions/fiveToneDecode.h"
+#include "functions/heardCodes.h"
 #include "functions/dtmfDecode.h"
 #include "functions/ticks.h"
 #include "hardware/EEPROM.h"
@@ -553,6 +554,7 @@ static void cwCommit(void)
 	memcpy(cwStore.d.entry[slot].text, (const void *)cwLive, (size_t)(cwLiveLen + 1));
 
 	cwStoreSave();
+	heardCodesKeep(HEARD_CODE_MORSE, cwStore.d.entry[slot].text); // (KD7YCX) for the Companion's Morse log
 	fmAudioTapNoteDecode(); // (MD-9600) the audio route that carried this is one that works
 
 	cwLiveLen = 0;
@@ -588,6 +590,7 @@ void morseDecodeTick(bool hasSignal)
 			cwHasActivity = false;
 			cwSymbolLen = 0;
 			cwResetDetector();
+			heardCodesDrop(HEARD_CODE_MORSE);
 		}
 	}
 
@@ -595,12 +598,22 @@ void morseDecodeTick(bool hasSignal)
 	// as the squelch shuts. Commit whatever was decoded.
 	if (cwHasActivity)
 	{
+		if (hasSignal)
+		{
+			heardCodesHearing(HEARD_CODE_MORSE); // (KD7YCX) when, where and how strong, for the Companion
+		}
+
 		if ((hasSignal == false) ||
 				((uint32_t)(ticksGetMillis() - cwLastActivityMs) > CW_IDLE_COMMIT_MS))
 		{
 			cwFlushSymbol();
 			cwCommit();
+			heardCodesDrop(HEARD_CODE_MORSE); // what cwCommit() did not keep was not Morse
 		}
+	}
+	else
+	{
+		heardCodesDrop(HEARD_CODE_MORSE); // the decoder stood down for DTMF or 5-Tone
 	}
 }
 

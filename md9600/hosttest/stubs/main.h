@@ -47,4 +47,6 @@ int  LedRead(int led);
 // simulated main loop, so there is nothing to mask.
 static inline void __disable_irq(void) { }
 static inline void __enable_irq(void) { }
+static inline void taskENTER_CRITICAL(void) { }
+static inline void taskEXIT_CRITICAL(void) { }
 #endif

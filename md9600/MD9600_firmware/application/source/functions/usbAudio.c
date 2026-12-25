@@ -84,7 +84,7 @@ static bool              uaNoRoom;   // the frame being filled has no slot: it i
 // One sample as one byte. The standard's own method: the sign, three bits for
 // which of eight ranges the size falls in (each twice as wide as the one
 // below), four bits for where in that range, and all of it inverted.
-static uint8_t uaMuLaw(int32_t s)
+uint8_t usbAudioMuLaw(int32_t s)
 {
 	uint8_t sign = 0;
 	uint32_t range = 7;
@@ -130,7 +130,7 @@ static void uaStore(int32_t sample)
 {
 	if (uaNoRoom == false)
 	{
-		uaSlot[uaWritten % UA_SLOTS][USB_AUDIO_HEADER_SIZE + uaFill] = uaMuLaw(sample);
+		uaSlot[uaWritten % UA_SLOTS][USB_AUDIO_HEADER_SIZE + uaFill] = usbAudioMuLaw(sample);
 	}
 
 	if (++uaFill >= USB_AUDIO_FRAME_SAMPLES)

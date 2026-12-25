@@ -106,6 +106,22 @@ const char *pcTxTakeEnded(void);
 // radio again).
 bool pcTxRadioTouched(bool touched, bool held);
 
+// The crossband repeater's transmissions (crossband.c), keyed and fed as the
+// PC's are, on FM, with what the receiver of the other band hears. Main loop:
+// on (NULL, or why not), the input gone (the newest `forget` samples are noise
+// and are thrown away; the transmitter stays on), there again, let go once
+// what has come has played, let go at once, whether one is going, and why the
+// last ended by itself ("time out", "not keyed", "radio"; NULL: it was let go).
+// pcTxRelaySamples() is for the receive audio's interrupt.
+const char *pcTxRelayOn(void);
+void pcTxRelayPause(uint32_t forget);
+void pcTxRelayResume(void);
+void pcTxRelayOff(void);
+void pcTxRelayCut(void);
+bool pcTxRelayIsOn(void);
+const char *pcTxRelayWhy(void);
+void pcTxRelaySamples(const int16_t *samples, int count);
+
 // For the FM TX Test page: a steady 1kHz tone (PC_TX_TONE_SINE or _SQUARE)
 // instead of the PC's sound, on that carrier, while the page keys the radio
 // itself; PC_TX_TONE_OFF stops it.

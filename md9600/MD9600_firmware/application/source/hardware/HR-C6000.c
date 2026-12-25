@@ -29,6 +29,8 @@
 
 #include "hardware/HR-C6000.h"
 #include "functions/settings.h"
+#include "functions/decodeListen.h"
+#include "functions/crossband.h"
 #if defined(USING_EXTERNAL_DEBUGGER)
 #include "SeggerRTT/RTT/SEGGER_RTT.h"
 #endif
@@ -454,12 +456,26 @@ static int hrc6000GetTSTimeoutValue(void)
 		}
 	}
 
-	if (monitorModeData.isEnabled)
+	if (monitorModeData.isEnabled || decodeListenIsOn())
 	{
 		return (hrc.hasAudioData ? (nonVolatileSettings.dmrCaptureTimeout * 1000) : TS_SYNC_SCAN_TIMEOUT);
 	}
 
 	return ((hrc.transmissionEnabled || hrc.hasAudioData) ? (nonVolatileSettings.dmrCaptureTimeout * 1000) : TS_SYNC_STARTUP_TIMEOUT);
+}
+
+// KD7YCX: the filters of the DMR settings, all off while the PC finds out
+// what is being sent (decodeListen.c). The settings are not touched.
+static volatile uint32_t hrc6000GoodFrames = 0;
+
+static inline uint8_t hrc6000CcTsFilter(void)
+{
+	return (decodeListenIsOn() ? DMR_CCTS_FILTER_NONE : nonVolatileSettings.dmrCcTsFilter);
+}
+
+static inline uint8_t hrc6000DestinationFilter(void)
+{
+	return (decodeListenIsOn() ? DMR_DESTINATION_FILTER_NONE : nonVolatileSettings.dmrDestinationFilter);
 }
 
 // KD7YCX: is the radio kept to its own time slot? With the TS filter on,
@@ -474,13 +490,13 @@ static int hrc6000GetTSTimeoutValue(void)
 // Monitor mode turns the filter off to hear everything, and is left alone.
 static inline bool hrc6000TimeSlotIsPickedByHand(void)
 {
-	return (((nonVolatileSettings.dmrCcTsFilter & DMR_TS_FILTER_PATTERN) == 0) &&
-			(monitorModeData.isEnabled == false) && (tsGetManualOverrideFromCurrentChannel() != 0));
+	return (((hrc6000CcTsFilter() & DMR_TS_FILTER_PATTERN) == 0) &&
+			(monitorModeData.isEnabled == false) && (decodeListenIsOn() == false) && (tsGetManualOverrideFromCurrentChannel() != 0));
 }
 
 static inline bool hrc6000TimeSlotIsHeld(void)
 {
-	return (((nonVolatileSettings.dmrCcTsFilter & DMR_TS_FILTER_PATTERN) != 0) || hrc6000TimeSlotIsPickedByHand());
+	return (((hrc6000CcTsFilter() & DMR_TS_FILTER_PATTERN) != 0) || hrc6000TimeSlotIsPickedByHand());
 }
 
 static inline bool hrc6000CheckTimeSlotFilter(void)
@@ -522,7 +538,7 @@ bool HRC6000CheckTalkGroupFilter(void)
 		if((nonVolatileSettings.privateCalls != 0) || ((trxTalkGroupOrPcId >> 24) == PC_CALL_FLAG))
 		{
 			// Monitor all private calls if DMR filter = None. Only allow private call to this radio in other cases.
-			if((nonVolatileSettings.dmrDestinationFilter == DMR_DESTINATION_FILTER_NONE) || (hrc.receivedTgOrPcId == (trxDMRID | (PC_CALL_FLAG << 24))))
+			if((hrc6000DestinationFilter() == DMR_DESTINATION_FILTER_NONE) || (hrc.receivedTgOrPcId == (trxDMRID | (PC_CALL_FLAG << 24))))
 			{
 				return true;
 			}
@@ -540,7 +556,7 @@ bool HRC6000CheckTalkGroupFilter(void)
 	}
 
 
-	switch(nonVolatileSettings.dmrDestinationFilter)
+	switch(hrc6000DestinationFilter())
 	{
 		case DMR_DESTINATION_FILTER_TG:
 			return ((trxTalkGroupOrPcId & 0x00FFFFFF) == hrc.receivedTgOrPcId);
@@ -995,6 +1011,10 @@ static inline void hrc6000SysReceivedDataInt(void)
 	rxDataType = (reg_0x51 >> 4) & 0x0F;//Data Type or Voice Frame sequence number
 	rxSyncClass = (reg_0x51 >> 0) & 0x03;//Received Sync Class  0=Sync Header 1=Voice 2=data 3=RC
 	hrc.rxCRCisValid = (((reg_0x51 >> 2) & 0x01) == 0);// CRC is OK if its 0
+	if (hrc.rxCRCisValid)
+	{
+		hrc6000GoodFrames++; // (KD7YCX) decodeListen.c
+	}
 	rxPrivacyIndicator = (reg_0x51 >> 3) & 0x01;
 
 	if (SPI0ReadPageRegByte(0x04, 0x5f, &reg_0x5F) != kStatus_Success)
@@ -1122,7 +1142,7 @@ static inline void hrc6000SysReceivedDataInt(void)
 					(slotState == DMR_STATE_RX_1) // We are only listening on DMR_STATE_RX_1, in both DMO and RMO
 					&& HRC6000CheckTalkGroupFilter() && hrc6000CheckColourCodeFilter())
 			{
-				bool ccLocked = (((nonVolatileSettings.dmrCcTsFilter & DMR_CC_FILTER_PATTERN) == 0) ? (hrc.lastRxColorCodeCount == CC_PROBE_LOCKED) : true);
+				bool ccLocked = (((hrc6000CcTsFilter() & DMR_CC_FILTER_PATTERN) == 0) ? (hrc.lastRxColorCodeCount == CC_PROBE_LOCKED) : true);
 
 				// We just got a valid audio, while in Monitor Mode, hence, we need to
 				// (re)send the QSO info
@@ -1323,7 +1343,7 @@ void hrc6000SysInterruptHandler(void)
 
 	if (hrc.transmissionEnabled == false)
 	{
-		if ((hrc.ccHold == false) && ((nonVolatileSettings.dmrCcTsFilter & DMR_CC_FILTER_PATTERN) == 0) && reg52Result)
+		if ((hrc.ccHold == false) && ((hrc6000CcTsFilter() & DMR_CC_FILTER_PATTERN) == 0) && reg52Result)
 		{
 			if (trxGetSNRMargindBm(RADIO_DEVICE_PRIMARY) >= 5) // Minimum SNR Margin
 			{
@@ -2331,11 +2351,11 @@ static void hrc6000ManageCCHoldState(void)
 	{
 		hrc.ccHoldReleaseTickTime = m;
 
-		if ((nonVolatileSettings.dmrCcTsFilter & DMR_CC_FILTER_PATTERN) && (hrc.ccHold == false))
+		if ((hrc6000CcTsFilter() & DMR_CC_FILTER_PATTERN) && (hrc.ccHold == false))
 		{
 			hrc.ccHold = true;
 		}
-		else if((hrc.transmissionEnabled == false) && ((nonVolatileSettings.dmrCcTsFilter & DMR_CC_FILTER_PATTERN) == 0) && hrc.ccHold)
+		else if((hrc.transmissionEnabled == false) && ((hrc6000CcTsFilter() & DMR_CC_FILTER_PATTERN) == 0) && hrc.ccHold)
 		{
 			if (slotState == DMR_STATE_IDLE)
 			{
@@ -2860,6 +2880,12 @@ uint32_t HRC6000GetReceivedSrcId(void)
 	return hrc.receivedSrcId;
 }
 
+// KD7YCX: DMR frames with a good checksum since switch-on (decodeListen.c).
+uint32_t HRC6000GoodFrames(void)
+{
+	return hrc6000GoodFrames;
+}
+
 // KD7YCX: a voice frame came in the last second, the time after which the
 // caller's end beep is due (QSODATA_RX_BEEP_TIMER_TIMEOUT). Read only, for the
 // USB link's CALL (aprsKissRadio.c), in place of the caller beep's flags, which
@@ -2880,7 +2906,7 @@ void HRC6000ClearColorCodeSynchronisation(void)
 {
 	if (hrc.transmissionEnabled == false)
 	{
-		hrc.ccHold = ((nonVolatileSettings.dmrCcTsFilter & DMR_CC_FILTER_PATTERN) != 0);
+		hrc.ccHold = ((hrc6000CcTsFilter() & DMR_CC_FILTER_PATTERN) != 0);
 		hrc.lastRxColorCode = 0xFF;
 		hrc.lastRxColorCodeCount = 0;
 		hrc.ccHoldTimer = 0;
@@ -2947,10 +2973,11 @@ void HRC6000SetFMTx(void)
 	uint8_t deviation;
 	uint8_t CTCdeviation;
 	uint8_t DCSdeviation;
+	bool wide = crossbandTxWide(trxGetBandwidthIs25kHz()); // (KD7YCX) the crossband's two sides may differ
 
 	if(trxGetFrequency() > 30000000)
 	{
-		if(trxGetBandwidthIs25kHz())
+		if(wide)
 		{
 			deviation = 0x34;                                                           //FM Deviation Coefficients for UHF 25KHz Channel Spacing
 			CTCdeviation = 0x09;
@@ -2965,7 +2992,7 @@ void HRC6000SetFMTx(void)
 	}
 	else
 	{
-		if(trxGetBandwidthIs25kHz())
+		if(wide)
 		{
 			deviation = 0x68;                                                           //FM Deviation Coefficients for VHF 25KHz Channel Spacing (Warning 0x68 seems to be the maximum before distortion)
 			CTCdeviation = 0x18;

@@ -109,7 +109,7 @@ static uint32_t callLogClearedSeq(void)
 	return 0U;
 }
 
-void callLogAdd(callLogType_t type, const char *code)
+void callLogAdd(callLogType_t type, const char *code, uint32_t rxFreq)
 {
 	callLogRecord_t record;
 	uint32_t newest = callLogClearedSeq();
@@ -154,7 +154,7 @@ void callLogAdd(callLogType_t type, const char *code)
 	memset(&record, 0, sizeof(record));
 	record.seq = (newest + 1U);
 	record.time = uiDataGlobal.dateTimeSecs;
-	record.rxFreq = ((currentChannelData != NULL) ? currentChannelData->rxFreq : 0U);
+	record.rxFreq = rxFreq;
 	record.type = (uint8_t) type;
 	record.magic1 = CALL_LOG_MAGIC1;
 	record.magic2 = CALL_LOG_MAGIC2;

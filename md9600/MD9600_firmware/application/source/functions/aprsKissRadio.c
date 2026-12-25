@@ -34,10 +34,12 @@
  */
 
 #include "functions/aprsKissRadio.h"
+#include "functions/decodeListen.h"
 #include "functions/aprs.h"
 #include "functions/bandScan.h"
 #include "functions/channelWatch.h"
 #include "functions/codeplug.h"
+#include "functions/crossband.h"
 #include "functions/dmrData.h"
 #include "functions/settings.h"
 #include "functions/trx.h"
@@ -407,6 +409,11 @@ const char *kissRadioSelect(int zone, int channel)
 	struct_codeplugZone_t z;
 	int position = -1;
 
+	if (crossbandHoldsRadio())
+	{
+		return "crossband";
+	}
+
 	if (trxTransmissionEnabled || (aprsTxProgress != APRS_TX_IDLE))
 	{
 		return "transmitting";
@@ -488,6 +495,11 @@ const char *kissRadioScan(int ask)
 	bool scanning = (kissRadioScanState() != KISS_SCAN_OFF);
 	bool vfo = (menuSystemGetRootMenuNumber() == UI_VFO_MODE);
 	bool onChannelScreen = (menuSystemGetCurrentMenuNumber() == UI_CHANNEL_MODE);
+
+	if (crossbandHoldsRadio() && (ask != KISS_SCAN_ASK_STOP))
+	{
+		return "crossband";
+	}
 
 	switch (ask)
 	{
@@ -829,6 +841,11 @@ void kissRadioWatchToneScanEnd(void)
 static const char *kissRadioChangeRefused(bool scanToo)
 {
 	int root = menuSystemGetRootMenuNumber();
+
+	if (crossbandHoldsRadio())
+	{
+		return "crossband"; // it stays where the crossband has it until that is stopped
+	}
 
 	if (trxTransmissionEnabled || (aprsTxProgress != APRS_TX_IDLE))
 	{
@@ -1537,6 +1554,11 @@ const char *kissRadioTrack(int rxHz, int txHz, int txTone)
 	if ((rxHz <= 0) || (txHz <= 0) || ((txTone != KISS_TONE_KEEP) && (kissRadioHasTone(txTone) == false)))
 	{
 		return "bad request";
+	}
+
+	if (crossbandHoldsRadio())
+	{
+		return "crossband";
 	}
 
 	// On a stored channel, or with a screen in front that has taken the
@@ -2706,7 +2728,7 @@ bool kissRadioCanMove(void)
 {
 	// Nor while a DMR transmission of the PC's waits for the channel or goes
 	// out (dmrData.c): it was made for this one.
-	if (trxTransmissionEnabled || (aprsTxProgress != APRS_TX_IDLE) || (settingsUsbMode == USB_MODE_HOTSPOT) || dmrDataJobInHand())
+	if (trxTransmissionEnabled || (aprsTxProgress != APRS_TX_IDLE) || (settingsUsbMode == USB_MODE_HOTSPOT) || dmrDataJobInHand() || crossbandHoldsRadio())
 	{
 		return false;
 	}
@@ -2898,4 +2920,196 @@ const char *kissRadioGoBack(int zone, int channel, bool scan)
 	}
 
 	return refusal;
+}
+
+// ---------------------------------------------------------------------------
+// The crossband repeater (crossband.c) works on the VFO in use. Where the
+// radio was and that VFO are put by before, and put back after.
+// ---------------------------------------------------------------------------
+__attribute__((section(".ccmbuffers"))) static struct
+{
+	struct_codeplugChannel_t vfo;
+	int  vfoNumber;
+	int  zone;
+	int  channel;
+	bool talkaround;
+} kissPlace; // nothing in it before kissRadioCrossbandKeep()
+
+const char *kissRadioCrossbandRefused(const crossbandAsk_t *ask)
+{
+	const char *why = kissRadioChangeRefused(false);
+
+	for (int i = 0; i < (ask->both ? 2 : 1); i++)
+	{
+		const crossbandLeg_t *leg = &ask->leg[i];
+
+		if ((kissRadioHasTone(leg->rxTone) == false) || (kissRadioHasTone(leg->txTone) == false))
+		{
+			return "bad request";
+		}
+
+		if (trxGetBandFromFrequency(leg->rx) == FREQUENCY_OUT_OF_BAND)
+		{
+			return "out of band";
+		}
+
+		// Where the transmit screen would refuse to key (uiTxScreen.c).
+		if ((trxGetBandFromFrequency(leg->tx) == FREQUENCY_OUT_OF_BAND) ||
+				((nonVolatileSettings.txFreqLimited != BAND_LIMITS_NONE) && (trxCheckFrequencyInAmateurBand(leg->tx) == false)))
+		{
+			return "TX out of band";
+		}
+	}
+
+	return (((why == NULL) && (kissRadioCanMove() == false)) ? "menu open" : why);
+}
+
+void kissRadioCrossbandKeep(void)
+{
+	char name[KISS_RADIO_NAME_SIZE];
+
+	kissRadioStopAnyScan();
+	kissRadioWhere(&kissPlace.zone, &kissPlace.channel, name);
+	kissPlace.talkaround = kissRadioTalkaround();
+	kissPlace.vfoNumber = nonVolatileSettings.currentVFONumber;
+	memcpy(&kissPlace.vfo, &settingsVFOChannel[kissPlace.vfoNumber], sizeof(kissPlace.vfo));
+}
+
+const char *kissRadioCrossbandGo(const crossbandLeg_t *leg, uint8_t squelch)
+{
+	const char *why;
+
+	if (leg->power >= 0)
+	{
+		settingsVFOChannel[nonVolatileSettings.currentVFONumber].libreDMR_Power = (uint8_t) leg->power;
+	}
+
+	uiDataGlobal.VoicePrompts.inhibitInitial = true; // both ways it moves with every station: not said each time
+	why = kissRadioTune((int) (leg->rx * 10U), (leg->rxWide ? KISS_MODE_FM : KISS_MODE_FMN), squelch, (int) (leg->tx * 10U), leg->txTone, leg->rxTone, -1, 0, 0);
+	uiDataGlobal.VoicePrompts.inhibitInitial = false;
+	return why;
+}
+
+const char *kissRadioCrossbandPutBack(bool move)
+{
+	const char *why = NULL;
+
+	if (move && (kissRadioCanMove() == false))
+	{
+		return "menu open";
+	}
+
+	memcpy(&settingsVFOChannel[kissPlace.vfoNumber], &kissPlace.vfo, sizeof(kissPlace.vfo));
+	settingsSetVFODirty();
+	if (move == false)
+	{
+		return NULL;
+	}
+
+	uiDataGlobal.VoicePrompts.inhibitInitial = true;
+	if (kissPlace.zone < 0)
+	{
+		kissRadioShow(UI_VFO_MODE);
+	}
+	else
+	{
+		why = kissRadioSelect(kissPlace.zone, kissPlace.channel);
+	}
+	uiDataGlobal.VoicePrompts.inhibitInitial = false;
+
+	if ((why == NULL) && kissPlace.talkaround)
+	{
+		(void) kissRadioSetTalkaround(true);
+	}
+	return why;
+}
+
+// ---------------------------------------------------------------------------
+// Decode Channel (decodeListen.c): the receiver taken from FM to DMR and back
+// as the monitor button takes it, the channel in memory left as it is.
+// ---------------------------------------------------------------------------
+static bool kissDecodeReversed;   // what showing the channel again may switch off, put by
+static bool kissDecodeTalkaround;
+
+const char *kissRadioDecodeRefused(void)
+{
+	const char *why = kissRadioChangeRefused(false);
+
+	if ((why == NULL) && (kissRadioCanMove() == false))
+	{
+		why = "menu open";
+	}
+
+	if (why == NULL)
+	{
+		// A scan that has stopped on a signal is where this is wanted most:
+		// the scan ends, and the radio stays on the channel.
+		kissRadioStopAnyScan();
+		bandScanStop("decoding");
+		kissDecodeReversed = kissRadioReversed();
+		kissDecodeTalkaround = kissRadioTalkaround();
+	}
+	return why;
+}
+
+void kissRadioDecodeOpen(bool dmr)
+{
+	if (dmr)
+	{
+		uint32_t rx;
+		uint32_t tx;
+
+		trxSetModeAndBandwidth(RADIO_MODE_DIGITAL, false);
+		if (kissRadioReversed())
+		{
+			// On a repeater's input the stations are heard direct.
+			trxGetFrequencies(&rx, &tx);
+			trxSetFrequency(rx, tx, DMR_MODE_DMO);
+		}
+		HRC6000ResetTimeSlotDetection();
+		HRC6000ClearActiveDMRID();
+		HRC6000ClearColorCodeSynchronisation();
+		lastHeardClearLastID();
+		HRC6000InitDigitalDmrRx();
+		disableAudioAmp(AUDIO_AMP_MODE_RF);
+	}
+	else
+	{
+		// A DMR channel says nothing of a width for FM: the wide one passes both.
+		bool wide = ((currentChannelData->chMode != RADIO_MODE_ANALOG) || (codeplugChannelGetFlag(currentChannelData, CHANNEL_FLAG_BW_25K) != 0));
+
+		if ((trxGetMode() != RADIO_MODE_ANALOG) || (trxGetBandwidthIs25kHz() != wide))
+		{
+			trxSetModeAndBandwidth(RADIO_MODE_ANALOG, wide);
+		}
+		trxSetRxCSS(RADIO_DEVICE_PRIMARY, CODEPLUG_CSS_TONE_NONE);
+	}
+	uiDataGlobal.displayQSOState = QSO_DISPLAY_DEFAULT_SCREEN;
+	headerRowIsDirty = true;
+}
+
+bool kissRadioDecodeHasDmr(void)
+{
+	return (uiDataGlobal.dmrDisabled == false);
+}
+
+bool kissRadioDecodePutBack(void)
+{
+	if (kissRadioCanMove() == false)
+	{
+		return false;
+	}
+
+	HRC6000ClearColorCodeSynchronisation(); // the channel's own colour code again, not the one found
+	kissRadioShow(menuSystemGetRootMenuNumber());
+
+	if (kissDecodeReversed && (kissRadioReversed() == false))
+	{
+		(void) kissRadioReverse(true);
+	}
+	if (kissDecodeTalkaround && (kissRadioTalkaround() == false))
+	{
+		(void) kissRadioSetTalkaround(true);
+	}
+	return true;
 }

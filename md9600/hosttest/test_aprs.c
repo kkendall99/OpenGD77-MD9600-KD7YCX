@@ -33,6 +33,7 @@
 #include "functions/aprsDecode.h"
 #include "functions/callLog.h"
 #include "functions/dtmfDecode.h"
+#include "functions/heardCodes.h"
 #include "functions/fiveToneDecode.h"
 #include "functions/morseDecode.h"
 #include "functions/fmAudioTap.h"
@@ -55,6 +56,8 @@
 #include "functions/aprsKiss.h"
 #include "functions/channelWatch.h"
 #include "functions/bandScan.h"
+#include "functions/crossband.h"
+#include "functions/decodeListen.h"
 #include "functions/aprsKissRadio.h"
 #include "functions/usbAudio.h"
 #include "functions/pcTx.h"
@@ -820,6 +823,99 @@ void trxBandScanSettle(void)
 
 void kissRadioEndScans(void) { simScanSet(KISS_SCAN_OFF); }
 
+// ---------------------------------------------------------------------------
+// The crossband (crossband.c, section 25): the VFO and the screens
+// (aprsKissRadio.c on the radio) and the input's receiver read while the
+// radio transmits (trx.c). Its air is Channel Watch's (simWatchAir).
+// ---------------------------------------------------------------------------
+static bool     simXbKeptVfo = false;
+static int      simXbKeptZone = 0;
+static int      simXbKeptChannel = 0;
+static int      simXbPower = -1;       // the VFO's own power, as the last direction set it
+static int      simXbGoes = 0;
+static int      simXbPutBacks = 0;
+static bool     simXbLoud = false;     // the station's noise is up on a voice peak, its strength where it was
+
+uint8_t trxWatchSquelch(bool digital, uint8_t sql, uint32_t rxFreq) { (void) digital; (void) sql; (void) rxFreq; return 60; }
+
+const char *kissRadioCrossbandRefused(const crossbandAsk_t *ask)
+{
+	for (int i = 0; i < (ask->both ? 2 : 1); i++)
+	{
+		if (trxBandScanCanTune(ask->leg[i].rx, ask->leg[i].rx) == false) { return "out of band"; }
+		if (trxBandScanCanTune(ask->leg[i].tx, ask->leg[i].tx) == false) { return "TX out of band"; }
+	}
+	return ((trxTransmissionEnabled || (aprsTxProgress != APRS_TX_IDLE)) ? "transmitting" : (kissRadioCanMove() ? NULL : "menu open"));
+}
+
+void kissRadioCrossbandKeep(void)
+{
+	simScanSet(KISS_SCAN_OFF);
+	simXbKeptVfo = simInVfo;
+	simXbKeptZone = simZone;
+	simXbKeptChannel = simChannelNumber;
+}
+
+const char *kissRadioCrossbandGo(const crossbandLeg_t *leg, uint8_t squelch)
+{
+	simXbGoes++;
+	simXbPower = leg->power;
+	return kissRadioTune((int) (leg->rx * 10U), (leg->rxWide ? KISS_MODE_FM : KISS_MODE_FMN), squelch, (int) (leg->tx * 10U), leg->txTone, leg->rxTone, -1, 0, 0);
+}
+
+const char *kissRadioCrossbandPutBack(bool move)
+{
+	if (move == false) { return NULL; }
+	if (kissRadioCanMove() == false) { return "menu open"; }
+	simXbPutBacks++;
+	if (simXbKeptVfo) { simChannel.rxFreq = simChannel.txFreq = simWatchVfo; return NULL; }
+	return kissRadioSelect(simXbKeptZone, simXbKeptChannel);
+}
+
+void trxCrossbandRead(bool vhf, uint8_t *noise, uint8_t *signal)
+{
+	bool there = simWatchOn(simChannel.rxFreq);
+
+	(void) vhf;
+	*noise = ((there && (simXbLoud == false)) ? 20 : 100);
+	*signal = (there ? 140 : 60);
+}
+void trxCrossbandReadDone(void) { }
+
+// Decode Channel (decodeListen.c, section 26): the receiver's mode and the
+// chip's count of good DMR frames.
+static bool     simDmrOnAir = false;   // a DMR station on the frequency the radio is on
+static uint32_t simGoodFrames = 0;
+static int      simDecodeOwnMode;      // the channel's own
+static int      simDecodeOpens = 0;
+uint32_t HRC6000GoodFrames(void) { return simGoodFrames; }
+static void simDecodeTick(void)
+{
+	if (simDmrOnAir && (simMode == RADIO_MODE_DIGITAL) && ((simMillis % 60U) == 0)) { simGoodFrames++; }
+}
+const char *kissRadioDecodeRefused(void)
+{
+	if (crossbandHoldsRadio()) { return "crossband"; }
+	if (trxTransmissionEnabled || (aprsTxProgress != APRS_TX_IDLE)) { return "transmitting"; }
+	if (kissRadioCanMove() == false) { return "menu open"; }
+	simScanSet(KISS_SCAN_OFF);
+	simDecodeOwnMode = simMode;
+	return NULL;
+}
+void kissRadioDecodeOpen(bool dmr)
+{
+	simDecodeOpens++;
+	simMode = (dmr ? RADIO_MODE_DIGITAL : RADIO_MODE_ANALOG);
+}
+bool kissRadioDecodeHasDmr(void) { return true; }
+bool kissRadioDecodePutBack(void)
+{
+	if (kissRadioCanMove() == false) { return false; }
+	CHECK(decodeListenIsOn() == false, "the channel was set up again with the filters still off");
+	simMode = simDecodeOwnMode;
+	return true;
+}
+
 // The mode, the power and the squelch of the channel the radio is on, and the
 // VFO tuned by hand, as aprsKissRadio.c does them on the radio: its refusals,
 // in its order. The power is the one kissRadioMeter() reports, below.
@@ -1432,7 +1528,7 @@ static int  simKeyUps = 0;
 static bool simToneOn = false; // the C6000's tone generator is feeding the modulator
 void trxSetTX(void)
 {
-	CHECK((i2sRxTapCallback == NULL) && !simAdcRunning, "the radio was keyed with the receive capture still running");
+	CHECK((i2sRxTapCallback == NULL) && (!simAdcRunning || crossbandIsRelaying()), "the radio was keyed with the receive capture still running"); // the crossband sends what it hears
 	CHECK(simRegE0 == 0x09, "the radio was keyed with the codec register not handed back (E0=%02X)", simRegE0);
 	trxTransmissionEnabled = true;
 	trxIsTransmitting = true;
@@ -2287,8 +2383,15 @@ static void simPass(bool hasSignal)
 {
 	uiEvent_t loopEv;
 
+	bool heard = hasSignal;
+
 	simMillis++;
 	simPolls = 0;
+	if (crossbandIsOn())
+	{
+		heard = simWatchOn(simChannel.rxFreq); // the input's receiver, whether or not the radio transmits
+		hasSignal = trxWatchHearing();         // its squelch, which is shut while it does
+	}
 	uiDataGlobal.dateTimeSecs = (1796480000U + (simMillis / 1000U)); // 5 December 2026, and counting
 
 	simUsbTick();
@@ -2297,7 +2400,7 @@ static void simPass(bool hasSignal)
 
 	if ((simMillis % 20U) == 0)
 	{
-		simDeliverBlock(hasSignal);
+		simDeliverBlock(heard);
 	}
 
 	fmAudioTapTick(hasSignal);
@@ -2322,6 +2425,9 @@ static void simPass(bool hasSignal)
 	memset(&loopEv, 0, sizeof(loopEv)); // PTT not pressed
 	loopEv.time = simMillis;
 	aprsBeaconingTick(&loopEv);
+	simDecodeTick();
+	decodeListenTick();
+	crossbandTick();
 	bandScanTick();
 }
 
@@ -3126,6 +3232,42 @@ static const char *pcTheCall(void)
 		if (strncmp(pcCalls[i], "CALL", 4) == 0) { found = pcCalls[i]; }
 	}
 	return found;
+}
+
+// The main loop for ms milliseconds, and the CODEs the PC is sent in them.
+#define PC_CODES 64
+static char pcCodes[PC_CODES][200];
+static int  pcCodeCount = 0;
+static void pcCodesFor(uint32_t ms)
+{
+	uint8_t cmd;
+	uint8_t data[600];
+	int len;
+
+	pcCodeCount = 0;
+	memset(pcCodes, 0, sizeof(pcCodes));
+	for (uint32_t t = 0; t < ms; t++)
+	{
+		simPass(false);
+		while (pcFrame(&cmd, data, &len))
+		{
+			if ((cmd == 0x06) && (len >= 5) && (memcmp(data, "CODE ", 5) == 0))
+			{
+				if (pcCodeCount < PC_CODES)
+				{
+					snprintf(pcCodes[pcCodeCount], sizeof(pcCodes[0]), "%.*s", len, (const char *) data);
+				}
+				pcCodeCount++;
+			}
+		}
+	}
+}
+
+static unsigned long codeAge(const char *text)
+{
+	const char *a = strstr(text, " age=");
+
+	return ((a != NULL) ? strtoul((a + 5), NULL, 10) : 0UL);
 }
 
 // What the radio answers to a SCAN request, or "" when it says nothing in 300ms.
@@ -4701,6 +4843,27 @@ int main(void)
 		printf("  HELLO > %s\n", txt);
 		CHECK(strcmp(aprsKissStateName(), "PC") == 0, "the link is '%s' after HELLO, expected PC", aprsKissStateName());
 
+		// --- What the decoders took down before anyone was on the link (sections 9 and 10) comes now, the oldest first
+		{
+			static const char * const codes[] = { " text=147*0# ", " text=9D25538A ", " text=CQ_CQ_DE_KK7TST ", " text=TEST " };
+			unsigned int next = 0;
+			unsigned long ageBefore = 0xFFFFFFFFUL;
+
+			while ((txt = pcAwaitText(50))[0] != 0)
+			{
+				unsigned long age = 0;
+				const char *a = strstr(txt, " age=");
+
+				printf("  waiting > %s\n", txt);
+				CHECK((strncmp(txt, "CODE kind=", 10) == 0) && (a != NULL) && (sscanf(a, " age=%lu", &age) == 1), "not a CODE: '%s'", txt);
+				CHECK((age <= ageBefore) && (age > 0), "out of order: '%s'", txt);
+				ageBefore = age;
+				if ((next < 4) && (strstr(txt, codes[next]) != NULL)) { next++; }
+			}
+			CHECK(next == 4, "%u of the 4 codes that waited came to the PC", next);
+			CHECK(heardCodesPeek() == NULL, "a code still waits after all have gone");
+		}
+
 		// --- A packet heard goes to the PC exactly as it was on the air, escapes and all
 		airPacket("W7ABC-9", "APRS", "WIDE1-1", "!4736.36N/12219.92W>\xC0 and \xDB inside");
 		CHECK(pcAwaitPackets(50) == 1, "the packet heard did not go to the PC once");
@@ -5076,7 +5239,7 @@ int main(void)
 		// --- INFO says where the radio is, and its name goes last
 		pcSay("HELLO v=2");
 		txt = pcAwaitInfo(100);
-		CHECK(strstr(txt, " v=26 ") != NULL, "INFO is not version 26: '%s'", txt);
+		CHECK(strstr(txt, " v=29 ") != NULL, "INFO is not version 29: '%s'", txt);
 		CHECK(strstr(txt, " zone=0 ch=1 num=1 sq=10 au=0 name=APRS") != NULL, "INFO does not end zone=0 ch=1 num=1 sq=10 au=0 name=APRS: '%s'", txt);
 		CHECK(strstr(txt, " lat=") == NULL, "INFO has a location the radio does not have: '%s'", txt);
 		printf("  HELLO > %s\n", txt);
@@ -5365,7 +5528,7 @@ int main(void)
 		pcStatWanted = true;
 		txt = pcAwaitText(100);
 		pcStatWanted = false;
-		CHECK(strncmp(txt, "INFO v=26 ", 10) == 0, "the first thing after HELLO was '%s', expected INFO v=26", txt);
+		CHECK(strncmp(txt, "INFO v=29 ", 10) == 0, "the first thing after HELLO was '%s', expected INFO v=29", txt);
 		txt = pcAwaitStat(250);
 		CHECK(strcmp(txt, "STAT rx=0 tx=0 s=-121 pw=25000 scan=0 t=312") == 0, "the first STAT: '%s'", txt);
 		printf("  HELLO > INFO > %s, %ums after HELLO\n", txt, (unsigned)(simMillis - at));
@@ -5971,7 +6134,7 @@ int main(void)
 		// --- INFO says the link's version and the squelch of an FM channel
 		pcSay("HELLO v=1");
 		txt = pcAwaitInfo(100);
-		CHECK(strncmp(txt, "INFO v=26 ", 10) == 0, "the link's version in INFO: '%s'", txt);
+		CHECK(strncmp(txt, "INFO v=29 ", 10) == 0, "the link's version in INFO: '%s'", txt);
 		CHECK(strstr(txt, " zone=0 ch=1 num=1 sq=10 au=0 name=APRS") != NULL, "the squelch in INFO, before the sound and the name: '%s'", txt);
 		pcWatch(300);
 
@@ -7170,7 +7333,7 @@ int main(void)
 		pcForget();
 		pcSay("HELLO v=1");
 		txt = pcAwaitInfo(100);
-		CHECK(strstr(txt, " v=26 ") != NULL, "INFO does not say link version 26: '%s'", txt);
+		CHECK(strstr(txt, " v=29 ") != NULL, "INFO does not say link version 29: '%s'", txt);
 		simMode = RADIO_MODE_ANALOG;
 		simChannelBusy = false;
 
@@ -8190,7 +8353,7 @@ int main(void)
 		pcForget();
 		pcSay("HELLO v=1");
 		txt = pcAwaitInfo(200);
-		CHECK((strstr(txt, " v=26 ") != NULL) && (strstr(txt, " mode=DMR ") != NULL) && (strstr(txt, " myid=3104555 ") != NULL),
+		CHECK((strstr(txt, " v=29 ") != NULL) && (strstr(txt, " mode=DMR ") != NULL) && (strstr(txt, " myid=3104555 ") != NULL),
 				"INFO on DMR: '%s'", txt);
 
 		// --- Nobody talking: nothing
@@ -8326,7 +8489,7 @@ int main(void)
 		pcForget();
 		pcSay("HELLO v=1");
 		txt = pcAwaitInfo(200);
-		CHECK(strstr(txt, " v=26 ") != NULL, "INFO does not say link version 26: '%s'", txt);
+		CHECK(strstr(txt, " v=29 ") != NULL, "INFO does not say link version 29: '%s'", txt);
 
 		// --- A text heard: three lead-in blocks, a header, four half-rate
 		// blocks and a three-quarter-rate one, 60 ms apart on TS2. All of it
@@ -8681,6 +8844,468 @@ int main(void)
 		CHECK(simRegE0 == 0x09, "codec register is %02X at the end of the DMR data tests", simRegE0);
 		pcForget();
 		watchKnob(1);
+		printf("  %s\n", ((failures > failuresBefore) ? "FAILED" : "ok"));
+	}
+
+	printf("24. DTMF and Morse for the companion's logs: CODE\n");
+	{
+		int failuresBefore = failures;
+		const char *txt;
+		uint32_t firstFreq;
+		int n = 0;
+
+		simMode = RADIO_MODE_ANALOG;
+		simInVfo = false;
+		watchKnob(1);
+		firstFreq = currentChannelData->rxFreq;
+		simPass(false);
+		pcForget();
+		pcSay("HELLO v=1");
+		pcCodesFor(100);
+		CHECK(pcCodeCount == 0, "%d codes before anything was heard", pcCodeCount);
+
+		// --- DTMF: once, after the two seconds that end it, with the strongest signal while it came in
+		simRssiDbm = -60;
+		pcCodesFor(300);
+		simRssiDbm = -97;
+		audioLen = 0;
+		genDtmf("147*0#", 100, 100);
+		playAll();
+		simRssiDbm = -50;
+		pcCodesFor(2500);
+		txt = pcCodes[0];
+		CHECK((pcCodeCount == 1) && (strncmp(txt, "CODE kind=dtmf age=", 19) == 0) && (strstr(txt, " s=-97 freq=144390000 zone=0 ch=1 text=147*0# name=APRS") != NULL), "%d codes, '%s'", pcCodeCount, txt);
+		CHECK((codeAge(txt) >= 3000) && (codeAge(txt) <= 3400), "its age is %lu ms", codeAge(txt)); // a second of digits, the two seconds after
+		printf("  %s\n", txt);
+
+		// --- Morse, its spaces kept
+		simRssiDbm = -108;
+		audioLen = 0;
+		genMorse("DE W7ABC", 80, 700.0);
+		playAll();
+		simRssiDbm = -50;
+		pcCodesFor(400);
+		txt = pcCodes[0];
+		CHECK((pcCodeCount == 1) && (strncmp(txt, "CODE kind=morse age=", 20) == 0) && (strstr(txt, " s=-108 freq=144390000 zone=0 ch=1 text=DE_W7ABC name=APRS") != NULL), "%d codes, '%s'", pcCodeCount, txt);
+		printf("  %s\n", txt);
+
+		// --- One digit is no code, and noise is none
+		audioLen = 0;
+		genDtmf("5", 100, 100);
+		playAll();
+		simAdcFeed = FEED_NOISE;
+		audioLen = 0;
+		genSilence(3000);
+		playAll();
+		pcCodesFor(2500);
+		simAdcFeed = FEED_AUDIO;
+		CHECK(pcCodeCount == 0, "%d codes from one digit and noise: '%s'", pcCodeCount, pcCodes[0]);
+
+		// --- The radio moved on before the two seconds were over: the channel it was heard on, in the radio's own Call Log too
+		simRssiDbm = -88;
+		audioLen = 0;
+		genDtmf("4711", 100, 100);
+		playAll();
+		watchKnob(2);
+		CHECK(currentChannelData->rxFreq != firstFreq, "set-up: channel 2 is on the same frequency");
+		pcCodesFor(500);
+		txt = pcCodes[0];
+		CHECK((pcCodeCount == 1) && (strstr(txt, " s=-88 freq=144390000 zone=0 ch=1 text=4711 name=APRS") != NULL), "%d codes, '%s'", pcCodeCount, txt);
+		{
+			uint8_t slots[CALL_LOG_ENTRIES];
+			callLogEntry_t e;
+
+			CHECK((callLogSortedSlots(slots) > 0) && callLogReadSlot(slots[0], &e) && (strcmp(e.code, "4711") == 0) && (e.rxFreq == firstFreq), "the Call Log has it on %lu", (unsigned long) e.rxFreq);
+		}
+		watchKnob(1);
+
+		// --- The PC stops collecting: it is not lost
+		simPcReading = false;
+		audioLen = 0;
+		genDtmf("2580", 100, 100);
+		playAll();
+		for (int i = 0; i < 4000; i++) { simPass(false); }
+		simPcReading = true;
+		pcCodesFor(500);
+		CHECK((pcCodeCount == 1) && (strstr(pcCodes[0], " text=2580 ") != NULL), "after the PC collects again: %d codes, '%s'", pcCodeCount, pcCodes[0]);
+
+		// --- Nobody on the link: the newest 64 wait, and only a companion is told
+		pcSay("BYE");
+		pcCodesFor(100);
+		for (int i = 0; i < 70; i++)
+		{
+			char code[8];
+
+			snprintf(code, sizeof(code), "%d", (1000 + i));
+			heardCodesHearing(HEARD_CODE_DTMF);
+			heardCodesKeep(HEARD_CODE_DTMF, code);
+		}
+		nonVolatileSettings.bitfieldOptions |= BIT_USB_KISS;
+		pcCodesFor(500);
+		CHECK(pcCodeCount == 0, "%d codes went to the setting's link", pcCodeCount);
+		nonVolatileSettings.bitfieldOptions &= ~BIT_USB_KISS;
+		pcSay("HELLO v=1");
+		pcCodesFor(1000);
+		CHECK((pcCodeCount == HEARD_CODES_KEPT) && (strstr(pcCodes[0], " text=1006 ") != NULL) && (strstr(pcCodes[PC_CODES - 1], " text=1069 ") != NULL),
+				"after HELLO: %d codes, '%s' to '%s'", pcCodeCount, pcCodes[0], pcCodes[PC_CODES - 1]);
+
+		pcSay("BYE");
+		for (n = 0; n < 100; n++) { simPass(false); }
+		simRssiDbm = -121;
+		pcForget();
+		printf("  %s\n", ((failures > failuresBefore) ? "FAILED" : "ok"));
+	}
+
+	printf("\n25. The crossband: what is heard on one band goes out on the other\n");
+	{
+		int failuresBefore = failures;
+		const char *start = "XBAND start rx=446000000 tx=146340000 rxtone=1000 txtone=D023 rxmode=FMN txmode=FM pw=25000 sq=10 level=50 hang=0";
+		const char *both = "XBAND start rx=446000000 tx=146340000 rxtone=1000 txtone=1072 rxmode=FMN txmode=FM pw=25000 sq=10 level=50 hang=1000"
+				" both=1 rx2=146940000 tx2=446000000 rxtone2=0 txtone2=1000 pw2=5000";
+		const uint32_t uhf = 44600000U;
+		const uint32_t vhfOut = 14694000U;
+		const char *txt;
+		int keyUps;
+		int cycles;
+		int peak; // where the PC's bytes began
+		int hum = 0;
+		int n;
+
+		simMode = RADIO_MODE_ANALOG;
+		simMenuOpen = simTyping = simChannelBusy = false;
+		simScanSet(KISS_SCAN_OFF);
+		simInVfo = false;
+		simZone = 0;
+		watchKnob(2);
+		simWatchAir = 0;
+		simWatchAirTone = true;
+		simWatchOwnBusy = false;
+		simInputAir = false;
+		audioLen = playPos = 0;
+		simPcInLen = pcRead = 0; // the last section: nothing before it is looked at again
+
+		// --- Only for a companion that has said HELLO, and what is refused
+		(void) pcAsk(start, "XBAND");
+		CHECK(crossbandIsOn() == false, "without HELLO, XBAND was obeyed");
+		pcSay("HELLO v=1");
+		pcAwaitInfo(100);
+		txt = pcAsk("XBAND go", "XBAND");
+		CHECK(strcmp(txt, "XBAND no bad request") == 0, "XBAND go: '%s'", txt);
+		txt = pcAsk("XBAND start rx=446000000 tx=146340000 rxmode=FM txmode=FM", "XBAND");
+		CHECK(strcmp(txt, "XBAND no bad request") == 0, "without a squelch: '%s'", txt);
+		txt = pcAsk("XBAND start rx=446000000 tx=446500000 rxmode=FM txmode=FM sq=10", "XBAND");
+		CHECK(strcmp(txt, "XBAND no same band") == 0, "both on 70 cm: '%s'", txt);
+		txt = pcAsk("XBAND start rx=446000000 tx=146340000 rxmode=FM txmode=FM sq=10 both=1 rx2=446500000 tx2=146940000", "XBAND");
+		CHECK(strcmp(txt, "XBAND no same band") == 0, "the way back listening on the input's band: '%s'", txt);
+		txt = pcAsk("XBAND start rx=446000000 tx=222000000 rxmode=FM txmode=FM sq=10", "XBAND");
+		CHECK(strcmp(txt, "XBAND no TX out of band") == 0, "out on 222 MHz: '%s'", txt);
+		simMenuOpen = true;
+		txt = pcAsk(start, "XBAND");
+		CHECK(strcmp(txt, "XBAND no menu open") == 0, "with Radio Setup open: '%s'", txt);
+		simMenuOpen = false;
+		CHECK((simXbGoes == 0) && (simChannelNumber == 2), "a refused crossband moved the radio");
+
+		// --- Started: the VFO on the input, the output's tone and width set, STAT says it listens
+		txt = pcAsk(start, "XBAND");
+		CHECK((strcmp(txt, "XBAND ok") == 0) && crossbandIsOn() && simInVfo && (simChannel.rxFreq == uhf) && (simChannel.txFreq == 14634000U) &&
+				(simChannel.rxTone == 1000) && (simWide == false) && (simXbPower == 8) && (simSquelch == 10),
+				"XBAND start: '%s', on %u and %u, tone %u, wide %d, power %d", txt, (unsigned) simChannel.rxFreq, (unsigned) simChannel.txFreq, (unsigned) simChannel.rxTone, simWide, simXbPower);
+		pcCollect("-", 1200); // STAT, passed over and kept
+		txt = pcLastStat;
+		CHECK(strstr(txt, " xb=1 ") != NULL, "listening: '%s'", txt);
+		pcAsk("AUDIO on", "AUDIO");
+
+		// --- What would move the radio, or go out among those on it, is refused
+		txt = pcAsk("SWEEP start id=7 lo=144000000 hi=148000000 step=12500 wait=4", "SWEEP");
+		CHECK(strcmp(txt, "SWEEP no crossband") == 0, "a waterfall during the crossband: '%s'", txt);
+		pcSendFrame("KD7YCX-9", "APRS", NULL, ">not here");
+		txt = pcAwaitTx(1000);
+		CHECK(strcmp(txt, "TX no crossband") == 0, "a packet of the PC's during the crossband: '%s'", txt);
+		txt = pcAsk(start, "XBAND");
+		CHECK(strcmp(txt, "XBAND no crossband") == 0, "started twice: '%s'", txt);
+
+		// --- A carrier without the tone does not key it
+		keyUps = simKeyUps;
+		simWatchAirTone = false;
+		simWatchAir = uhf;
+		for (n = 0; n < 1000; n++) { simPass(false); }
+		CHECK(simKeyUps == keyUps, "a station without the input's tone keyed the radio");
+		simWatchAir = 0;
+		simWatchAirTone = true;
+		for (n = 0; n < 500; n++) { simPass(false); }
+
+		// --- With it: keyed on the output, the sound goes out, its tone does not, and the PC has the sound too
+		audioLen = playPos = 0;
+		for (n = 0; n < 24000; n++)
+		{
+			audio[audioLen++] = (int16_t) ((1500.0 * sin((2.0 * M_PI * 1000.0 * n) / 8000.0)) + (1500.0 * sin((2.0 * M_PI * 100.0 * n) / 8000.0)));
+		}
+		simPwmLogLen = 0;
+		simWatchAir = uhf;
+		for (n = 0; (n < 400) && (trxTransmissionEnabled == false); n++) { simPass(false); }
+		CHECK(trxTransmissionEnabled && (n < 150) && (simKeyUps == (keyUps + 1)), "the input opened: keyed %d after %d ms", trxTransmissionEnabled, n);
+		CHECK(crossbandKeepsReceiver(false) && (crossbandKeepsReceiver(true) == false), "the input's receiver is not the one kept on");
+		CHECK(crossbandTxWide(false), "the output does not have its own width");
+		peak = simPcInLen;
+		for (n = 0; n < 2000; n++) { simPass(false); }
+		CHECK(simRegE0 == 0x8B, "the codec register while the crossband transmits is %02X, not 8B", simRegE0);
+		pcSound(peak, simPcInLen);
+		pcCollect("-", 200);
+		txt = pcLastStat;
+		CHECK((strstr(txt, " tx=1 ") != NULL) && (strstr(txt, " xb=2 ") != NULL), "relaying: '%s'", txt);
+		CHECK((soundFrames >= 98) && (soundFrames <= 120) && (soundGaps == 0), "two seconds of the input's sound for the PC: %d frames, %d missing", soundFrames, soundGaps);
+		txt = pcAsk("PTT on", "PTT");
+		CHECK(strcmp(txt, "PTT no crossband") == 0, "the PC's PTT while somebody goes through: '%s'", txt);
+
+		// The tone of a second and a half in the middle of it: 1 kHz at half of
+		// full scale, and what is left of the 100 Hz.
+		{
+			double re = 0.0, im = 0.0, hre = 0.0, him = 0.0;
+			const int from = 6000, count = 8000;
+
+			for (n = 0; n < count; n++)
+			{
+				double v = simPwmLog[from + n];
+
+				re += (v * cos((2.0 * M_PI * 1000.0 * n) / 8000.0));
+				im += (v * sin((2.0 * M_PI * 1000.0 * n) / 8000.0));
+				hre += (v * cos((2.0 * M_PI * 100.0 * n) / 8000.0));
+				him += (v * sin((2.0 * M_PI * 100.0 * n) / 8000.0));
+			}
+			cycles = (int) ((2.0 * sqrt((re * re) + (im * im))) / count);
+			hum = (int) ((2.0 * sqrt((hre * hre) + (him * him))) / count);
+			CHECK((cycles >= 230) && (cycles <= 285), "the input's 1 kHz swings the pin by %d, not about 270", cycles);
+			// 38 dB down, less what the treble going down leaves the low end louder by: the transmitter takes that off again
+			CHECK(hum <= 16, "the input's 100 Hz tone goes out too: %d beside %d", hum, cycles);
+		}
+
+		// --- A voice peak that pushes the noise up does not end it
+		simXbLoud = true;
+		for (n = 0; n < 1000; n++) { simPass(false); }
+		simXbLoud = false;
+		CHECK(trxTransmissionEnabled && (simKeyUps == (keyUps + 1)), "a loud voice ended the over");
+
+		// --- The station stops: what it said has gone out, the radio unkeys and listens again
+		simWatchAir = 0;
+		for (n = 0; (n < 2000) && trxTransmissionEnabled; n++) { simPass(false); }
+		CHECK((trxTransmissionEnabled == false) && (n >= 200) && (n < 800), "unkeyed %d ms after the station stopped", n);
+		for (n = 0; n < 100; n++) { simPass(false); }
+		CHECK((simPwmOn == false) && (simRegE0 == 0x09) && (crossbandState() == CROSSBAND_LISTENING), "after an over: pin %d, codec %02X, state %d", simPwmOn, simRegE0, crossbandState());
+		CHECK((pcCollect("PTT end", 200) == 0) || (strncmp(pcLines[0], "PTT", 3) != 0), "the PC was told of a PTT it does not have: '%s'", pcLines[0]);
+
+		// --- A dropout of a fifth of a second does not unkey it
+		keyUps = simKeyUps;
+		playPos = 0;
+		simWatchAir = uhf;
+		for (n = 0; n < 1000; n++) { simPass(false); }
+		simWatchAir = 0;
+		for (n = 0; n < 200; n++) { simPass(false); }
+		simWatchAir = uhf;
+		for (n = 0; n < 1000; n++) { simPass(false); }
+		CHECK(trxTransmissionEnabled && (simKeyUps == (keyUps + 1)), "a short dropout: keyed %d times", (simKeyUps - keyUps));
+
+		pcAsk("AUDIO off", "AUDIO");
+
+		// --- The time-out timer: it waits for the station to stop, and works again afterwards
+		(void) txLimitSetSeconds(60U);
+		simWatchAir = 0;
+		for (n = 0; n < 1500; n++) { simPass(false); }
+		keyUps = simKeyUps;
+		simWatchAir = uhf;
+		for (int t = 0; t < 6; t++)
+		{
+			pcSay("HELLO");
+			for (n = 0; n < 10500; n++) { simPass(false); }
+			simPcInLen = pcRead = 0;
+		}
+		CHECK((trxTransmissionEnabled == false) && (simKeyUps == (keyUps + 1)) && (crossbandState() == CROSSBAND_TIMED_OUT), "after 63 s of one station: keyed %d, %d times, state %d", trxTransmissionEnabled, (simKeyUps - keyUps), crossbandState());
+		simWatchAir = 0;
+		for (n = 0; n < 1200; n++) { simPass(false); }
+		CHECK(crossbandState() == CROSSBAND_LISTENING, "the station that timed out has stopped: state %d", crossbandState());
+		(void) txLimitSetSeconds(300U);
+
+		// --- Stop, in the middle of an over: unkeyed, and the radio back on its channel
+		simWatchAir = uhf;
+		for (n = 0; n < 1000; n++) { simPass(false); }
+		CHECK(trxTransmissionEnabled, "set-up: not relaying");
+		txt = pcAsk("XBAND stop", "XBAND");
+		CHECK(strcmp(txt, "XBAND ok") == 0, "XBAND stop: '%s'", txt);
+		for (n = 0; n < 300; n++) { simPass(false); }
+		CHECK((trxTransmissionEnabled == false) && (crossbandIsOn() == false) && (simInVfo == false) && (simChannelNumber == 2) && (simChannel.rxFreq == 14652000U),
+				"after XBAND stop: keyed %d, on %d, channel %d", trxTransmissionEnabled, crossbandIsOn(), simChannelNumber);
+		CHECK((pcCollect("XBAND end", 200) == 0) || (strncmp(pcLines[0], "XBAND", 5) != 0), "the PC was told why its own stop ended it: '%s'", pcLines[0]);
+		simWatchAir = 0;
+
+		// --- A key at the radio ends it, does nothing else, and the PC is told
+		pcAsk(start, "XBAND");
+		CHECK(crossbandTouched(false, false) == false, "with nothing touched, the keys were taken");
+		CHECK(crossbandTouched(true, true), "the key that ends the crossband reached the screen");
+		n = pcCollect("XBAND end", 500);
+		CHECK((n >= 1) && (strcmp(pcLines[n - 1], "XBAND end radio") == 0) && (crossbandIsOn() == false) && (simChannelNumber == 2), "a key at the radio: '%s'", ((n >= 1) ? pcLines[n - 1] : ""));
+		CHECK(crossbandTouched(false, true) && crossbandTouched(false, false) && (crossbandTouched(true, true) == false), "the key was not held back until let go, or the next one was");
+
+		// --- Both ways: a station on the repeater's output takes the VFO there and goes out on the input's frequency
+		keyUps = simKeyUps;
+		txt = pcAsk(both, "XBAND");
+		CHECK((strcmp(txt, "XBAND ok") == 0) && (simChannel.rxFreq == uhf), "both ways: '%s'", txt);
+		playPos = 0;
+		simWatchAir = vhfOut;
+		for (n = 0; (n < 1500) && (trxTransmissionEnabled == false); n++) { simPass(false); }
+		CHECK(trxTransmissionEnabled && (simChannel.rxFreq == vhfOut) && (simChannel.txFreq == uhf) && (simChannel.txTone == 1000) && simWide && (simXbPower == 6) && (crossbandState() == CROSSBAND_BACK),
+				"the way back: keyed %d after %d ms, on %u and %u, power %d, state %d", trxTransmissionEnabled, n, (unsigned) simChannel.rxFreq, (unsigned) simChannel.txFreq, simXbPower, crossbandState());
+		CHECK((crossbandTxWide(true) == false) && crossbandKeepsReceiver(true), "the way back: the width or the receiver is not its own");
+		for (n = 0; n < 1000; n++) { simPass(false); }
+		simWatchAir = 0;
+		for (n = 0; (n < 3000) && trxTransmissionEnabled; n++) { simPass(false); }
+		CHECK((n >= 1000) && (n < 1600), "a hang of a second: unkeyed %d ms after the station stopped", n);
+
+		// And the answer from the input's side
+		simWatchAir = uhf;
+		for (n = 0; (n < 1500) && (trxTransmissionEnabled == false); n++) { simPass(false); }
+		CHECK(trxTransmissionEnabled && (simChannel.rxFreq == uhf) && (crossbandState() == CROSSBAND_OUT) && (simKeyUps == (keyUps + 2)), "the answer: keyed %d after %d ms, on %u", trxTransmissionEnabled, n, (unsigned) simChannel.rxFreq);
+		simWatchAir = 0;
+		for (n = 0; n < 2500; n++) { simPass(false); }
+
+		// The idle receiver sees a signal that is not there: the VFO goes to look once, not to and fro
+		simWatchIdleStuck = true;
+		cycles = simXbGoes;
+		for (n = 0; n < 5000; n++) { simPass(false); }
+		CHECK((simXbGoes - cycles) <= 2, "a signal only the idle receiver sees: the VFO moved %d times in 5 s", (simXbGoes - cycles));
+		simWatchIdleStuck = false;
+		for (n = 0; n < 1000; n++) { simPass(false); }
+
+		// A carrier on the input without its tone, there for good: the other direction goes on working, and the VFO does not go to and fro
+		simWatchAirTone = false;
+		simWatchAir = uhf;
+		cycles = simXbGoes;
+		for (n = 0; n < 5000; n++) { simPass(false); }
+		CHECK((trxTransmissionEnabled == false) && ((simXbGoes - cycles) <= 1), "a carrier without the tone: keyed %d, the VFO moved %d times in 5 s", trxTransmissionEnabled, (simXbGoes - cycles));
+		simWatchAirTone = true;
+		simWatchAir = 0;
+		for (n = 0; n < 300; n++) { simPass(false); }
+
+		// --- The companion goes without a word: it ends with the session, transmitting or not
+		simWatchAir = uhf;
+		for (n = 0; n < 1000; n++) { simPass(false); }
+		CHECK(trxTransmissionEnabled, "set-up: not relaying");
+		pcSay("BYE");
+		for (n = 0; n < 300; n++) { simPass(false); }
+		CHECK((trxTransmissionEnabled == false) && (crossbandIsOn() == false) && (simChannelNumber == 2), "after BYE: keyed %d, on %d", trxTransmissionEnabled, crossbandIsOn());
+		simWatchAir = 0;
+		watchKnob(1);
+		audioLen = playPos = 0;
+		simPwmLogLen = 0;
+		pcForget();
+		printf("  %s\n", ((failures > failuresBefore) ? "FAILED" : "ok"));
+	}
+
+	printf("\n26. Decode Channel: the receiver between FM and DMR for the PC\n");
+	{
+		int failuresBefore = failures;
+		const char *txt;
+		int n;
+
+		simMode = RADIO_MODE_ANALOG;
+		simMenuOpen = simTyping = simChannelBusy = simDmrOnAir = false;
+		simScanSet(KISS_SCAN_OFF);
+		simWatchAir = 0;
+		audioLen = playPos = 0;
+		simPcInLen = pcRead = 0;
+
+		(void) pcAsk("DECODE on", "DECODE");
+		CHECK(decodeListenIsOn() == false, "without HELLO, DECODE was obeyed");
+		pcSay("HELLO v=1");
+		pcAwaitInfo(100);
+		txt = pcAsk("DECODE dmr look=500", "DECODE");
+		CHECK(strcmp(txt, "DECODE no not decoding") == 0, "a look before DECODE on: '%s'", txt);
+		txt = pcAsk("DECODE", "DECODE");
+		CHECK(strcmp(txt, "DECODE no bad request") == 0, "DECODE alone: '%s'", txt);
+		simMenuOpen = true;
+		txt = pcAsk("DECODE on", "DECODE");
+		CHECK((strcmp(txt, "DECODE no menu open") == 0) && (decodeListenIsOn() == false), "with a menu open: '%s'", txt);
+		simMenuOpen = false;
+
+		// --- On, on FM: STAT says so, nothing is transmitted, Channel Watch's receivers are kept
+		txt = pcAsk("DECODE on", "DECODE");
+		CHECK((strcmp(txt, "DECODE ok") == 0) && (decodeListenState() == DECODE_LISTEN_FM) && (simMode == RADIO_MODE_ANALOG), "DECODE on: '%s', state %d", txt, decodeListenState());
+		(void) pcCollect("nothing", 1200); // a second: STAT is kept in pcLastStat
+		CHECK(strstr(pcLastStat, " dec=1 t=") != NULL, "STAT on FM: '%s'", pcLastStat);
+		CHECK(strcmp(aprsSendCheckChannel(), "decoding") == 0, "a transmission was not refused");
+		txt = pcAsk("PTT on", "PTT");
+		CHECK((strcmp(txt, "PTT no decoding") == 0) && (trxTransmissionEnabled == false), "the PC's PTT: '%s'", txt);
+		txt = pcAsk("DECODE dmr look=50", "DECODE");
+		CHECK((strcmp(txt, "DECODE no bad request") == 0) && (simMode == RADIO_MODE_ANALOG), "a look of 50 ms: '%s'", txt);
+
+		// --- A look with no DMR there: back on FM by itself, in the time given
+		txt = pcAsk("DECODE dmr look=500", "DECODE");
+		CHECK((strcmp(txt, "DECODE ok") == 0) && (simMode == RADIO_MODE_DIGITAL) && (decodeListenState() == DECODE_LISTEN_DMR), "a look: '%s', state %d", txt, decodeListenState());
+		for (n = 0; (n < 2000) && (simMode == RADIO_MODE_DIGITAL); n++) { simPass(false); }
+		CHECK((n > 300) && (n <= 500) && (decodeListenState() == DECODE_LISTEN_FM), "back on FM after %d ms more, state %d", n, decodeListenState());
+
+		// --- One frame by chance is not DMR
+		pcAsk("DECODE dmr look=500", "DECODE");
+		simGoodFrames++;
+		for (n = 0; n < 700; n++) { simPass(false); }
+		CHECK(simMode == RADIO_MODE_ANALOG, "one good frame kept the radio on DMR");
+
+		// --- DMR there: found, and it stays, also after it has stopped, until told
+		simDmrOnAir = true;
+		pcAsk("DECODE dmr look=500", "DECODE");
+		for (n = 0; (n < 500) && (decodeListenState() != DECODE_LISTEN_HEARD); n++) { simPass(false); }
+		CHECK(n < 200, "DMR found after %d ms", n);
+		(void) pcCollect("nothing", 100); // at once, not with the next second's
+		CHECK(strstr(pcLastStat, " dec=3 t=") != NULL, "STAT with DMR there: '%s'", pcLastStat);
+		simDmrOnAir = false;
+		for (n = 0; n < 5000; n++) { simPass(false); }
+		CHECK((simMode == RADIO_MODE_DIGITAL) && (decodeListenState() == DECODE_LISTEN_DMR), "5 s after DMR stopped: mode %d, state %d", simMode, decodeListenState());
+		txt = pcAsk("DECODE fm", "DECODE");
+		CHECK((strcmp(txt, "DECODE ok") == 0) && (simMode == RADIO_MODE_ANALOG), "DECODE fm: '%s'", txt);
+
+		// --- Off in the middle of a look: the channel's own mode, with its filters, and no end told
+		pcAsk("DECODE dmr", "DECODE");
+		txt = pcAsk("DECODE off", "DECODE");
+		for (n = 0; n < 20; n++) { simPass(false); }
+		CHECK((strcmp(txt, "DECODE ok") == 0) && (decodeListenIsOn() == false) && (simMode == RADIO_MODE_ANALOG), "DECODE off: '%s', mode %d", txt, simMode);
+		CHECK(aprsSendCheckChannel() == NULL, "transmitting is still refused: '%s'", aprsSendCheckChannel());
+		n = pcCollect("DECODE end", 200);
+		CHECK((n == 0) || (strncmp(pcLines[0], "DECODE", 6) != 0), "the PC was told why its own DECODE off ended it: '%s'", pcLines[0]);
+
+		// --- On a DMR channel it begins on DMR, and goes back there
+		simMode = RADIO_MODE_DIGITAL;
+		pcAsk("DECODE on", "DECODE");
+		CHECK(decodeListenState() == DECODE_LISTEN_DMR, "on a DMR channel: state %d", decodeListenState());
+		pcAsk("DECODE fm", "DECODE");
+		CHECK(simMode == RADIO_MODE_ANALOG, "a DMR channel listened to on FM: mode %d", simMode);
+		pcAsk("DECODE off", "DECODE");
+		for (n = 0; n < 20; n++) { simPass(false); }
+		CHECK(simMode == RADIO_MODE_DIGITAL, "the DMR channel put back: mode %d", simMode);
+		simMode = RADIO_MODE_ANALOG;
+
+		// --- The PTT at the radio during a look: the radio is put back first, and that press does nothing
+		pcAsk("DECODE on", "DECODE");
+		pcAsk("DECODE dmr", "DECODE");
+		CHECK(decodeListenTouched(false, false) == false, "with nothing touched, the keys were taken");
+		CHECK(decodeListenTouched(true, true), "the PTT pressed during a look reached the transmitter");
+		n = pcCollect("DECODE end", 500);
+		CHECK((n >= 1) && (strcmp(pcLines[n - 1], "DECODE end radio") == 0) && (decodeListenIsOn() == false) && (simMode == RADIO_MODE_ANALOG),
+				"the PTT at the radio: '%s', mode %d", ((n >= 1) ? pcLines[n - 1] : ""), simMode);
+		CHECK(decodeListenTouched(false, true) && decodeListenTouched(false, false) && (decodeListenTouched(true, true) == false), "the press was not held back until let go, or the next one was");
+
+		// --- Another channel set meanwhile: it is over, and the radio is left there
+		pcAsk("DECODE on", "DECODE");
+		pcAsk("SELECT zone=0 ch=2", "SELECT");
+		n = pcCollect("DECODE end", 500);
+		CHECK((n >= 1) && (strcmp(pcLines[n - 1], "DECODE end moved") == 0) && (decodeListenIsOn() == false) && (simChannelNumber == 2), "another channel: '%s'", ((n >= 1) ? pcLines[n - 1] : ""));
+
+		// --- The companion goes without a word
+		simMode = RADIO_MODE_ANALOG;
+		pcAsk("DECODE on", "DECODE");
+		pcAsk("DECODE dmr", "DECODE");
+		CHECK(simMode == RADIO_MODE_DIGITAL, "set-up: not on DMR");
+		pcSay("BYE");
+		for (n = 0; n < 50; n++) { simPass(false); }
+		CHECK((decodeListenIsOn() == false) && (simMode == RADIO_MODE_ANALOG), "after BYE: on %d, mode %d", decodeListenIsOn(), simMode);
+		pcForget();
 		printf("  %s\n", ((failures > failuresBefore) ? "FAILED" : "ok"));
 	}
 

@@ -28,8 +28,10 @@
  *
  */
 #include "functions/bandScan.h"
+#include "functions/decodeListen.h"
 #include "functions/calibration.h"
 #include "functions/channelWatch.h"
+#include "functions/crossband.h"
 #include "interfaces/adc.h"
 #include "functions/ticks.h"
 #include "hardware/HR-C6000.h"
@@ -1162,6 +1164,15 @@ void trxActivateTx(bool critical)
 	radioDevices[RADIO_DEVICE_PRIMARY].trxRxSignal = 0;
 	radioDevices[RADIO_DEVICE_PRIMARY].trxRxNoise = 255;
 
+	// (KD7YCX) Mod2Offset was read for the band the radio receives on
+	// (trxUpdateRadioCalibration()). Listening on one band and sending on the
+	// other (a satellite, the crossband), the transmitter needs its own band's.
+	if (currentRadioDevice->trxCurrentBand[TRX_TX_FREQ_BAND] != currentRadioDevice->trxCurrentBand[TRX_RX_FREQ_BAND])
+	{
+		trxUpdateC6000Calibration();
+		Mod2Offset = calibrationGetMod2Offset(currentRadioDevice->trxCurrentBand[TRX_TX_FREQ_BAND]);
+	}
+
 	radioSetFrequency(currentRadioDevice->currentTxFrequency, true);
 
 	radioSetTx(currentRadioDevice->trxCurrentBand[TRX_TX_FREQ_BAND]);
@@ -1704,7 +1715,8 @@ uint8_t trxWatchSquelch(bool digital, uint8_t sql, uint32_t rxFreq)
 bool trxWatchReceiversOff(void)
 {
 	// A band scan for the PC has one of the receivers, and may have the one the watch needs: it waits.
-	return (trxTransmissionEnabled || trxIsTransmitting || bandScanIsRunning() || (settingsUsbMode == USB_MODE_HOTSPOT) || (radioDevices[RADIO_DEVICE_PRIMARY].currentMode == RADIO_MODE_NONE));
+	// The crossband repeater needs both.
+	return (trxTransmissionEnabled || trxIsTransmitting || bandScanIsRunning() || crossbandIsOn() || decodeListenIsOn() || (settingsUsbMode == USB_MODE_HOTSPOT) || (radioDevices[RADIO_DEVICE_PRIMARY].currentMode == RADIO_MODE_NONE));
 }
 
 uint32_t trxWatchOwnFrequency(void)
@@ -1889,6 +1901,27 @@ bool trxWatchIdleReady(const channelWatchTarget_t *target)
 uint8_t trxWatchIdleNoise(const channelWatchTarget_t *target)
 {
 	return trxWatchNoise(CHANNEL_WATCH_IS_VHF(target->rxFreq));
+}
+
+// ---------------------------------------------------------------------------
+// The crossband repeater (crossband.c, KD7YCX): the input's receiver, read
+// while the radio transmits on the other band. The readings go where the
+// radio's own do, so that the meter shows the station; the squelch does not
+// look at them until the radio receives again, and then takes its own.
+// ---------------------------------------------------------------------------
+void trxCrossbandRead(bool vhf, uint8_t *noise, uint8_t *signal)
+{
+	int strength = (vhf ? adcGetVHFRSSI() : adcGetUHFRSSI());
+
+	*noise = trxWatchNoise(vhf);
+	*signal = (uint8_t) ((strength > 255) ? 255 : ((strength < 0) ? 0 : strength));
+	radioDevices[RADIO_DEVICE_PRIMARY].trxRxSignal = *signal;
+}
+
+void trxCrossbandReadDone(void)
+{
+	radioDevices[RADIO_DEVICE_PRIMARY].trxRxSignal = 0;
+	radioDevices[RADIO_DEVICE_PRIMARY].trxRxNoise = 255;
 }
 
 // ---------------------------------------------------------------------------

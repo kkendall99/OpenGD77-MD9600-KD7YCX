@@ -27,7 +27,9 @@
  */
 
 #include "functions/rxPowerSaving.h"
+#include "functions/decodeListen.h"
 #include "functions/bandScan.h"
+#include "functions/crossband.h"
 #include "functions/trx.h"
 #include "functions/ticks.h"
 #include "usb/usb_com.h"
@@ -88,7 +90,7 @@ void rxPowerSavingTick(uiEvent_t *ev, bool hasSignal)
 		if (isCompressingAMBE || hasSignal || trxTransmissionEnabled || trxIsTransmitting ||
 				(menuSystemGetCurrentMenuNumber() == UI_TX_SCREEN) || (menuSystemGetCurrentMenuNumber() == UI_CPS) ||
 				(uiDataGlobal.Scan.active && uiDataGlobal.Scan.scanType == SCAN_TYPE_NORMAL_STEP) || ev->hasEvent ||
-				bandScanIsRunning()) // (KD7YCX) a band scan for the PC reads the receivers all the time
+				bandScanIsRunning() || crossbandIsOn() || decodeListenIsOn()) // (KD7YCX) a band scan for the PC reads the receivers all the time, and the crossband waits on them
 		{
 			if (rxPowerSavingState != ECOPHASE_POWERSAVE_INACTIVE)
 			{

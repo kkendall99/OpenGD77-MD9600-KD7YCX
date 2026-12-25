@@ -31,6 +31,7 @@
 
 #include "main.h"
 #include "functions/settings.h"
+#include "functions/decodeListen.h"
 #include "user_interface/uiLocalisation.h"
 #include "user_interface/uiUtilities.h"
 #include "interfaces/clockManager.h"
@@ -910,6 +911,11 @@ static const char *aprsTxChecks(void)
 
 const char *aprsSendCheckChannel(void)
 {
+	if (decodeListenIsOn())
+	{
+		return "decoding"; // the receiver may be in a mode the channel is not (decodeListen.c)
+	}
+
 	if (uiDataGlobal.Scan.active)
 	{
 		return "scanning";

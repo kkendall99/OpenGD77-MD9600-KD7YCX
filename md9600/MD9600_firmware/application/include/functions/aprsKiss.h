@@ -95,8 +95,18 @@
 // or the VFO (it transmits on the frequency it listens on), and INFO says it
 // while it is on (ta=1). 26: CALLSIGN and DMRID write the radio's callsign and
 // its own DMR ID, and INFO always says that ID (dmrid=, 0 for none), where
-// myid= is the one in use on DMR, which a channel can have of its own.
-#define APRS_KISS_LINK_VERSION 26
+// myid= is the one in use on DMR, which a channel can have of its own. 27:
+// CODE hands over DTMF and Morse the radio decoded on FM, each with when it
+// began, its signal and its channel; those decoded with no companion on the
+// link wait for one (heardCodes.h). 28: XBAND makes the radio a crossband
+// repeater (crossband.c): what it hears on one band goes out on the other;
+// STAT says what it is doing (xb=) and XBAND end why the radio ended it. While
+// it is on, what would move the radio is refused ("crossband"). 29: DECODE
+// opens the radio's filters on the channel it is on and takes the receiver
+// between FM and DMR while the PC finds out what is being sent
+// (decodeListen.c); STAT says where it is (dec=) and DECODE end why the radio
+// ended it. Nothing is transmitted meanwhile ("decoding").
+#define APRS_KISS_LINK_VERSION 29
 
 // Interrupt context, from CDC_Receive_FS(), for every USB packet that is not for
 // the hotspot and does not continue a CPS request. Returns true when the packet

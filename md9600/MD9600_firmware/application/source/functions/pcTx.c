@@ -76,6 +76,12 @@
 // that meter as loud speech into the radio's microphone does (sqrt(peak) x 1.5
 // across the header: full at about 7300).
 //
+// The crossband repeater (crossband.c) goes the same way: pcTxRelayOn() holds
+// the PTT, and what the receiver of the other band hears is put in the ring
+// from the receive audio's interrupt (pcTxRelaySamples()) instead of the
+// PC's. It is never silent for long enough to be taken for a PC that has
+// stopped, so that rule is not for it. FM only.
+//
 // One writer each: the USB interrupt moves ptHead, the DMA interrupt ptTail,
 // and both are 32-bit counts read whole. The main loop sets them only while
 // neither interrupt can touch them (before the PWM starts and frames are
@@ -90,6 +96,7 @@
 #include "functions/ticks.h"
 #include "functions/trx.h"
 #include "functions/txLimit.h"
+#include "functions/usbAudio.h"
 #include "hardware/HR-C6000.h"
 #include "interfaces/hr-c6000_spi.h"
 #include "user_interface/menuSystem.h"
@@ -165,6 +172,9 @@ static bool              ptDmr;         // this transmission is on DMR: the enco
 static bool              ptPttHeld;     // the PC's PTT, held for the main loop to merge with the buttons (FM and DMR)
 static bool              ptTxKeyed;     // the transmit screen has been seen keyed for it
 static volatile bool     ptDmrFeed;     // the encoder takes the PC's sound: until the radio stops transmitting
+static bool              ptRelay;       // this transmission is the crossband's (crossband.c), not the PC's
+static volatile bool     ptRelayTakes;  // and what the receiver hears goes in the ring
+static const char       *ptRelayWhy;    // why the last one ended by itself; NULL when it was let go
 
 // 1kHz at 8000 samples a second, at 80% of the largest sample.
 static const int16_t ptToneWave[8] = { 0, 18536, 26214, 18536, 0, -18536, -26214, -18536 };
@@ -241,6 +251,26 @@ void pcTxFrameEnd(uint16_t count)
 		ptFramesDropped++;
 	}
 	ptFrameKeep = false;
+}
+
+// What the crossband's receiver hears, in the receive audio's interrupt. That
+// one and the USB's and the pin's have the same priority and never run inside
+// one another, and the PC's frames are not taken meanwhile: one writer still.
+void pcTxRelaySamples(const int16_t *samples, int count)
+{
+	uint32_t head = ptHead;
+
+	if ((ptRelayTakes == false) || ((PT_RING_SIZE - (head - ptTail)) < (uint32_t) count))
+	{
+		return;
+	}
+
+	for (int i = 0; i < count; i++)
+	{
+		ptRing[(head + (uint32_t) i) & PT_RING_MASK] = usbAudioMuLaw(samples[i]);
+	}
+	ptHead = (head + (uint32_t) count);
+	ptFramesIn++;
 }
 
 // ---------------------------------------------------------------------------
@@ -416,6 +446,7 @@ static bool ptSetCodec(void)
 static void ptPlayerReset(bool tone)
 {
 	ptAccepting = false;
+	ptRelayTakes = false;
 	if (tone == false)
 	{
 		ptCarrierSet = 0; // PTT: always the default carrier
@@ -450,6 +481,7 @@ static void ptStop(bool cut, const char *why)
 	}
 
 	ptAccepting = false;
+	ptRelayTakes = false;
 	if (cut)
 	{
 		ptCut = true;
@@ -484,6 +516,7 @@ static void ptStop(bool cut, const char *why)
 static void ptUnkey(void)
 {
 	ptAccepting = false;
+	ptRelayTakes = false;
 	ptPlay = PT_OFF;
 
 	if ((ptDmr == false) && ptTxKeyed)
@@ -495,6 +528,13 @@ static void ptUnkey(void)
 
 	ptKeyed = false;
 	ptStopping = false;
+	if (ptRelay)
+	{
+		ptRelay = false;
+		ptRelayWhy = ptEndWhy; // the crossband's to know, not the PC's
+		ptEndWhy = NULL;
+		return;
+	}
 	ptEndPending = ptEndWhy;
 	ptEndWhy = NULL;
 
@@ -518,10 +558,33 @@ bool pcTxTakeReport(pcTxReport_t *report)
 	return true;
 }
 
+// The PTT held for the main loop; the transmit screen keys the radio as for
+// its own PTT, and pcTxTick() sees it keyed.
+static void ptHold(uint32_t now)
+{
+	ptPlayerReset(false);
+	ptDmr = (trxGetMode() == RADIO_MODE_DIGITAL);
+	ptTxKeyed = false;
+	ptPttHeld = true;
+	ptReportReady = false;
+	ptKeyed = true;
+	ptStopping = false;
+	ptEndWhy = NULL;
+	ptEndPending = NULL;
+	ptKeyedAt = now;
+	ptLastFrameAt = now;
+	ptFramesSeen = ptFramesIn;
+}
+
 const char *pcTxOn(bool sending)
 {
 	const char *why;
 	uint32_t now = ticksGetMillis();
+
+	if (ptKeyed && ptRelay)
+	{
+		return "crossband"; // somebody is going through it: on with the PC's when they have finished
+	}
 
 	if (ptKeyed)
 	{
@@ -556,12 +619,7 @@ const char *pcTxOn(bool sending)
 		return why;
 	}
 
-	// The PTT held for the main loop; the transmit screen keys the radio as for
-	// its own PTT, and pcTxTick() sees it keyed.
-	ptPlayerReset(false);
-	ptDmr = (trxGetMode() == RADIO_MODE_DIGITAL);
-	ptTxKeyed = false;
-	ptPttHeld = true;
+	ptHold(now);
 	if (ptDmr)
 	{
 		ptRamp = PT_RAMP; // no pin's average to raise: straight to the sound
@@ -574,21 +632,97 @@ const char *pcTxOn(bool sending)
 		ptCodecSet = false;  // written once keyed: HRC6000SetFMTx() turns the microphone on
 	}
 
-	ptReportReady = false;
-	ptKeyed = true;
-	ptStopping = false;
-	ptEndWhy = NULL;
-	ptEndPending = NULL;
-	ptKeyedAt = now;
-	ptLastFrameAt = now;
-	ptFramesSeen = ptFramesIn;
 	ptAccepting = true;
 	return NULL;
 }
 
 void pcTxOff(void)
 {
-	ptStop(false, NULL);
+	if (ptRelay == false)
+	{
+		ptStop(false, NULL);
+	}
+}
+
+// ---------------------------------------------------------------------------
+// The crossband's transmissions (crossband.c)
+// ---------------------------------------------------------------------------
+
+const char *pcTxRelayOn(void)
+{
+	const char *why;
+
+	if (ptKeyed || aprsRadioIsBusy() || ptDmrFeed || (menuSystemGetCurrentMenuNumber() == UI_TX_SCREEN))
+	{
+		return "radio busy";
+	}
+
+	why = aprsSendCheckChannel();
+	if (why != NULL)
+	{
+		return why;
+	}
+
+	// The receive capture goes on: it is what is sent (fmAudioTap.c lets go of
+	// the codec by itself before the transmit screen keys).
+	ptHold(ticksGetMillis());
+	ptCodecSet = false;
+	ptRelay = true;
+	ptRelayWhy = NULL;
+	ptRelayTakes = true;
+	return NULL;
+}
+
+// The input has gone: nothing more is taken, and the last of what came, the
+// noise as the station stopped, is forgotten. The transmitter stays on.
+void pcTxRelayPause(uint32_t forget)
+{
+	uint32_t have;
+
+	if ((ptKeyed == false) || (ptRelay == false))
+	{
+		return;
+	}
+
+	ptRelayTakes = false;
+	taskENTER_CRITICAL();
+	have = (ptHead - ptTail);
+	ptHead -= ((forget < have) ? forget : have);
+	taskEXIT_CRITICAL();
+}
+
+void pcTxRelayResume(void)
+{
+	if (ptKeyed && ptRelay && (ptStopping == false))
+	{
+		ptRelayTakes = true;
+	}
+}
+
+void pcTxRelayOff(void)
+{
+	if (ptRelay)
+	{
+		ptStop(false, NULL);
+	}
+}
+
+void pcTxRelayCut(void)
+{
+	if (ptRelay)
+	{
+		ptStop(true, NULL);
+	}
+}
+
+bool pcTxRelayIsOn(void)
+{
+	return (ptKeyed && ptRelay);
+}
+
+const char *pcTxRelayWhy(void)
+{
+	return ptRelayWhy;
 }
 
 bool pcTxIsOn(void)
@@ -673,7 +807,7 @@ void pcTxTick(uint32_t now, bool sessionOn)
 		{
 			ptStop(true, "time out");
 		}
-		else if ((now - ptLastFrameAt) >= PT_SILENT_MS)
+		else if ((ptRelay == false) && ((now - ptLastFrameAt) >= PT_SILENT_MS))
 		{
 			ptStop(false, "no sound");
 		}

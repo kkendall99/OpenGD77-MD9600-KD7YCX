@@ -446,7 +446,7 @@ void fiveToneDecodeTick(bool hasSignal)
 	if (ftBurstPending)
 	{
 		ftBurstPending = false;
-		callLogAdd(CALL_LOG_TYPE_5T, ftLastCode); // here, not where the code lands: that is an interrupt
+		callLogAdd(CALL_LOG_TYPE_5T, ftLastCode, ((currentChannelData != NULL) ? currentChannelData->rxFreq : 0U)); // here, not where the code lands: that is an interrupt
 	}
 }
 

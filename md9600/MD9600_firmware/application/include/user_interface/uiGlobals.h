@@ -57,7 +57,7 @@
 
 typedef uint32_t time_t_custom;     /* date/time in unix secs past 1-Jan-70 */
 
-#define MAX_ZONE_SCAN_NUISANCE_CHANNELS       16
+#define MAX_ZONE_SCAN_NUISANCE_CHANNELS       32 // 16 in OpenGD77. One more than this and the first one skipped is scanned again (KD7YCX)
 #define NUM_LASTHEARD_STORED                  32
 
 #if defined(PLATFORM_RD5R)

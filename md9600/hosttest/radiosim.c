@@ -25,6 +25,9 @@
 //     N hz,ms,amp  the radio hears a tone on its FM channel for that long, with
 //                  its speaker on: the sound a companion that listens is sent
 //     D hz,ms,amp  the same as the sound of a DMR call (set mode=DMR first)
+//     C kind:text  the radio hears a code on its FM channel: dtmf:147*0# or
+//                  morse:DE W7ABC, and then nothing for two and a half seconds,
+//                  which ends it
 //     S key=value  busy=0|1, mode=FM|DMR, call=..., reading=0|1 (the PC
 //                  collects what the radio sends), kiss=0|1 (the USB KISS
 //                  setting), freq=Hz, rxonly=0|1, menu=0|1 (a screen with
@@ -49,7 +52,11 @@
 //                  nobody; heard on DMR only), myid=n (the radio's own DMR
 //                  ID), dmrrpt=0|1 (the channel is a repeater's: a data
 //                  transmission wakes it first), dmrwake=1|0 (the repeater
-//                  answers the wake-up, or does not). The
+//                  answers the wake-up, or does not),
+//                  station=hz,tone,ms (a station comes up on this frequency
+//                  with the tone the radio waits for, for the crossband to
+//                  hear; its sound is a tone of so many Hz for so long, and
+//                  may be left out; station=0 when it has gone). The
 //                  zones and channels are the stand-in codeplug at the top of
 //                  test_aprs.c; its scan goes to the zone's next channel
 //                  every 60ms
@@ -349,6 +356,12 @@ static void rsSet(const char *kv)
 		{
 			bandScanTouched(); // as the main loop does, before the screen gets the key
 		}
+		(void) crossbandTouched((*v == '1'), (*v == '1'));
+		(void) decodeListenTouched((*v == '1'), (*v == '1'));
+	}
+	else if (strncmp(kv, "dmr=", 4) == 0)
+	{
+		simDmrOnAir = (*v == '1'); // a DMR station on the radio's frequency, for Decode Channel to find
 	}
 	else if (strncmp(kv, "air=", 4) == 0)
 	{
@@ -362,6 +375,22 @@ static void rsSet(const char *kv)
 		if ((n >= 0) && (n < SIM_SWEEP_SIGNALS))
 		{
 			simSweepAir(n, (uint32_t) hz, dBm);
+		}
+	}
+	else if (strncmp(kv, "station=", 8) == 0)
+	{
+		unsigned long hz = 0;
+		int tone = 0;
+		int ms = 0;
+
+		sscanf(v, "%lu,%d,%d", &hz, &tone, &ms);
+		simWatchAir = (uint32_t) (hz / 10U);
+		simWatchAirTone = true;
+		audioLen = 0;
+		playPos = 0;
+		if ((tone > 0) && (ms > 0) && (ms <= 15000))
+		{
+			genTone((double) tone, 0.0, ms, 6000.0);
 		}
 	}
 	else if (strncmp(kv, "tot=", 4) == 0)
@@ -607,6 +636,38 @@ static void rsTone(const char *text, bool dmr)
 	audioLen = 0;
 }
 
+// "dtmf:147*0#" or "morse:DE W7ABC", heard by the radio, and the pause that ends it.
+static void rsCode(const char *text)
+{
+	bool morse = (strncmp(text, "morse:", 6) == 0);
+
+	if ((morse == false) && (strncmp(text, "dtmf:", 5) != 0))
+	{
+		static const char why[] = "C: expected dtmf:digits or morse:text";
+
+		rsSend('E', why, (int) strlen(why));
+		return;
+	}
+
+	audioLen = 0;
+	if (morse)
+	{
+		genMorse(&text[6], 80, 700.0);
+	}
+	else
+	{
+		genDtmf(&text[5], 100, 100);
+	}
+	simChannelBusy = true;
+	playAll();
+	simChannelBusy = false;
+	audioLen = 0;
+	for (int i = 0; i < 2500; i++)
+	{
+		rsPass();
+	}
+}
+
 int main(void)
 {
 	// The protocol keeps the real stdout; anything printed goes to stderr.
@@ -672,6 +733,10 @@ int main(void)
 
 			case 'D':
 				rsTone((const char *) data, true);
+				break;
+
+			case 'C':
+				rsCode((const char *) data);
 				break;
 
 			case 'S':

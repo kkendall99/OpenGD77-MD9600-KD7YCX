@@ -61,6 +61,7 @@
 // ---------------------------------------------------------------------------
 #include "functions/dtmfDecode.h"
 #include "functions/callLog.h"
+#include "functions/heardCodes.h"
 #include "functions/sound.h"
 #include "functions/ticks.h"
 #include "user_interface/uiGlobals.h"
@@ -289,7 +290,14 @@ static void dtmfLogIfDue(bool force)
 
 		if (dt.len >= 2)
 		{
-			callLogAdd(CALL_LOG_TYPE_DTMF, dt.code);
+			// (KD7YCX) The channel it came in on: a scan or the operator may
+			// have moved the radio on in the two seconds since.
+			callLogAdd(CALL_LOG_TYPE_DTMF, dt.code, heardCodesFrequency(HEARD_CODE_DTMF));
+			heardCodesKeep(HEARD_CODE_DTMF, dt.code);
+		}
+		else
+		{
+			heardCodesDrop(HEARD_CODE_DTMF);
 		}
 	}
 }
@@ -301,7 +309,11 @@ void dtmfDecodeTick(void)
 		return;
 	}
 
-	dt.pending = 0; // (MD-9600) the Call Log screen repaints on its own timer
+	if (dt.pending != 0) // (MD-9600) the Call Log screen repaints on its own timer: a new digit is only noted for the Companion
+	{
+		dt.pending = 0;
+		heardCodesHearing(HEARD_CODE_DTMF);
+	}
 
 	dtmfLogIfDue(false);
 }

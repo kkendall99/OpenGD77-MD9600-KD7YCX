@@ -46,6 +46,7 @@
 #include "user_interface/uiUtilities.h"
 #include "user_interface/uiLocalisation.h"
 #include "functions/ticks.h"
+#include "functions/decodeListen.h"
 #include "interfaces/batteryAndPowerManagement.h"
 #include "interfaces/gps.h"
 #include "interfaces/settingsStorage.h"
@@ -57,6 +58,7 @@
 #include "functions/aprsKiss.h"
 #include "functions/bandScan.h"
 #include "functions/channelWatch.h"
+#include "functions/crossband.h"
 #include "functions/hangRecorder.h"
 #include "functions/pcTx.h"
 #include "functions/dmrData.h"
@@ -559,8 +561,24 @@ void applicationMainTask(void)
 		// touch of the radio's own keys, PTT or knob ends that transmission,
 		// and does nothing else: what is read is thrown away until it has all
 		// been let go, so that the PTT that ended it does not key the radio again.
-		if (pcTxRadioTouched((((key_event != EVENT_KEY_NONE) && (keys.key != 0)) || ((button_event != EVENT_BUTTON_NONE) && (buttons != BUTTON_NONE))),
-				((keys.key != 0) || ((buttons & BUTTON_PTT) != 0))))
+		// (KD7YCX) The crossband (crossband.c) ends the same way, and at a turn of
+		// the knob as well.
+		bool radioTouched = (((key_event != EVENT_KEY_NONE) && (keys.key != 0)) || ((button_event != EVENT_BUTTON_NONE) && (buttons != BUTTON_NONE)));
+		bool radioHeld = ((keys.key != 0) || ((buttons & BUTTON_PTT) != 0));
+		bool crossbandTook = crossbandTouched((radioTouched || (rotary_event != EVENT_ROTARY_NONE)), radioHeld);
+
+		// And so does the PC's Decode Channel (decodeListen.c).
+		if (decodeListenTouched((radioTouched || (rotary_event != EVENT_ROTARY_NONE)), radioHeld))
+		{
+			crossbandTook = true;
+		}
+
+		if (crossbandTook)
+		{
+			rotary_event = EVENT_ROTARY_NONE;
+		}
+
+		if (pcTxRadioTouched(radioTouched, radioHeld) || crossbandTook)
 		{
 			button_event = EVENT_BUTTON_NONE;
 			key_event = EVENT_KEY_NONE;
@@ -702,7 +720,7 @@ void applicationMainTask(void)
 			}
 			else
 			{
-				if (!trxTransmissionEnabled && voxIsTriggered() && ((buttons & BUTTON_PTT) == 0))
+				if (!trxTransmissionEnabled && voxIsTriggered() && (decodeListenIsOn() == false) && ((buttons & BUTTON_PTT) == 0))
 				{
 					button_event = EVENT_BUTTON_CHANGE;
 					buttons |= BUTTON_PTT;
@@ -1400,6 +1418,8 @@ void applicationMainTask(void)
 		gpsTick();
 		aprsBeaconingTick(&ev);
 		channelWatchTick(fmHasSignal, ((ev.events & (KEY_EVENT | BUTTON_EVENT | ROTARY_EVENT)) != 0)); // (KD7YCX) Channel Watch: after the screen has had its keys, so the radio is never moved in the middle of one
+		decodeListenTick(); // (KD7YCX) Decode Channel: the end of a look at DMR, and the way back
+		crossbandTick(); // (KD7YCX) the crossband repeater: what the two receivers hear, and the transmitter keyed or let go
 		bandScanTick(); // (KD7YCX) the band scan for the PC: the next frequency, when the last has been read
 		settingsSaveIfNeeded(false);
 

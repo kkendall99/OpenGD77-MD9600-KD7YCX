@@ -72,6 +72,7 @@
 #include <stdlib.h>
 #include "functions/fmAudioTap.h"
 #include "functions/aprsDecode.h"
+#include "functions/crossband.h"
 #include "functions/dtmfDecode.h"
 #include "functions/fiveToneDecode.h"
 #include "functions/morseDecode.h"
@@ -278,7 +279,9 @@ static void tapDeliver(fmAudioTapRoute_t route, const int16_t *samples, uint16_t
 
 	m->blocks++;
 
-	if (route == tapPrimary)
+	// While the radio transmits the capture runs for the crossband alone
+	// (crossband.c): the decoders have been told that the signal has ended.
+	if ((route == tapPrimary) && (trxTransmissionEnabled == false) && (trxIsTransmitting == false))
 	{
 		dtmfDecodeAudioSamples(samples, FM_TAP_BLOCK_SAMPLES); // first, so the others already know if this is DTMF
 		morseDecodeAudioSamples(samples, FM_TAP_BLOCK_SAMPLES);
@@ -359,6 +362,7 @@ static void tapAdcBlock(const uint16_t *raw, int count)
 	}
 
 	tapDeliver(FM_TAP_ROUTE_ADC, tapAdcSamples, 0);
+	crossbandAudio(tapAdcSamples, FM_TAP_BLOCK_SAMPLES);
 }
 
 static void tapAdcStop(void)
@@ -709,9 +713,11 @@ void fmAudioTapTick(bool hasSignal)
 			(trxGetMode() == RADIO_MODE_ANALOG) &&
 			(trxTransmissionEnabled == false) &&
 			(trxIsTransmitting == false));
+	bool relaying = crossbandIsRelaying(); // the ADC route goes on while the radio transmits: it is what is sent
 	bool wantAdc;
 	bool wantCodec;
 
+	allowed = (allowed || relaying);
 	if (tapRestartSession)
 	{
 		tapRestartSession = false;
@@ -724,11 +730,11 @@ void fmAudioTapTick(bool hasSignal)
 		tapSessionOpen = true;
 	}
 
-	wantAdc = (allowed && (source != FM_TAP_SOURCE_CODEC));
+	wantAdc = (allowed && (relaying || (source != FM_TAP_SOURCE_CODEC)));
 
 	// The codec is left alone when it is not asked for, once the ADC route has
 	// proved itself, and whenever a voice prompt needs the I2S link.
-	wantCodec = (allowed && (source != FM_TAP_SOURCE_ADC) && (voicePromptsIsPlaying() == false) &&
+	wantCodec = (allowed && (relaying == false) && (source != FM_TAP_SOURCE_ADC) && (voicePromptsIsPlaying() == false) &&
 			((source == FM_TAP_SOURCE_CODEC) || (tapProven == false) || (tapPrimary == FM_TAP_ROUTE_CODEC)));
 
 	if (wantAdc)

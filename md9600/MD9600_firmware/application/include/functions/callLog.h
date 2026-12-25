@@ -47,9 +47,9 @@ typedef struct
 	char     code[CALL_LOG_CODE_LEN + 1];
 } callLogEntry_t;
 
-// Records a received call. Writes flash (one sector erase), so call it from
-// the main loop, never from an interrupt.
-void callLogAdd(callLogType_t type, const char *code);
+// Records a received call, heard on rxFreq (10 Hz units). Writes flash (one
+// sector erase), so call it from the main loop, never from an interrupt.
+void callLogAdd(callLogType_t type, const char *code, uint32_t rxFreq);
 
 // The calls, newest first: fills slots[] (CALL_LOG_ENTRIES bytes) with the
 // storage slot of each and returns how many there are. Read them with

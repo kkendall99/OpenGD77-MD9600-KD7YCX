@@ -95,6 +95,19 @@
 //  session, and by itself when the radio is wanted for something else, which
 //  the companion is told (SWEEP end and why).
 //
+//  The crossband repeater. XBAND start says two frequencies, one on each band,
+//  with their tones, widths and power, and whether the way back is wanted too;
+//  crossband.c listens on one and sends what it hears out on the other. STAT
+//  says what it is doing (xb=). It ends with XBAND stop, with the session, and
+//  by itself when the radio is wanted at its own keys, which the companion is
+//  told (XBAND end and why). Meanwhile whatever would move the radio, and the
+//  PC's packets, are refused with "crossband".
+//
+//  Decode Channel. DECODE on, dmr, fm and off (decodeListen.c): the filters
+//  open and the receiver taken between FM and DMR while the companion finds out
+//  what is being sent. STAT says where it is (dec=). It ends as the crossband
+//  does (DECODE end and why).
+//
 //  The link is on while a program has said HELLO in the last 35 seconds (the
 //  companion repeats it every ten), or while the USB KISS setting is on. It is
 //  off in hotspot mode, and the setting's link pauses from the CPS's C 0 or
@@ -103,11 +116,14 @@
 #include <stdlib.h>
 #include "functions/aprsKiss.h"
 #include "functions/aprsKissRadio.h"
+#include "functions/decodeListen.h"
 #include "functions/aprs.h"
 #include "functions/aprsDecode.h"
 #include "functions/bandScan.h"
 #include "functions/channelWatch.h"
+#include "functions/crossband.h"
 #include "functions/dmrData.h"
+#include "functions/heardCodes.h"
 #include "functions/settings.h"
 #include "functions/ticks.h"
 #include "functions/trx.h"
@@ -286,6 +302,10 @@ static const char       *kissPttEnded;               // why the radio ended a tr
 static bool               kissPttDonePending;         // kissPttDone is to be told
 static const char       *kissSweepEnded;             // why the radio ended a band scan by itself, to be told
 static pcTxReport_t       kissPttDone;                // what became of the PC's last transmission
+static uint8_t           kissStatDecode;             // DECODE_LISTEN_OFF to _HEARD
+static uint8_t           kissStatSentDecode;
+static const char       *kissDecodeEnded;            // why the radio ended Decode Channel by itself, to be told
+static const char       *kissXbandEnded;             // why the radio ended the crossband by itself, to be told
 static uint32_t          kissStatSampleAt;
 static bool              kissStatPending;            // the companion is due a STAT
 static bool              kissStatRx;                 // the lights and the power as last looked at
@@ -301,6 +321,8 @@ static bool              kissStatSentRx;
 static bool              kissStatSentTx;
 static int32_t           kissStatSentPower;
 static uint8_t           kissStatSentScan;
+static uint8_t           kissStatXband;              // CROSSBAND_OFF to _TIMED_OUT
+static uint8_t           kissStatSentXband;
 static int16_t           kissStatSentDbm;
 static uint32_t          kissStatSentAt;
 static bool              kissStatCpsQuiet;           // the CPS asked for something a moment ago: no STAT
@@ -1004,9 +1026,9 @@ static void kissPowerText(int power, char *text)
 
 // The power after " pw=", as the codeplug holds it: -1 when it is not there,
 // -2 when it is none of the words.
-static int kissPowerField(const char *text)
+static int kissPowerOf(const char *text, const char *key)
 {
-	const char *p = kissFieldText(text, "pw");
+	const char *p = kissFieldText(text, key);
 	int milliwatts;
 
 	if (p == NULL)
@@ -1024,7 +1046,7 @@ static int kissPowerField(const char *text)
 		return (KISS_POWER_LEVELS + 1);
 	}
 
-	if (kissField(text, "pw", &milliwatts))
+	if (kissField(text, key, &milliwatts))
 	{
 		for (int i = 0; i < KISS_POWER_LEVELS; i++)
 		{
@@ -1035,6 +1057,11 @@ static int kissPowerField(const char *text)
 		}
 	}
 	return -2;
+}
+
+static int kissPowerField(const char *text)
+{
+	return kissPowerOf(text, "pw");
 }
 
 // A frame from the PC is going out or waiting to: it was written for the
@@ -1072,6 +1099,85 @@ static void kissBye(void)
 	kissTracked = false;
 	bandScanStop(NULL);
 	kissSweepEnded = NULL;
+	crossbandStop(NULL);
+	kissXbandEnded = NULL;
+	decodeListenStop(NULL);
+	kissDecodeEnded = NULL;
+}
+
+// XBAND start, as it came: started, or why not.
+static const char *kissXbandStart(char *text)
+{
+	static const char *const keys[2][5] = { { "rx", "tx", "rxtone", "txtone", "pw" }, { "rx2", "tx2", "rxtone2", "txtone2", "pw2" } };
+	crossbandAsk_t ask;
+	int inWidth = kissModeOf(kissFieldText(text, "rxmode"));
+	int outWidth = kissModeOf(kissFieldText(text, "txmode"));
+	int both = 0;
+	int squelch = 0;
+	int level = CROSSBAND_LEVEL_USUAL;
+	int hang = 0;
+	const char *why;
+
+	memset(&ask, 0, sizeof(ask));
+	kissField(text, "both", &both);
+	kissField(text, "level", &level);
+	kissField(text, "hang", &hang);
+	if ((kissField(text, "sq", &squelch) == false) || (squelch < 0) || (squelch > 255) || (level < 0) || (level > 255) || (hang < 0) || (hang > 0xFFFF) ||
+			((inWidth != KISS_MODE_FM) && (inWidth != KISS_MODE_FMN)) || ((outWidth != KISS_MODE_FM) && (outWidth != KISS_MODE_FMN)))
+	{
+		return "bad request";
+	}
+
+	for (int i = 0; i < ((both != 0) ? 2 : 1); i++)
+	{
+		crossbandLeg_t *leg = &ask.leg[i];
+		int rx = 0;
+		int tx = 0;
+
+		leg->rxTone = CODEPLUG_CSS_TONE_NONE;
+		leg->txTone = CODEPLUG_CSS_TONE_NONE;
+		if ((kissField(text, keys[i][0], &rx) == false) || (kissField(text, keys[i][1], &tx) == false) || (rx <= 0) || (tx <= 0) ||
+				(kissToneField(text, keys[i][2], &leg->rxTone) == false) || (kissToneField(text, keys[i][3], &leg->txTone) == false))
+		{
+			return "bad request";
+		}
+		leg->rx = ((uint32_t) rx / 10U);
+		leg->tx = ((uint32_t) tx / 10U);
+		leg->rxWide = (((i == 0) ? inWidth : outWidth) == KISS_MODE_FM);
+		leg->txWide = (((i == 0) ? outWidth : inWidth) == KISS_MODE_FM);
+
+		// Its own power for each direction, "radio" or milliwatts; not said: as the VFO has it.
+		if (kissFieldText(text, keys[i][4]) != NULL)
+		{
+			leg->power = kissPowerOf(text, keys[i][4]);
+			if ((leg->power < 0) || (leg->power > KISS_POWER_LEVELS))
+			{
+				return "bad request";
+			}
+		}
+		else
+		{
+			leg->power = -1;
+		}
+	}
+
+	if (kissFrameInHand())
+	{
+		return "sending"; // a frame from the PC would go out on the crossband's output
+	}
+
+	ask.both = (both != 0);
+	ask.squelch = (uint8_t) squelch;
+	ask.level = (uint8_t) level;
+	ask.hangMs = (uint16_t) hang;
+	bandScanStop(NULL);
+	why = crossbandStart(&ask);
+	kissXbandEnded = NULL;
+	if (why == NULL)
+	{
+		kissInfoSnapshot(); // the radio as it is now
+	}
+	return ((why != NULL) ? why : "ok");
 }
 
 static void kissHandleCompanionMessage(uint32_t now)
@@ -1096,6 +1202,7 @@ static void kissHandleCompanionMessage(uint32_t now)
 			kissPttEnded = NULL;
 			kissPttDonePending = false;
 			kissSweepEnded = NULL;
+			kissXbandEnded = NULL;
 			kissListWhat = LIST_NONE;
 			kissStatDbmHeld = false;
 		}
@@ -1839,6 +1946,10 @@ static void kissHandleCompanionMessage(uint32_t now)
 			{
 				kissAnswer = "sending"; // a frame from the PC is waiting to go out: it needs the receiver on its channel
 			}
+			else if (crossbandIsOn())
+			{
+				kissAnswer = "crossband"; // it needs both receivers
+			}
 			else
 			{
 				const char *why;
@@ -1854,6 +1965,88 @@ static void kissHandleCompanionMessage(uint32_t now)
 				kissSweepEnded = NULL;
 				kissAnswer = ((why != NULL) ? why : "ok");
 			}
+		}
+		else
+		{
+			kissAnswer = "bad request";
+		}
+	}
+	else if (kissIsWord(text, "DECODE"))
+	{
+		const char *what = &text[6];
+
+		while (*what == ' ')
+		{
+			what++;
+		}
+
+		// Decode Channel (link version 29, decodeListen.c): DECODE on opens the
+		// radio's filters on the channel it is on; DECODE dmr look=500 has it
+		// listen on DMR, and go back to FM by itself when none is heard in
+		// that many milliseconds (left out: it stays); DECODE fm; DECODE off
+		// has the radio as its channel says again.
+		kissAnswerTo = "DECODE";
+		if (kissIsWord(what, "on"))
+		{
+			if (kissFrameInHand())
+			{
+				kissAnswer = "sending";
+			}
+			else
+			{
+				kissDecodeEnded = NULL;
+				kissAnswerWith(decodeListenStart());
+			}
+		}
+		else if (kissIsWord(what, "off"))
+		{
+			decodeListenStop(NULL);
+			kissDecodeEnded = NULL;
+			kissAnswer = "ok";
+		}
+		else if (kissIsWord(what, "dmr"))
+		{
+			int look = 0;
+
+			kissField(text, "look", &look);
+			kissAnswerWith(decodeListenDmr(look));
+		}
+		else if (kissIsWord(what, "fm"))
+		{
+			kissAnswerWith(decodeListenFm());
+		}
+		else
+		{
+			kissAnswer = "bad request";
+		}
+	}
+	else if (kissIsWord(text, "XBAND"))
+	{
+		const char *what = &text[5];
+
+		while (*what == ' ')
+		{
+			what++;
+		}
+
+		// The crossband repeater (link version 28, crossband.c): XBAND start
+		// rx=446000000 tx=146340000 rxtone=1000 txtone=D023 rxmode=FMN
+		// txmode=FM pw=25000 sq=10 level=50 hang=500, and for the way back as
+		// well both=1 rx2=146940000 tx2=446000000 rxtone2=0 txtone2=1000
+		// pw2=5000. What is heard on rx with rxtone (0: any signal) goes out on
+		// tx with txtone, on the other band. rxmode is the width used on rx's
+		// band, both ways, txmode that on tx's. XBAND stop puts the radio back
+		// where it was.
+		kissAnswerTo = "XBAND";
+		if (kissIsWord(what, "stop"))
+		{
+			crossbandStop(NULL);
+			kissXbandEnded = NULL;
+			kissAnswer = "ok";
+		}
+		else if (kissIsWord(what, "start"))
+		{
+			kissAnswer = kissXbandStart(text);
 		}
 		else
 		{
@@ -2044,6 +2237,13 @@ static void kissTxTick(uint32_t now, bool linkOn)
 			{
 				kissQueueTail = kissQueueHead;
 				kissTxState = KTX_IDLE;
+				break;
+			}
+
+			// Not on the crossband's output, among those who use it.
+			if (crossbandIsOn())
+			{
+				kissTxFinish("crossband");
 				break;
 			}
 
@@ -2458,6 +2658,8 @@ static void kissStatSample(uint32_t now)
 	}
 	kissStatPower = power;
 	kissStatScan = (uint8_t) (kissRadioScanState() | ((kissRadioScanDirection() < 0) ? KISS_STAT_SCAN_DOWN : 0U));
+	kissStatXband = (uint8_t) crossbandState();
+	kissStatDecode = (uint8_t) decodeListenState();
 	kissStatDbmNow = (int16_t) dBm;
 	kissMeterNote(now, dBm);
 	if ((kissStatDbmHeld == false) || (dBm > kissStatDbm))
@@ -2470,7 +2672,7 @@ static void kissStatSample(uint32_t now)
 	{
 		kissStatPending = true;
 	}
-	else if ((kissStatRx != kissStatSentRx) || (kissStatTx != kissStatSentTx) || (kissStatPower != kissStatSentPower) || (kissStatScan != kissStatSentScan))
+	else if ((kissStatRx != kissStatSentRx) || (kissStatTx != kissStatSentTx) || (kissStatPower != kissStatSentPower) || (kissStatScan != kissStatSentScan) || (kissStatXband != kissStatSentXband) || (kissStatDecode != kissStatSentDecode))
 	{
 		kissStatPending = (kissStatPending || (since >= KISS_STAT_CHANGE_MS));
 	}
@@ -2576,6 +2778,24 @@ static int kissCallText(uint32_t now, char *text, int size, kissCall_t *call)
 	return n;
 }
 
+// CODE (link version 27): DTMF or Morse the radio decoded (heardCodes.h). age
+// is how long ago it began, in milliseconds, so that the PC's clock dates it
+// and the radio's need not be set. Spaces in the text go as underscores, which
+// neither decoder gives; the channel's name goes last, as everywhere.
+static int kissCodeText(uint32_t now, const heardCode_t *code, char *text, int size)
+{
+	char heard[HEARD_CODES_TEXT_SIZE];
+	int i = 0;
+
+	for (; (code->text[i] != 0) && (i < (HEARD_CODES_TEXT_SIZE - 1)); i++)
+	{
+		heard[i] = ((code->text[i] == ' ') ? '_' : code->text[i]);
+	}
+	heard[i] = 0;
+	return snprintf(text, (size_t) size, "CODE kind=%s age=%lu s=%d freq=%lu zone=%d ch=%d text=%s name=%s", ((code->kind == HEARD_CODE_MORSE) ? "morse" : "dtmf"),
+			(unsigned long) (now - code->startedAt), (int) code->dBm, (unsigned long) (code->rxFreq * 10U), (int) code->zone, (int) code->channel, heard, code->name);
+}
+
 typedef enum
 {
 	OUT_NOTHING = 0,
@@ -2585,8 +2805,11 @@ typedef enum
 	OUT_PTT_ENDED,
 	OUT_PTT_DONE,
 	OUT_SWEEP_ENDED,
+	OUT_XBAND_ENDED,
+	OUT_DECODE_ENDED,
 	OUT_INFO,
 	OUT_CALL,
+	OUT_CODE,
 	OUT_DMR_DATA,
 	OUT_PACKET,
 	OUT_AUDIO,
@@ -2648,6 +2871,18 @@ static void kissUsbOut(uint32_t now)
 		snprintf(text, sizeof(text), "SWEEP end %s", kissSweepEnded);
 		len = kissFrame(out, KISS_CMD_COMPANION, (const uint8_t *) text, strlen(text));
 	}
+	else if (kissHello && (kissXbandEnded != NULL))
+	{
+		what = OUT_XBAND_ENDED;
+		snprintf(text, sizeof(text), "XBAND end %s", kissXbandEnded);
+		len = kissFrame(out, KISS_CMD_COMPANION, (const uint8_t *) text, strlen(text));
+	}
+	else if (kissHello && (kissDecodeEnded != NULL))
+	{
+		what = OUT_DECODE_ENDED;
+		snprintf(text, sizeof(text), "DECODE end %s", kissDecodeEnded);
+		len = kissFrame(out, KISS_CMD_COMPANION, (const uint8_t *) text, strlen(text));
+	}
 	else if (kissHello && kissInfoPending)
 	{
 		what = OUT_INFO;
@@ -2658,6 +2893,11 @@ static void kissUsbOut(uint32_t now)
 	{
 		what = OUT_CALL;
 		len = kissFrame(out, KISS_CMD_COMPANION, (const uint8_t *) text, callLen);
+	}
+	else if (kissHello && (heardCodesPeek() != NULL))
+	{
+		what = OUT_CODE;
+		len = kissFrame(out, KISS_CMD_COMPANION, (const uint8_t *) text, kissCodeText(now, heardCodesPeek(), text, (int) sizeof(text)));
 	}
 	else if (kissHello && ((dmrLen = dmrDataPeekFrame((uint8_t *) text, (int) sizeof(text))) > 0))
 	{
@@ -2697,8 +2937,24 @@ static void kissUsbOut(uint32_t now)
 		// t= (link version 20): the temperature in tenths of a degree Celsius,
 		// as it is when the STAT goes; a change of it alone sends none, the
 		// STAT of every second carries it.
-		snprintf(text, sizeof(text), "STAT rx=%d tx=%d s=%d pw=%ld scan=%d%s t=%d", (kissStatRx ? 1 : 0), (kissStatTx ? 1 : 0), (int) kissStatDbm, (long) kissStatPower,
-				(int) (kissStatScan & ~KISS_STAT_SCAN_DOWN), (((kissStatScan & KISS_STAT_SCAN_DOWN) != 0) ? " dir=-1" : ""), kissRadioTemperature());
+		// dec= (link version 29): what Decode Channel is doing (decodeListen.h);
+		// not said while it is off.
+		// xb= (link version 28): what the crossband is doing (crossband.h); not
+		// said while it is off.
+		char xband[8] = "";
+		char decode[8] = "";
+
+		if (kissStatDecode != DECODE_LISTEN_OFF)
+		{
+			snprintf(decode, sizeof(decode), " dec=%u", (unsigned) kissStatDecode);
+		}
+
+		if (kissStatXband != CROSSBAND_OFF)
+		{
+			snprintf(xband, sizeof(xband), " xb=%u", (unsigned) kissStatXband);
+		}
+		snprintf(text, sizeof(text), "STAT rx=%d tx=%d s=%d pw=%ld scan=%d%s%s%s t=%d", (kissStatRx ? 1 : 0), (kissStatTx ? 1 : 0), (int) kissStatDbm, (long) kissStatPower,
+				(int) (kissStatScan & ~KISS_STAT_SCAN_DOWN), (((kissStatScan & KISS_STAT_SCAN_DOWN) != 0) ? " dir=-1" : ""), xband, decode, kissRadioTemperature());
 		len = kissFrame(out, KISS_CMD_COMPANION, (const uint8_t *) text, strlen(text));
 	}
 	else if (kissHello && (kissListWhat != LIST_NONE))
@@ -2715,6 +2971,7 @@ static void kissUsbOut(uint32_t now)
 		kissPttEnded = NULL;
 		kissPttDonePending = false;
 		kissSweepEnded = NULL;
+		kissXbandEnded = NULL;
 		kissListWhat = LIST_NONE;
 		kissUsbWaiting = false;
 		return;
@@ -2762,6 +3019,14 @@ static void kissUsbOut(uint32_t now)
 			kissSweepEnded = NULL;
 			break;
 
+		case OUT_XBAND_ENDED:
+			kissXbandEnded = NULL;
+			break;
+
+		case OUT_DECODE_ENDED:
+			kissDecodeEnded = NULL;
+			break;
+
 		case OUT_SWEEP:
 			bandScanFrameTaken(); // gone, or given up: the next readings are newer
 			break;
@@ -2784,6 +3049,13 @@ static void kissUsbOut(uint32_t now)
 			// tells who is talking then.
 			break;
 
+		case OUT_CODE:
+			if (result == USBD_OK)
+			{
+				heardCodesTaken(); // not collected: it waits for the next time
+			}
+			break;
+
 		case OUT_STAT:
 			kissStatPending = false;
 			kissStatSentAny = true;
@@ -2791,6 +3063,8 @@ static void kissUsbOut(uint32_t now)
 			kissStatSentTx = kissStatTx;
 			kissStatSentPower = kissStatPower;
 			kissStatSentScan = kissStatScan;
+			kissStatSentXband = kissStatXband;
+			kissStatSentDecode = kissStatDecode;
 			kissStatSentDbm = kissStatDbm;
 			kissStatSentAt = now;
 			kissStatDbmHeld = false; // the meter's strongest reading is taken afresh
@@ -2935,10 +3209,23 @@ void aprsKissTick(void)
 	if ((kissHello == false) || (settingsUsbMode == USB_MODE_HOTSPOT))
 	{
 		bandScanStop(NULL);
+		crossbandStop(NULL); // and so is the crossband: a transmitter that keys itself is not left without a hand on it
 	}
 	if (kissSweepEnded == NULL)
 	{
 		kissSweepEnded = bandScanTakeEnded();
+	}
+	if ((kissHello == false) || (settingsUsbMode == USB_MODE_HOTSPOT))
+	{
+		decodeListenStop(NULL); // the radio is not left with its filters open
+	}
+	if (kissDecodeEnded == NULL)
+	{
+		kissDecodeEnded = decodeListenTakeEnded();
+	}
+	if (kissXbandEnded == NULL)
+	{
+		kissXbandEnded = crossbandTakeEnded();
 	}
 
 	kissTxTick(now, linkOn);
